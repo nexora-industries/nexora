@@ -1,0 +1,10 @@
+server/target
+web/node_modules
+web/dist
+web/test-results
+web/playwright-report
+web/e2e-report.json
+.git
+.env
+*.log
+.DS_Store

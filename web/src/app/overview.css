@@ -1,0 +1,296 @@
+.overview {
+  flex: 1 0 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--section-gap);
+}
+.welcome {
+  border-radius: var(--section-radius);
+  isolation: isolate;
+  position: relative;
+  flex-shrink: 0;
+  padding: 28px var(--padding);
+  overflow: hidden;
+
+  font-size: 14px;
+  min-height: clamp(165px, 23dvh, 268px);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 10px;
+  background-image: radial-gradient(ellipse 62% 170% at 75% 65%, var(--horizon), transparent);
+}
+.welcome .dipper {
+  position: absolute;
+  right: 6%;
+  width: 42%;
+  max-height: 126%;
+  z-index: -1;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.welcome .star-label {
+  display: none;
+}
+.welcome div,
+.welcome p {
+  color: #d8e4ff;
+}
+.welcome > :is(div, h1, p) {
+  max-width: 55%;
+}
+.welcome h1 {
+  font-size: clamp(25px, 2vw, 34px);
+  font-weight: 650;
+}
+.welcome > :is(div, p, h1),
+.personal strong {
+  overflow-wrap: anywhere;
+}
+.welcome span {
+  margin: 0 7px;
+  opacity: 0.5;
+}
+.welcome div {
+  font-size: 13px;
+}
+.launchpad {
+  border-radius: var(--section-radius);
+  flex-shrink: 0;
+  padding: 16px var(--padding);
+  background: var(--surface);
+}
+.launchpad h2 {
+  margin-bottom: 13px;
+}
+.shortcuts {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+main > .shortcuts {
+  flex: 1 0 auto;
+  align-content: start;
+  grid-auto-flow: row;
+  gap: var(--section-gap);
+}
+main > .shortcuts .shortcut {
+  border: 0;
+  border-radius: var(--section-radius);
+  padding: 16px var(--padding);
+  flex-direction: row;
+  gap: 12px;
+}
+main > .shortcuts .shortcut > svg {
+  display: block;
+  transform: none;
+}
+main > .shortcuts .shortcut:hover {
+  transform: none;
+  background: var(--soft);
+}
+.shortcut,
+.summary-line,
+.summary .row a,
+.shortcut span {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+}
+.shortcut {
+  font-size: 14px;
+  font-weight: 550;
+  padding: 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  transition:
+    box-shadow 0.2s,
+    transform 0.2s,
+    border-color 0.2s;
+  --icon: var(--accent);
+}
+.shortcut[data-item="users"] {
+  --icon: light-dark(#406dce, #94b7ff);
+}
+.shortcut[data-item="roles"] {
+  --icon: light-dark(#8959c5, #c9a5ff);
+}
+.shortcut[data-item="menus"] {
+  --icon: light-dark(#bb711e, #f8b65f);
+}
+.shortcut[data-item="audit"] {
+  --icon: light-dark(#277890, #73c6e8);
+}
+.shortcut span {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  justify-content: center;
+  color: var(--icon);
+  background: color-mix(in srgb, var(--icon) 11%, var(--surface));
+}
+.shortcut > svg {
+  margin-left: auto;
+  color: var(--dim);
+  transform: rotate(-45deg);
+}
+.shortcut:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  box-shadow: 0 5px 16px #122e3810;
+  transform: translateY(-2px);
+}
+.launchpad .shortcut {
+  background: color-mix(in srgb, var(--icon) 4%, var(--surface));
+  border-color: color-mix(in srgb, var(--icon) 16%, var(--surface));
+}
+.launchpad .shortcut:hover {
+  border-color: color-mix(in srgb, var(--icon) 50%, var(--surface));
+}
+.summaries {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(270px, 1fr);
+  flex: 1 0 225px;
+  min-height: 0;
+  gap: var(--section-gap);
+  grid-template-rows: minmax(0, 1fr);
+}
+.summary {
+  border-radius: var(--section-radius);
+  background: var(--surface);
+  padding: 0 var(--padding);
+  min-width: 0;
+  overflow: auto;
+  font-size: 14px;
+}
+.summary .row {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  padding: 20px 0 12px;
+  z-index: 1;
+}
+.summary .row a {
+  gap: 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.summary .row a:hover {
+  color: var(--accent);
+}
+.summary-line {
+  height: 58px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.summary .row + .summary-line {
+  border: 0;
+}
+.summary-line strong {
+  font-size: 14px;
+  font-weight: 550;
+}
+.summary-line time,
+.personal strong {
+  margin-left: auto;
+}
+.summary-line time {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.personal .summary-line {
+  color: var(--muted);
+  height: auto;
+  min-height: 60px;
+}
+.personal strong {
+  color: var(--ink);
+  max-width: 60%;
+}
+.activity {
+  background: var(--soft);
+  color: var(--muted);
+  width: 31px;
+  height: 31px;
+}
+.activity.rejected {
+  color: var(--negative);
+}
+.count {
+  padding: 1px 7px;
+  vertical-align: middle;
+}
+@media (max-width: 1150px) {
+  .shortcuts {
+    gap: 10px;
+  }
+  .shortcut {
+    padding: 17px 10px;
+    gap: 8px;
+  }
+  .shortcut > svg {
+    display: none;
+  }
+}
+@media (max-width: 940px) {
+  .overview {
+    flex-basis: auto;
+  }
+  .summaries {
+    flex-basis: auto;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+  }
+  .summary {
+    overflow: visible;
+    padding-bottom: 10px;
+  }
+  .summary .row {
+    position: static;
+  }
+  .summary-line:nth-of-type(n + 7) {
+    display: none;
+  }
+  .shortcut {
+    flex-direction: column;
+    gap: 6px;
+    font-size: 13px;
+  }
+}
+@media (max-width: 767px) {
+  .welcome {
+    padding: 23px var(--padding);
+    min-height: 152px;
+    font-size: 12px;
+  }
+  .welcome div {
+    font-size: 11px;
+  }
+  .welcome .dipper {
+    width: 48%;
+    right: -2%;
+  }
+  .welcome > :is(div, h1, p) {
+    max-width: 60%;
+  }
+  .launchpad .shortcuts {
+    gap: 6px;
+  }
+  .launchpad .shortcut {
+    padding: 4px 0;
+    background: none;
+    border: none;
+    box-shadow: none;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .summary-line {
+    gap: 8px;
+  }
+}

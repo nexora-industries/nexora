@@ -1,0 +1,566 @@
+{
+  "views": [
+    {
+      "key": "activity",
+      "name": "活动",
+      "description": "活动方案与筹备总览。勾选“准备物料”后自动发起物料准备流程。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "prepare_materials",
+        "start_date",
+        "owner",
+        "budget",
+        "updated_at"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "prepare_materials",
+        "start_date",
+        "owner"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "prepare_materials",
+          "name": "准备物料",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "key": "start_date",
+          "name": "活动时间",
+          "type": "date"
+        },
+        {
+          "key": "owner",
+          "name": "负责人",
+          "type": "member"
+        },
+        {
+          "key": "budget",
+          "name": "预算",
+          "type": "number"
+        },
+        {
+          "key": "venue",
+          "name": "地点",
+          "type": "text"
+        }
+      ]
+    },
+    {
+      "key": "materials",
+      "name": "物料",
+      "description": "活动所需物料清单。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "quantity",
+        "arrival",
+        "category",
+        "activity",
+        "updated_at"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "quantity",
+        "arrival",
+        "category"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "quantity",
+          "name": "数量",
+          "type": "number",
+          "default": 1
+        },
+        {
+          "key": "arrival",
+          "name": "到场时间",
+          "type": "date"
+        },
+        {
+          "key": "category",
+          "name": "类别",
+          "type": "select",
+          "options": [
+            "展台",
+            "宣传品",
+            "设备",
+            "其他"
+          ]
+        },
+        {
+          "key": "activity",
+          "name": "对应活动",
+          "type": "record",
+          "ref_view": "activity"
+        },
+        {
+          "key": "remark",
+          "name": "备注",
+          "type": "text"
+        }
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "key": "prepare_materials",
+      "name": "物料准备",
+      "description": "活动负责人起草物料清单，筹备人员核对，负责人复核通过。",
+      "start": "draft_list",
+      "input": {
+        "view": "activity",
+        "multiple": false,
+        "required": true
+      },
+      "nodes": [
+        {
+          "key": "draft_list",
+          "name": "起草清单",
+          "x": 80,
+          "y": 140,
+          "mode": "direct",
+          "terminal": false,
+          "due_hours": 48,
+          "instructions": "保存或补充物料清单后提交。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "activity",
+              "actions": [
+                "view"
+              ],
+              "scope": "input"
+            },
+            {
+              "view": "materials",
+              "actions": [
+                "view",
+                "create",
+                "update",
+                "submit"
+              ],
+              "scope": "input"
+            }
+          ]
+        },
+        {
+          "key": "prepare_list",
+          "name": "核对清单",
+          "x": 360,
+          "y": 140,
+          "mode": "claim",
+          "terminal": false,
+          "due_hours": 24,
+          "instructions": "认领后核对物料数量与到场时间，提交复核。",
+          "executor": {
+            "type": "role",
+            "role": "editor"
+          },
+          "views": [
+            {
+              "view": "materials",
+              "actions": [
+                "view",
+                "create",
+                "update",
+                "submit"
+              ],
+              "scope": "input"
+            }
+          ]
+        },
+        {
+          "key": "review_list",
+          "name": "复核清单",
+          "x": 640,
+          "y": 140,
+          "mode": "direct",
+          "terminal": true,
+          "instructions": "复核通过后完成流程；不符合要求时退回到核对清单。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "materials",
+              "actions": [
+                "view",
+                "return",
+                "approve"
+              ],
+              "scope": "input"
+            }
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "from": "draft_list",
+          "to": "prepare_list",
+          "kind": "normal",
+          "label": "提交清单"
+        },
+        {
+          "from": "prepare_list",
+          "to": "review_list",
+          "kind": "normal",
+          "label": "提交复核"
+        },
+        {
+          "from": "review_list",
+          "to": "prepare_list",
+          "kind": "return",
+          "label": "退回"
+        }
+      ]
+    }
+  ],
+  "triggers": [
+    {
+      "key": "manual_prepare_materials",
+      "name": "手动发起物料准备",
+      "type": "manual",
+      "target_flow": "prepare_materials",
+      "enabled": true,
+      "roles": [
+        "owner",
+        "editor"
+      ],
+      "members": [],
+      "views": [
+        "activity"
+      ]
+    },
+    {
+      "key": "start_material_preparation",
+      "name": "准备物料保存后自动发起",
+      "type": "event",
+      "target_flow": "prepare_materials",
+      "enabled": true,
+      "source_view": "activity",
+      "event": "save",
+      "conditions": {
+        "all": [
+          {
+            "field": "prepare_materials",
+            "op": "changed_from_to",
+            "from": false,
+            "to": true
+          }
+        ]
+      },
+      "inputs": {
+        "activities": [
+          "$event.record_id"
+        ]
+      }
+    }
+  ]
+}

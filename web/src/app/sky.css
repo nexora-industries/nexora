@@ -1,0 +1,165 @@
+/* The complete, static chart is also the fallback for reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="off"]) .sky {
+    --cycle: 10s;
+    /* The first quarter of each cycle is the flight along the seven stars. */
+    --flight: calc(var(--cycle) / 4);
+    --start: 160ms;
+    --flare: 1.4;
+    --signal: 1;
+
+    &.welcome {
+      --cycle: 14s;
+      --flare: 1.28;
+      --signal: 0.58;
+    }
+
+    .sky-twinkle {
+      animation: sky-twinkle 4.8s ease-in-out infinite;
+    }
+    .sky-dial {
+      transform-origin: 300px 185px;
+      animation: sky-turn 160s linear infinite;
+    }
+    .sky-orbit-light {
+      opacity: 0.8;
+      animation: sky-orbit 24s linear infinite;
+    }
+    .sky-trace {
+      stroke-dasharray: 1;
+      animation: sky-draw var(--flight) linear var(--start) backwards;
+    }
+    .sky-trail {
+      stroke-dasharray: 0.07 1;
+      animation: sky-trail var(--cycle) linear var(--start) infinite;
+    }
+    .sky-spark {
+      animation: sky-travel var(--cycle) linear var(--start) infinite;
+    }
+    .sky-star {
+      animation: sky-ignite 0.55s ease-out calc(var(--start) + var(--arrival) * var(--flight)) backwards;
+    }
+    .sky-halo {
+      animation: sky-glimmer 4.5s ease-in-out calc(var(--arrival) * -6s) infinite;
+    }
+    .sky-flare {
+      animation: sky-flare var(--cycle) ease-in-out calc(var(--arrival) * var(--flight)) infinite;
+    }
+    .sky-ripple {
+      animation: sky-ripple var(--cycle) ease-out calc(var(--start) + var(--arrival) * var(--flight))
+        infinite;
+    }
+    .sky-reticle {
+      animation: sky-turn 26s linear reverse infinite;
+    }
+  }
+}
+
+@keyframes sky-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes sky-travel {
+  0% {
+    offset-distance: 0%;
+    opacity: 0;
+  }
+  1%,
+  24% {
+    opacity: var(--signal);
+  }
+  25%,
+  100% {
+    offset-distance: 100%;
+    opacity: 0;
+  }
+}
+@keyframes sky-trail {
+  0% {
+    stroke-dashoffset: 0.07;
+    opacity: 0;
+  }
+  2%,
+  24% {
+    opacity: var(--signal);
+  }
+  25%,
+  100% {
+    stroke-dashoffset: -0.93;
+    opacity: 0;
+  }
+}
+@keyframes sky-ignite {
+  from {
+    transform: scale(0.66);
+    opacity: 0.5;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+@keyframes sky-flare {
+  0%,
+  9%,
+  100% {
+    transform: scale(1);
+  }
+  2.4% {
+    transform: scale(var(--flare));
+  }
+}
+@keyframes sky-ripple {
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  1.8% {
+    opacity: var(--signal);
+  }
+  13%,
+  100% {
+    opacity: 0;
+    transform: scale(2);
+  }
+}
+@keyframes sky-glimmer {
+  0%,
+  100% {
+    transform: scale(0.86);
+    opacity: 0.78;
+  }
+  50% {
+    transform: scale(1.24);
+    opacity: 1;
+  }
+}
+@keyframes sky-twinkle {
+  0%,
+  100% {
+    opacity: 0.13;
+  }
+  40% {
+    opacity: 0.85;
+  }
+  72% {
+    opacity: 0.34;
+  }
+}
+@keyframes sky-turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@keyframes sky-orbit {
+  from {
+    stroke-dashoffset: 0.16;
+  }
+  to {
+    stroke-dashoffset: -0.84;
+  }
+}

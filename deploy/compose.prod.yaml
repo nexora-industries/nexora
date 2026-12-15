@@ -1,0 +1,83 @@
+name: nexora
+x-server-build: &server-build
+  context: ..
+  dockerfile: deploy/server.Dockerfile
+
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: ${NEXORA_DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${NEXORA_DB_PASSWORD:?set NEXORA_DB_PASSWORD}
+      POSTGRES_DB: ${NEXORA_DB_NAME:-nexora}
+    volumes:
+      - nexora-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${NEXORA_DB_USER:-postgres} -d ${NEXORA_DB_NAME:-nexora}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  api:
+    build: *server-build
+    environment:
+      DATABASE_URL: postgres://${NEXORA_DB_USER:-postgres}:${NEXORA_DB_PASSWORD}@db:5432/${NEXORA_DB_NAME:-nexora}
+      NEXORA_APP_DATABASE_URL: ${NEXORA_APP_DATABASE_URL:?set NEXORA_APP_DATABASE_URL}
+      NEXORA_HTTP_ADDR: 0.0.0.0:3000
+      NEXORA_ENV: production
+      NEXORA_OIDC_ISSUER: ${NEXORA_OIDC_ISSUER:-}
+      NEXORA_OIDC_AUDIENCE: ${NEXORA_OIDC_AUDIENCE:-}
+      NEXORA_OIDC_TENANT_CLAIM: ${NEXORA_OIDC_TENANT_CLAIM:-nexora_tenant}
+      NEXORA_OIDC_JWKS: ${NEXORA_OIDC_JWKS:-}
+      NEXORA_OIDC_HS256_SECRET: ${NEXORA_OIDC_HS256_SECRET:-}
+      NEXORA_OIDC_AUTH_ENDPOINT: ${NEXORA_OIDC_AUTH_ENDPOINT:-}
+      NEXORA_OIDC_TOKEN_ENDPOINT: ${NEXORA_OIDC_TOKEN_ENDPOINT:-}
+      NEXORA_OIDC_CLIENT_ID: ${NEXORA_OIDC_CLIENT_ID:-}
+      NEXORA_OIDC_CLIENT_SECRET: ${NEXORA_OIDC_CLIENT_SECRET:-}
+      NEXORA_OIDC_REDIRECT_URI: ${NEXORA_OIDC_REDIRECT_URI:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    build: *server-build
+    entrypoint: ["nexora-worker"]
+    environment:
+      DATABASE_URL: postgres://${NEXORA_DB_USER:-postgres}:${NEXORA_DB_PASSWORD}@db:5432/${NEXORA_DB_NAME:-nexora}
+      NEXORA_APP_DATABASE_URL: ${NEXORA_APP_DATABASE_URL:?set NEXORA_APP_DATABASE_URL}
+      NEXORA_WORKER_POLL_MS: ${NEXORA_WORKER_POLL_MS:-5000}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  runner:
+    build: *server-build
+    entrypoint: ["nexora-runner"]
+    profiles: ["runner"]
+    environment:
+      DATABASE_URL: postgres://${NEXORA_DB_USER:-postgres}:${NEXORA_DB_PASSWORD}@db:5432/${NEXORA_DB_NAME:-nexora}
+      NEXORA_APP_DATABASE_URL: ${NEXORA_APP_DATABASE_URL:?set NEXORA_APP_DATABASE_URL}
+      NEXORA_TENANT_CODE: ${NEXORA_TENANT_CODE:-}
+      NEXORA_RUNNER_ID: ${NEXORA_RUNNER_ID:-}
+      NEXORA_RUNNER_ADAPTER: ${NEXORA_RUNNER_ADAPTER:-simulate}
+      NEXORA_RUNNER_POLL_MS: ${NEXORA_RUNNER_POLL_MS:-1000}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/web.Dockerfile
+    ports:
+      - "${NEXORA_HTTP_PORT:-8080}:80"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  nexora-db:

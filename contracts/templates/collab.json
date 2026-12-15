@@ -1,0 +1,462 @@
+{
+  "views": [
+    {
+      "key": "task",
+      "name": "任务",
+      "description": "团队通用任务，记录负责人、优先级和截止日期。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "priority",
+        "due_date",
+        "progress",
+        "assignee",
+        "updated_at"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "priority",
+        "due_date"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "priority",
+          "name": "优先级",
+          "type": "select",
+          "default": "中",
+          "options": [
+            "低",
+            "中",
+            "高"
+          ]
+        },
+        {
+          "key": "due_date",
+          "name": "截止日期",
+          "type": "date"
+        },
+        {
+          "key": "progress",
+          "name": "进度",
+          "type": "number",
+          "default": 0
+        },
+        {
+          "key": "category",
+          "name": "分类",
+          "type": "select",
+          "options": [
+            "日常",
+            "专项",
+            "会议",
+            "其他"
+          ]
+        },
+        {
+          "key": "tags",
+          "name": "标签",
+          "type": "multiselect",
+          "options": [
+            "紧急",
+            "协作",
+            "跟进",
+            "复盘"
+          ]
+        }
+      ]
+    },
+    {
+      "key": "doc",
+      "name": "文档",
+      "description": "沉淀规范、方案与会议纪要。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "category",
+        "summary",
+        "updated_by",
+        "updated_at"
+      ],
+      "default_columns": [
+        "title",
+        "category",
+        "updated_by",
+        "updated_at"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "category",
+          "name": "分类",
+          "type": "select",
+          "default": "方案",
+          "options": [
+            "规范",
+            "方案",
+            "会议纪要",
+            "其他"
+          ]
+        },
+        {
+          "key": "summary",
+          "name": "摘要",
+          "type": "text"
+        }
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "key": "task_review",
+      "name": "任务处理",
+      "description": "对选中的任务进行办理并提交。",
+      "start": "handle_task",
+      "input": {
+        "view": "task",
+        "multiple": false,
+        "required": true
+      },
+      "nodes": [
+        {
+          "key": "handle_task",
+          "name": "办理任务",
+          "x": 180,
+          "y": 120,
+          "mode": "direct",
+          "terminal": true,
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "task",
+              "actions": [
+                "view",
+                "update",
+                "submit"
+              ],
+              "scope": "input"
+            }
+          ]
+        }
+      ],
+      "edges": []
+    }
+  ],
+  "triggers": [
+    {
+      "key": "manual_task_review",
+      "name": "手动发起任务处理",
+      "type": "manual",
+      "target_flow": "task_review",
+      "enabled": true,
+      "roles": [
+        "owner",
+        "editor"
+      ],
+      "members": [],
+      "views": [
+        "task"
+      ]
+    }
+  ]
+}

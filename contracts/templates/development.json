@@ -1,0 +1,5531 @@
+{
+  "views": [
+    {
+      "key": "initiatives",
+      "name": "立项申请",
+      "description": "投标前立项评估、预算、收益、资源与风险审批。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "customer",
+        "budget",
+        "bid_deadline",
+        "decision",
+        "updated_at"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "customer",
+        "budget",
+        "bid_deadline",
+        "decision"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "customer",
+          "name": "客户",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "goal",
+          "name": "项目目标",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "budget",
+          "name": "预算",
+          "type": "number",
+          "required": false
+        },
+        {
+          "key": "bid_deadline",
+          "name": "投标时限",
+          "type": "date",
+          "required": false
+        },
+        {
+          "key": "benefit",
+          "name": "收益评估",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "resources",
+          "name": "资源评估",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "risks",
+          "name": "风险评估",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "decision",
+          "name": "立项决定",
+          "type": "select",
+          "required": false,
+          "options": [
+            "待评估",
+            "通过",
+            "否决",
+            "暂缓"
+          ],
+          "default": "待评估"
+        }
+      ]
+    },
+    {
+      "key": "tenders",
+      "name": "招标答疑",
+      "description": "客户招标文件、补遗、条款响应与待澄清项。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "customer",
+        "deadline",
+        "addenda",
+        "final_terms"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "customer",
+        "deadline"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "customer",
+          "name": "客户",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "bid_document",
+          "name": "招标文件",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "addenda",
+          "name": "补遗文件",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "final_terms",
+          "name": "最终条款清单",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "responses",
+          "name": "逐条响应与偏差",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "open_items",
+          "name": "待澄清项",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "deadline",
+          "name": "答疑截止",
+          "type": "date",
+          "required": false
+        }
+      ]
+    },
+    {
+      "key": "bids",
+      "name": "投标定标",
+      "description": "技术方案、商务报价、递交回执与中标结果。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "customer",
+        "submission_deadline",
+        "result",
+        "receipt"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "customer",
+        "result"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "customer",
+          "name": "客户",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "technical_plan",
+          "name": "技术方案",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "commercial_quote",
+          "name": "商务报价",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "receipt",
+          "name": "递交回执",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "clarification",
+          "name": "澄清记录",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "result",
+          "name": "定标结果",
+          "type": "select",
+          "required": false,
+          "options": [
+            "待递交",
+            "已递交",
+            "中标",
+            "未中标",
+            "废标"
+          ],
+          "default": "待递交"
+        },
+        {
+          "key": "submission_deadline",
+          "name": "投标截止",
+          "type": "date",
+          "required": false
+        },
+        {
+          "key": "lessons",
+          "name": "复盘与重新招标",
+          "type": "text",
+          "required": false
+        }
+      ]
+    },
+    {
+      "key": "contracts",
+      "name": "合同",
+      "description": "合同金额、签署与履约阶段。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "amount",
+        "signed_date",
+        "stage",
+        "updated_at",
+        "receivable",
+        "received",
+        "due_date",
+        "owner"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "stage",
+        "signed_date",
+        "receivable",
+        "received"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "amount",
+          "name": "合同金额",
+          "type": "number"
+        },
+        {
+          "key": "signed_date",
+          "name": "签署日期",
+          "type": "date"
+        },
+        {
+          "key": "stage",
+          "name": "阶段",
+          "type": "select",
+          "default": "草稿",
+          "options": [
+            "草稿",
+            "谈判",
+            "已签署",
+            "履行中",
+            "完成"
+          ]
+        },
+        {
+          "key": "receivable",
+          "name": "应收",
+          "type": "number"
+        },
+        {
+          "key": "received",
+          "name": "实收",
+          "type": "number"
+        },
+        {
+          "key": "warranty_until",
+          "name": "质保到期",
+          "type": "date"
+        },
+        {
+          "key": "handover",
+          "name": "移交情况",
+          "type": "text"
+        },
+        {
+          "key": "obligations",
+          "name": "未履行项",
+          "type": "text"
+        },
+        {
+          "key": "due_date",
+          "name": "到期日",
+          "type": "date"
+        },
+        {
+          "key": "owner",
+          "name": "责任人",
+          "type": "member"
+        },
+        {
+          "key": "voucher",
+          "name": "凭证",
+          "type": "text"
+        },
+        {
+          "key": "scope_terms",
+          "name": "范围条款",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "acceptance_terms",
+          "name": "验收标准",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "delivery_terms",
+          "name": "交期",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "payment_terms",
+          "name": "付款节点",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "review_notes",
+          "name": "会签意见",
+          "type": "text",
+          "required": false
+        }
+      ],
+      "extensions": [
+        "contract_performance"
+      ]
+    },
+    {
+      "key": "milestones",
+      "name": "里程碑",
+      "description": "项目批次、基线、负责人和阻塞项跟踪。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "batch",
+        "baseline",
+        "owner",
+        "due",
+        "updated_at"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "batch",
+        "owner"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "batch",
+          "name": "批次",
+          "type": "text"
+        },
+        {
+          "key": "baseline",
+          "name": "基线",
+          "type": "text"
+        },
+        {
+          "key": "owner",
+          "name": "负责人",
+          "type": "member"
+        },
+        {
+          "key": "due",
+          "name": "计划日期",
+          "type": "date"
+        },
+        {
+          "key": "blockers",
+          "name": "阻塞项",
+          "type": "text"
+        },
+        {
+          "key": "follow_up",
+          "name": "跟进记录",
+          "type": "text"
+        }
+      ],
+      "extensions": [
+        "project_overview"
+      ]
+    },
+    {
+      "key": "requirements",
+      "name": "需求",
+      "description": "客户与内部的交付诉求，绑定批次与验收条件。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "source",
+        "priority",
+        "batch",
+        "updated_at",
+        "effort_days",
+        "cost",
+        "confirmed",
+        "cancel_approval",
+        "cancel_reason",
+        "cancel_confirmed",
+        "disposition",
+        "cancel_code_checked",
+        "cancel_switch_checked",
+        "cancel_shared_retained",
+        "cancel_regression",
+        "contract_clause",
+        "verification_status"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "priority",
+        "batch",
+        "confirmed",
+        "cancel_confirmed",
+        "cancel_reason",
+        "disposition",
+        "verification_status"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "source",
+          "name": "来源",
+          "type": "select",
+          "options": [
+            "客户",
+            "内部",
+            "合同",
+            "补充协议"
+          ]
+        },
+        {
+          "key": "priority",
+          "name": "优先级",
+          "type": "select",
+          "default": "中",
+          "options": [
+            "高",
+            "中",
+            "低"
+          ]
+        },
+        {
+          "key": "batch",
+          "name": "批次",
+          "type": "text"
+        },
+        {
+          "key": "acceptance",
+          "name": "验收条件",
+          "type": "text"
+        },
+        {
+          "key": "effort_days",
+          "name": "工期（天）",
+          "type": "number"
+        },
+        {
+          "key": "cost",
+          "name": "费用",
+          "type": "number"
+        },
+        {
+          "key": "confirmed",
+          "name": "双方确认",
+          "type": "boolean"
+        },
+        {
+          "key": "confirmation",
+          "name": "确认凭证",
+          "type": "text"
+        },
+        {
+          "key": "cancel_approval",
+          "name": "取消批准凭证",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "cancel_reason",
+          "name": "取消原因",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "cancel_confirmed",
+          "name": "取消已确认",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "key": "disposition",
+          "name": "处置状态",
+          "type": "select",
+          "options": [
+            "待评审",
+            "已纳入",
+            "暂缓",
+            "已取消",
+            "已交付"
+          ],
+          "default": "待评审",
+          "required": false
+        },
+        {
+          "key": "cancel_code_checked",
+          "name": "取消已核对代码",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "key": "cancel_switch_checked",
+          "name": "取消已核对开关",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "key": "cancel_shared_retained",
+          "name": "共用接口已保留",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "key": "cancel_regression",
+          "name": "共用接口回归结果",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "contract_clause",
+          "name": "合同条款映射",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "verification_status",
+          "name": "验证状态",
+          "type": "select",
+          "required": false,
+          "options": [
+            "待验证",
+            "验证中",
+            "通过",
+            "阻塞"
+          ],
+          "default": "待验证"
+        }
+      ],
+      "extensions": [
+        "requirement_change"
+      ]
+    },
+    {
+      "key": "designs",
+      "name": "设计评审",
+      "description": "数据模型、接口、权限与交互设计评审。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "module",
+        "requirement",
+        "review_round",
+        "updated_at"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "module",
+        "requirement",
+        "review_round"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "module",
+          "name": "模块",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "requirement",
+          "name": "对应需求",
+          "type": "record",
+          "required": false,
+          "ref_view": "requirements"
+        },
+        {
+          "key": "architecture",
+          "name": "架构与数据模型",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "interfaces",
+          "name": "接口设计",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "permissions",
+          "name": "权限设计",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "review_notes",
+          "name": "评审意见",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "review_round",
+          "name": "评审轮次",
+          "type": "number",
+          "required": false
+        },
+        {
+          "key": "result",
+          "name": "评审结论",
+          "type": "select",
+          "required": false,
+          "options": [
+            "待评审",
+            "通过",
+            "需修订",
+            "不通过"
+          ],
+          "default": "待评审"
+        }
+      ]
+    },
+    {
+      "key": "tasks",
+      "name": "开发任务",
+      "description": "拆分的开发任务与排期。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "module",
+        "iteration",
+        "estimate",
+        "requirement",
+        "assignee",
+        "updated_at"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "module",
+        "iteration",
+        "assignee"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "module",
+          "name": "模块",
+          "type": "text"
+        },
+        {
+          "key": "iteration",
+          "name": "迭代",
+          "type": "text"
+        },
+        {
+          "key": "estimate",
+          "name": "工时",
+          "type": "number"
+        },
+        {
+          "key": "requirement",
+          "name": "对应需求",
+          "type": "record",
+          "ref_view": "requirements"
+        },
+        {
+          "key": "batch",
+          "name": "批次",
+          "type": "text"
+        }
+      ],
+      "extensions": [
+        "iteration_board"
+      ]
+    },
+    {
+      "key": "code_reviews",
+      "name": "代码评审",
+      "description": "代码差异、复核记录与合并结论。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "requirement",
+        "branch",
+        "review_round",
+        "updated_at"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "requirement",
+        "branch",
+        "review_round"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "requirement",
+          "name": "对应需求",
+          "type": "record",
+          "required": false,
+          "ref_view": "requirements"
+        },
+        {
+          "key": "branch",
+          "name": "分支",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "diff_summary",
+          "name": "变更差异",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "review_round",
+          "name": "评审轮次",
+          "type": "number",
+          "required": false
+        },
+        {
+          "key": "follow_up",
+          "name": "复核与合并记录",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "result",
+          "name": "评审结论",
+          "type": "select",
+          "required": false,
+          "options": [
+            "待评审",
+            "通过",
+            "需修改"
+          ],
+          "default": "待评审"
+        }
+      ]
+    },
+    {
+      "key": "changes",
+      "name": "变更单",
+      "description": "需求与基线变更的评估和审批。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "baseline",
+        "effect",
+        "requirement",
+        "approved",
+        "updated_at",
+        "effort_days",
+        "cost",
+        "confirmed"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "baseline",
+        "approved",
+        "confirmed"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "baseline",
+          "name": "基线",
+          "type": "text"
+        },
+        {
+          "key": "effect",
+          "name": "影响说明",
+          "type": "text"
+        },
+        {
+          "key": "requirement",
+          "name": "对应需求",
+          "type": "record",
+          "ref_view": "requirements"
+        },
+        {
+          "key": "approved",
+          "name": "已批准",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "key": "effort_days",
+          "name": "工期（天）",
+          "type": "number"
+        },
+        {
+          "key": "cost",
+          "name": "费用",
+          "type": "number"
+        },
+        {
+          "key": "confirmed",
+          "name": "双方确认",
+          "type": "boolean"
+        },
+        {
+          "key": "confirmation",
+          "name": "确认凭证",
+          "type": "text"
+        }
+      ],
+      "extensions": [
+        "requirement_change"
+      ]
+    },
+    {
+      "key": "tests",
+      "name": "测试用例",
+      "description": "按构建与环境记录测试执行结果。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "requirement",
+        "build",
+        "environment",
+        "result",
+        "updated_at",
+        "round",
+        "executor"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "result",
+        "build"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "requirement",
+          "name": "对应需求",
+          "type": "record",
+          "ref_view": "requirements"
+        },
+        {
+          "key": "build",
+          "name": "构建",
+          "type": "text"
+        },
+        {
+          "key": "environment",
+          "name": "环境",
+          "type": "select",
+          "options": [
+            "开发",
+            "测试",
+            "预发",
+            "生产"
+          ]
+        },
+        {
+          "key": "result",
+          "name": "结果",
+          "type": "select",
+          "default": "未执行",
+          "options": [
+            "未执行",
+            "通过",
+            "失败",
+            "阻塞",
+            "待核实"
+          ]
+        },
+        {
+          "key": "round",
+          "name": "测试轮次",
+          "type": "number",
+          "required": false
+        },
+        {
+          "key": "executor",
+          "name": "执行人",
+          "type": "member",
+          "required": false
+        },
+        {
+          "key": "evidence",
+          "name": "执行证据",
+          "type": "text",
+          "required": false
+        }
+      ],
+      "extensions": [
+        "verification_release"
+      ]
+    },
+    {
+      "key": "defects",
+      "name": "缺陷",
+      "description": "产品、环境及用例问题的跟踪。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "severity",
+        "build",
+        "environment",
+        "requirement",
+        "updated_at",
+        "category",
+        "reopen_count",
+        "evidence"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "severity",
+        "build",
+        "category"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "severity",
+          "name": "严重级别",
+          "type": "select",
+          "default": "一般",
+          "options": [
+            "阻塞",
+            "严重",
+            "一般",
+            "提示"
+          ]
+        },
+        {
+          "key": "build",
+          "name": "构建",
+          "type": "text"
+        },
+        {
+          "key": "environment",
+          "name": "环境",
+          "type": "select",
+          "options": [
+            "开发",
+            "测试",
+            "预发",
+            "生产"
+          ]
+        },
+        {
+          "key": "requirement",
+          "name": "对应需求",
+          "type": "record",
+          "ref_view": "requirements"
+        },
+        {
+          "key": "round",
+          "name": "轮次",
+          "type": "number",
+          "default": 1
+        },
+        {
+          "key": "category",
+          "name": "问题分类",
+          "type": "select",
+          "required": false,
+          "options": [
+            "产品缺陷",
+            "环境问题",
+            "用例问题"
+          ],
+          "default": "产品缺陷"
+        },
+        {
+          "key": "reopen_count",
+          "name": "重开次数",
+          "type": "number",
+          "required": false
+        },
+        {
+          "key": "evidence",
+          "name": "证据与复测记录",
+          "type": "text",
+          "required": false
+        }
+      ]
+    },
+    {
+      "key": "releases",
+      "name": "发布申请",
+      "description": "上线申请、放行条件与回退记录。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "build",
+        "environment",
+        "approved",
+        "updated_at",
+        "deployment_package",
+        "trial_scope"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "build",
+        "environment",
+        "trial_scope"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "build",
+          "name": "构建",
+          "type": "text"
+        },
+        {
+          "key": "environment",
+          "name": "目标环境",
+          "type": "select",
+          "options": [
+            "测试",
+            "预发",
+            "生产"
+          ]
+        },
+        {
+          "key": "approved",
+          "name": "已批准",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "key": "rollback",
+          "name": "回退方案",
+          "type": "text"
+        },
+        {
+          "key": "deployment_package",
+          "name": "部署包",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "config_digest",
+          "name": "配置摘要",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "trial_scope",
+          "name": "试点开放范围",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "rollback_target",
+          "name": "回退目标版本",
+          "type": "text",
+          "required": false
+        }
+      ],
+      "extensions": [
+        "verification_release"
+      ]
+    },
+    {
+      "key": "acceptances",
+      "name": "验收单",
+      "description": "按批次逐项签收并保留快照。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "batch",
+        "signed",
+        "release",
+        "updated_at",
+        "items",
+        "leftovers",
+        "recheck_date",
+        "owner",
+        "due"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "batch",
+        "signed",
+        "items",
+        "leftovers",
+        "owner",
+        "due"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "batch",
+          "name": "批次",
+          "type": "text"
+        },
+        {
+          "key": "signed",
+          "name": "已签收",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "key": "release",
+          "name": "对应发布",
+          "type": "record",
+          "ref_view": "releases"
+        },
+        {
+          "key": "remark",
+          "name": "备注",
+          "type": "text"
+        },
+        {
+          "key": "items",
+          "name": "验收项",
+          "type": "text"
+        },
+        {
+          "key": "leftovers",
+          "name": "遗留项",
+          "type": "text"
+        },
+        {
+          "key": "recheck_date",
+          "name": "复验日期",
+          "type": "date"
+        },
+        {
+          "key": "owner",
+          "name": "遗留项责任人",
+          "type": "member",
+          "required": false
+        },
+        {
+          "key": "due",
+          "name": "遗留项期限",
+          "type": "date",
+          "required": false
+        }
+      ],
+      "extensions": [
+        "batch_acceptance"
+      ]
+    },
+    {
+      "key": "payments",
+      "name": "付款计划",
+      "description": "付款节点、触发条件与到账核销。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "contract",
+        "batch",
+        "node",
+        "amount",
+        "condition",
+        "triggered",
+        "settled",
+        "updated_at",
+        "invoice",
+        "received_at"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "contract",
+        "batch",
+        "node",
+        "amount",
+        "condition",
+        "triggered"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "contract",
+          "name": "合同",
+          "type": "record",
+          "ref_view": "contracts",
+          "required": false
+        },
+        {
+          "key": "batch",
+          "name": "批次",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "node",
+          "name": "付款节点",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "amount",
+          "name": "金额",
+          "type": "number",
+          "required": false
+        },
+        {
+          "key": "condition",
+          "name": "触发条件",
+          "type": "select",
+          "options": [
+            "单条签收",
+            "全批签收"
+          ],
+          "required": false
+        },
+        {
+          "key": "triggered",
+          "name": "已触发",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "key": "triggered_at",
+          "name": "触发时间",
+          "type": "date",
+          "required": false
+        },
+        {
+          "key": "settled",
+          "name": "已核销",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "key": "invoice",
+          "name": "发票",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "received_at",
+          "name": "到账日期",
+          "type": "date",
+          "required": false
+        },
+        {
+          "key": "voucher",
+          "name": "回款凭证",
+          "type": "text",
+          "required": false
+        }
+      ]
+    },
+    {
+      "key": "rectifications",
+      "name": "整改申请",
+      "description": "客户试用或验收问题的整改与复验。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "source",
+        "round",
+        "result",
+        "updated_at",
+        "owner"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "source",
+        "round"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "source",
+          "name": "原验收申请",
+          "type": "record",
+          "ref_view": "acceptances"
+        },
+        {
+          "key": "issues",
+          "name": "问题清单",
+          "type": "text"
+        },
+        {
+          "key": "round",
+          "name": "复验轮次",
+          "type": "number"
+        },
+        {
+          "key": "result",
+          "name": "复验结论",
+          "type": "text"
+        },
+        {
+          "key": "deadline",
+          "name": "复验期限",
+          "type": "date"
+        },
+        {
+          "key": "owner",
+          "name": "整改责任人",
+          "type": "member",
+          "required": false
+        },
+        {
+          "key": "evidence",
+          "name": "复核证据",
+          "type": "text",
+          "required": false
+        }
+      ]
+    },
+    {
+      "key": "work_orders",
+      "name": "生产工单",
+      "description": "生产环境异常处理、回访与复盘。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "environment",
+        "release",
+        "severity",
+        "updated_at",
+        "incident_key",
+        "department",
+        "owner"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "severity",
+        "incident_key"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "environment",
+          "name": "环境",
+          "type": "text"
+        },
+        {
+          "key": "release",
+          "name": "关联发布",
+          "type": "record",
+          "ref_view": "releases"
+        },
+        {
+          "key": "severity",
+          "name": "严重程度",
+          "type": "select",
+          "options": [
+            "高",
+            "中",
+            "低"
+          ]
+        },
+        {
+          "key": "root_cause",
+          "name": "根因",
+          "type": "text"
+        },
+        {
+          "key": "follow_up",
+          "name": "回访记录",
+          "type": "text"
+        },
+        {
+          "key": "incident_key",
+          "name": "事故标识",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "department",
+          "name": "报障部门",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "owner",
+          "name": "处理负责人",
+          "type": "member",
+          "required": false
+        }
+      ]
+    },
+    {
+      "key": "closures",
+      "name": "结项申请",
+      "description": "合同、验收、回款、质保与工单核对后的结项审批。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": [
+          "view"
+        ]
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "contract_checked",
+        "acceptance_checked",
+        "payment_checked",
+        "warranty_checked",
+        "work_order_checked",
+        "updated_at"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "contract_checked",
+        "acceptance_checked",
+        "payment_checked",
+        "warranty_checked",
+        "work_order_checked"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "contract_checked",
+          "name": "合同义务已核对",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "key": "acceptance_checked",
+          "name": "验收已签收",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "key": "payment_checked",
+          "name": "款项已结清",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "key": "warranty_checked",
+          "name": "质保义务已完成",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "key": "work_order_checked",
+          "name": "生产工单已关闭",
+          "type": "boolean",
+          "required": false
+        },
+        {
+          "key": "summary",
+          "name": "结项说明",
+          "type": "text",
+          "required": false
+        },
+        {
+          "key": "follow_up",
+          "name": "复盘与后续委托",
+          "type": "text",
+          "required": false
+        }
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "key": "requirement_review",
+      "name": "需求评审",
+      "description": "需求负责人补充需求后提交评审，负责人评审通过。",
+      "start": "requirement_draft",
+      "input": {
+        "view": "requirements",
+        "multiple": false,
+        "required": true
+      },
+      "nodes": [
+        {
+          "key": "requirement_draft",
+          "name": "编写需求",
+          "x": 80,
+          "y": 140,
+          "mode": "direct",
+          "terminal": false,
+          "due_hours": 48,
+          "instructions": "补充需求后提交评审。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "requirements",
+              "actions": [
+                "view",
+                "update",
+                "submit"
+              ],
+              "scope": "input"
+            }
+          ]
+        },
+        {
+          "key": "requirement_approve",
+          "name": "需求评审",
+          "x": 360,
+          "y": 140,
+          "mode": "direct",
+          "terminal": true,
+          "due_hours": 24,
+          "instructions": "评审通过后完成流程。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "requirements",
+              "actions": [
+                "view",
+                "return",
+                "approve"
+              ],
+              "scope": "input"
+            }
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "from": "requirement_draft",
+          "to": "requirement_approve",
+          "kind": "normal",
+          "label": "提交评审"
+        },
+        {
+          "from": "requirement_approve",
+          "to": "requirement_draft",
+          "kind": "return",
+          "label": "退回处理"
+        }
+      ]
+    },
+    {
+      "key": "defect_fix",
+      "name": "缺陷修复",
+      "description": "研发修复缺陷并提交，测试负责人验证通过。",
+      "start": "fix_defect",
+      "input": {
+        "view": "defects",
+        "multiple": false,
+        "required": true
+      },
+      "nodes": [
+        {
+          "key": "fix_defect",
+          "name": "修复缺陷",
+          "x": 80,
+          "y": 140,
+          "mode": "direct",
+          "terminal": false,
+          "due_hours": 48,
+          "instructions": "修复缺陷并补充开发任务后提交验证。",
+          "executor": {
+            "type": "role",
+            "role": "editor"
+          },
+          "views": [
+            {
+              "view": "defects",
+              "actions": [
+                "view",
+                "update",
+                "submit"
+              ],
+              "scope": "input"
+            },
+            {
+              "view": "tasks",
+              "actions": [
+                "view",
+                "create",
+                "update",
+                "submit"
+              ],
+              "scope": "input"
+            }
+          ]
+        },
+        {
+          "key": "verify_defect",
+          "name": "验证缺陷",
+          "x": 360,
+          "y": 140,
+          "mode": "direct",
+          "terminal": true,
+          "due_hours": 24,
+          "instructions": "验证通过后完成流程；未通过退回修复。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "defects",
+              "actions": [
+                "view",
+                "return",
+                "approve"
+              ],
+              "scope": "input"
+            }
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "from": "fix_defect",
+          "to": "verify_defect",
+          "kind": "normal",
+          "label": "提交验证"
+        },
+        {
+          "from": "verify_defect",
+          "to": "fix_defect",
+          "kind": "return",
+          "label": "退回修复"
+        }
+      ]
+    },
+    {
+      "key": "release_approval",
+      "name": "发布审批",
+      "description": "发布负责人核对测试与缺陷后提交，负责人审批。",
+      "start": "release_check",
+      "input": {
+        "view": "releases",
+        "multiple": false,
+        "required": true
+      },
+      "nodes": [
+        {
+          "key": "release_check",
+          "name": "发布核对",
+          "x": 80,
+          "y": 140,
+          "mode": "direct",
+          "terminal": false,
+          "due_hours": 48,
+          "instructions": "核对测试与缺陷后提交审批。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "releases",
+              "actions": [
+                "view",
+                "update",
+                "submit"
+              ],
+              "scope": "input"
+            },
+            {
+              "view": "tests",
+              "actions": [
+                "view"
+              ],
+              "scope": "input"
+            },
+            {
+              "view": "defects",
+              "actions": [
+                "view"
+              ],
+              "scope": "input"
+            }
+          ]
+        },
+        {
+          "key": "release_approve",
+          "name": "发布审批",
+          "x": 360,
+          "y": 140,
+          "mode": "direct",
+          "terminal": true,
+          "due_hours": 24,
+          "instructions": "审批通过后完成流程；不通过退回核对。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "releases",
+              "actions": [
+                "view",
+                "return",
+                "approve"
+              ],
+              "scope": "input"
+            },
+            {
+              "view": "tests",
+              "actions": [
+                "view"
+              ],
+              "scope": "input"
+            },
+            {
+              "view": "defects",
+              "actions": [
+                "view"
+              ],
+              "scope": "input"
+            }
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "from": "release_check",
+          "to": "release_approve",
+          "kind": "normal",
+          "label": "提交审批"
+        },
+        {
+          "from": "release_approve",
+          "to": "release_check",
+          "kind": "return",
+          "label": "退回核对"
+        }
+      ]
+    },
+    {
+      "key": "acceptance_sign",
+      "name": "验收审批",
+      "description": "验收负责人核对验收单、发布与测试记录后审批。",
+      "start": "acceptance_review",
+      "input": {
+        "view": "acceptances",
+        "multiple": false,
+        "required": true
+      },
+      "nodes": [
+        {
+          "key": "acceptance_review",
+          "name": "验收审批",
+          "x": 80,
+          "y": 140,
+          "mode": "direct",
+          "terminal": true,
+          "due_hours": 48,
+          "instructions": "核对验收范围、发布与测试记录后审批。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "acceptances",
+              "actions": [
+                "view",
+                "approve"
+              ],
+              "scope": "input"
+            },
+            {
+              "view": "releases",
+              "actions": [
+                "view"
+              ],
+              "scope": "input"
+            },
+            {
+              "view": "tests",
+              "actions": [
+                "view"
+              ],
+              "scope": "input"
+            }
+          ]
+        }
+      ],
+      "edges": []
+    },
+    {
+      "key": "change_approval",
+      "name": "变更审批",
+      "description": "登记变更单并对比基线与影响后审批。",
+      "start": "change_draft",
+      "input": {
+        "view": "changes",
+        "multiple": false,
+        "required": true
+      },
+      "nodes": [
+        {
+          "key": "change_draft",
+          "name": "起草变更",
+          "x": 80,
+          "y": 140,
+          "mode": "direct",
+          "terminal": false,
+          "due_hours": 48,
+          "instructions": "对比原版与草案，登记影响范围。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "changes",
+              "actions": [
+                "view",
+                "update",
+                "submit"
+              ],
+              "scope": "input"
+            }
+          ]
+        },
+        {
+          "key": "change_approve",
+          "name": "变更审批",
+          "x": 360,
+          "y": 140,
+          "mode": "direct",
+          "terminal": true,
+          "due_hours": 24,
+          "instructions": "校验基线和影响范围后审批。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "changes",
+              "actions": [
+                "view",
+                "return",
+                "approve"
+              ],
+              "scope": "input"
+            }
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "from": "change_draft",
+          "to": "change_approve",
+          "kind": "normal",
+          "label": "提交审批"
+        },
+        {
+          "from": "change_approve",
+          "to": "change_draft",
+          "kind": "return",
+          "label": "退回处理"
+        }
+      ]
+    },
+    {
+      "key": "rectification",
+      "name": "整改申请",
+      "description": "引用原验收申请，整改问题并逐项复验。",
+      "start": "rectify_handle",
+      "input": {
+        "view": "rectifications",
+        "multiple": false,
+        "required": true
+      },
+      "nodes": [
+        {
+          "key": "rectify_handle",
+          "name": "整改处理",
+          "x": 80,
+          "y": 140,
+          "mode": "direct",
+          "terminal": false,
+          "due_hours": 48,
+          "instructions": "拆分问题并分派处理。",
+          "executor": {
+            "type": "role",
+            "role": "editor"
+          },
+          "views": [
+            {
+              "view": "rectifications",
+              "actions": [
+                "view",
+                "update",
+                "submit"
+              ],
+              "scope": "input"
+            }
+          ]
+        },
+        {
+          "key": "rectify_verify",
+          "name": "整改复验",
+          "x": 360,
+          "y": 140,
+          "mode": "direct",
+          "terminal": true,
+          "due_hours": 24,
+          "instructions": "逐项复核整改结果。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "rectifications",
+              "actions": [
+                "view",
+                "return",
+                "approve"
+              ],
+              "scope": "input"
+            }
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "from": "rectify_handle",
+          "to": "rectify_verify",
+          "kind": "normal",
+          "label": "提交审批"
+        },
+        {
+          "from": "rectify_verify",
+          "to": "rectify_handle",
+          "kind": "return",
+          "label": "退回处理"
+        }
+      ]
+    },
+    {
+      "key": "production_incident",
+      "name": "生产工单",
+      "description": "生产异常处理、发布补丁与回访关闭。",
+      "start": "incident_handle",
+      "input": {
+        "view": "work_orders",
+        "multiple": false,
+        "required": true
+      },
+      "nodes": [
+        {
+          "key": "incident_handle",
+          "name": "异常处理",
+          "x": 80,
+          "y": 140,
+          "mode": "direct",
+          "terminal": false,
+          "due_hours": 48,
+          "instructions": "记录异常、恢复服务并同步修复。",
+          "executor": {
+            "type": "role",
+            "role": "editor"
+          },
+          "views": [
+            {
+              "view": "work_orders",
+              "actions": [
+                "view",
+                "update",
+                "submit"
+              ],
+              "scope": "input"
+            }
+          ]
+        },
+        {
+          "key": "incident_close",
+          "name": "工单关闭",
+          "x": 360,
+          "y": 140,
+          "mode": "direct",
+          "terminal": true,
+          "due_hours": 24,
+          "instructions": "核对恢复结果、回访记录后关闭。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "work_orders",
+              "actions": [
+                "view",
+                "return",
+                "approve"
+              ],
+              "scope": "input"
+            }
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "from": "incident_handle",
+          "to": "incident_close",
+          "kind": "normal",
+          "label": "提交审批"
+        },
+        {
+          "from": "incident_close",
+          "to": "incident_handle",
+          "kind": "return",
+          "label": "退回处理"
+        }
+      ]
+    },
+    {
+      "key": "project_initiation",
+      "name": "立项审批",
+      "description": "提交立项申请，负责人评估通过后进入招标阶段。",
+      "start": "project_initiation_draft",
+      "input": {
+        "view": "initiatives",
+        "multiple": false,
+        "required": true
+      },
+      "nodes": [
+        {
+          "key": "project_initiation_draft",
+          "name": "编写立项申请",
+          "x": 80,
+          "y": 140,
+          "mode": "direct",
+          "terminal": false,
+          "due_hours": 48,
+          "instructions": "登记客户、目标、预算、投标时限、收益、资源和风险。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "initiatives",
+              "actions": [
+                "view",
+                "update",
+                "submit"
+              ],
+              "scope": "input"
+            }
+          ]
+        },
+        {
+          "key": "project_initiation_approve",
+          "name": "立项审批",
+          "x": 360,
+          "y": 140,
+          "mode": "direct",
+          "terminal": true,
+          "due_hours": 24,
+          "instructions": "负责人评估并决定是否批准立项。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "initiatives",
+              "actions": [
+                "view",
+                "return",
+                "approve"
+              ],
+              "scope": "input"
+            }
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "from": "project_initiation_draft",
+          "to": "project_initiation_approve",
+          "kind": "normal",
+          "label": "提交审批"
+        },
+        {
+          "from": "project_initiation_approve",
+          "to": "project_initiation_draft",
+          "kind": "return",
+          "label": "退回处理"
+        }
+      ]
+    },
+    {
+      "key": "tender_review",
+      "name": "招标与答疑",
+      "description": "登记招标文件与补遗，技术负责人确认条款响应和待澄清项。",
+      "start": "tender_draft",
+      "input": {
+        "view": "tenders",
+        "multiple": false,
+        "required": true
+      },
+      "nodes": [
+        {
+          "key": "tender_draft",
+          "name": "整理招标文件",
+          "x": 80,
+          "y": 140,
+          "mode": "direct",
+          "terminal": false,
+          "due_hours": 48,
+          "instructions": "登记招标文件、补遗、条款响应和待澄清项。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "tenders",
+              "actions": [
+                "view",
+                "update",
+                "submit"
+              ],
+              "scope": "input"
+            }
+          ]
+        },
+        {
+          "key": "tender_approve",
+          "name": "确认招标条款",
+          "x": 360,
+          "y": 140,
+          "mode": "direct",
+          "terminal": true,
+          "due_hours": 24,
+          "instructions": "技术负责人确认最终条款清单和答疑纪要。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "tenders",
+              "actions": [
+                "view",
+                "return",
+                "approve"
+              ],
+              "scope": "input"
+            }
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "from": "tender_draft",
+          "to": "tender_approve",
+          "kind": "normal",
+          "label": "提交审批"
+        },
+        {
+          "from": "tender_approve",
+          "to": "tender_draft",
+          "kind": "return",
+          "label": "退回处理"
+        }
+      ]
+    },
+    {
+      "key": "bid_review",
+      "name": "投标与定标",
+      "description": "准备技术方案和商务报价，授权人审核定稿并登记结果。",
+      "start": "bid_draft",
+      "input": {
+        "view": "bids",
+        "multiple": false,
+        "required": true
+      },
+      "nodes": [
+        {
+          "key": "bid_draft",
+          "name": "准备投标",
+          "x": 80,
+          "y": 140,
+          "mode": "direct",
+          "terminal": false,
+          "due_hours": 48,
+          "instructions": "准备技术方案和报价，登记递交回执与澄清。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "bids",
+              "actions": [
+                "view",
+                "update",
+                "submit"
+              ],
+              "scope": "input"
+            }
+          ]
+        },
+        {
+          "key": "bid_approve",
+          "name": "审核定标",
+          "x": 360,
+          "y": 140,
+          "mode": "direct",
+          "terminal": true,
+          "due_hours": 24,
+          "instructions": "授权人审核定稿，登记中标或未中标结果。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "bids",
+              "actions": [
+                "view",
+                "return",
+                "approve"
+              ],
+              "scope": "input"
+            }
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "from": "bid_draft",
+          "to": "bid_approve",
+          "kind": "normal",
+          "label": "提交审批"
+        },
+        {
+          "from": "bid_approve",
+          "to": "bid_draft",
+          "kind": "return",
+          "label": "退回处理"
+        }
+      ]
+    },
+    {
+      "key": "design_review",
+      "name": "设计评审",
+      "description": "提交设计评审，评审意见闭环后通过。",
+      "start": "design_draft",
+      "input": {
+        "view": "designs",
+        "multiple": false,
+        "required": true
+      },
+      "nodes": [
+        {
+          "key": "design_draft",
+          "name": "编写设计",
+          "x": 80,
+          "y": 140,
+          "mode": "direct",
+          "terminal": false,
+          "due_hours": 48,
+          "instructions": "提交数据模型、接口、权限与交互设计。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "designs",
+              "actions": [
+                "view",
+                "update",
+                "submit"
+              ],
+              "scope": "input"
+            }
+          ]
+        },
+        {
+          "key": "design_approve",
+          "name": "设计评审",
+          "x": 360,
+          "y": 140,
+          "mode": "direct",
+          "terminal": true,
+          "due_hours": 24,
+          "instructions": "评审设计并记录意见，修订后复审通过。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "designs",
+              "actions": [
+                "view",
+                "return",
+                "approve"
+              ],
+              "scope": "input"
+            }
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "from": "design_draft",
+          "to": "design_approve",
+          "kind": "normal",
+          "label": "提交审批"
+        },
+        {
+          "from": "design_approve",
+          "to": "design_draft",
+          "kind": "return",
+          "label": "退回处理"
+        }
+      ]
+    },
+    {
+      "key": "code_review",
+      "name": "代码评审",
+      "description": "提交代码差异，评审通过后合并并重新构建。",
+      "start": "code_draft",
+      "input": {
+        "view": "code_reviews",
+        "multiple": false,
+        "required": true
+      },
+      "nodes": [
+        {
+          "key": "code_draft",
+          "name": "提交代码评审",
+          "x": 80,
+          "y": 140,
+          "mode": "direct",
+          "terminal": false,
+          "due_hours": 48,
+          "instructions": "记录分支、变更差异和复核请求。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "code_reviews",
+              "actions": [
+                "view",
+                "update",
+                "submit"
+              ],
+              "scope": "input"
+            }
+          ]
+        },
+        {
+          "key": "code_approve",
+          "name": "代码评审",
+          "x": 360,
+          "y": 140,
+          "mode": "direct",
+          "terminal": true,
+          "due_hours": 24,
+          "instructions": "复核代码差异并记录合并结论。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "code_reviews",
+              "actions": [
+                "view",
+                "return",
+                "approve"
+              ],
+              "scope": "input"
+            }
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "from": "code_draft",
+          "to": "code_approve",
+          "kind": "normal",
+          "label": "提交审批"
+        },
+        {
+          "from": "code_approve",
+          "to": "code_draft",
+          "kind": "return",
+          "label": "退回处理"
+        }
+      ]
+    },
+    {
+      "key": "closure_review",
+      "name": "结项审批",
+      "description": "核对合同、验收、款项、质保和工单后审批结项。",
+      "start": "closure_draft",
+      "input": {
+        "view": "closures",
+        "multiple": false,
+        "required": true
+      },
+      "nodes": [
+        {
+          "key": "closure_draft",
+          "name": "提交结项申请",
+          "x": 80,
+          "y": 140,
+          "mode": "direct",
+          "terminal": false,
+          "due_hours": 48,
+          "instructions": "核对合同义务、验收单、回款、质保与工单，填写结项说明。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "closures",
+              "actions": [
+                "view",
+                "update",
+                "submit"
+              ],
+              "scope": "input"
+            }
+          ]
+        },
+        {
+          "key": "closure_approve",
+          "name": "结项审批",
+          "x": 360,
+          "y": 140,
+          "mode": "direct",
+          "terminal": true,
+          "due_hours": 24,
+          "instructions": "负责人复核结项材料，通过后方可归档项目。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "closures",
+              "actions": [
+                "view",
+                "return",
+                "approve"
+              ],
+              "scope": "input"
+            }
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "from": "closure_draft",
+          "to": "closure_approve",
+          "kind": "normal",
+          "label": "提交审批"
+        },
+        {
+          "from": "closure_approve",
+          "to": "closure_draft",
+          "kind": "return",
+          "label": "退回处理"
+        }
+      ]
+    },
+    {
+      "key": "contract_review",
+      "name": "合同会签",
+      "description": "合同草稿经法务、财务和交付负责人依次会签。",
+      "start": "contract_draft",
+      "input": {
+        "view": "contracts",
+        "multiple": false,
+        "required": true
+      },
+      "nodes": [
+        {
+          "key": "contract_draft",
+          "name": "拟定合同",
+          "x": 80,
+          "y": 140,
+          "mode": "direct",
+          "terminal": false,
+          "due_hours": 48,
+          "instructions": "对照投标承诺整理范围、验收标准、交期和付款节点。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "contracts",
+              "actions": [
+                "view",
+                "update",
+                "submit"
+              ],
+              "scope": "input"
+            }
+          ]
+        },
+        {
+          "key": "contract_legal",
+          "name": "法务会签",
+          "x": 280,
+          "y": 140,
+          "mode": "direct",
+          "terminal": false,
+          "due_hours": 48,
+          "instructions": "核对合同范围、验收标准、责任与违约条款。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "contracts",
+              "actions": [
+                "view",
+                "return",
+                "approve"
+              ],
+              "scope": "input"
+            }
+          ]
+        },
+        {
+          "key": "contract_finance",
+          "name": "财务会签",
+          "x": 480,
+          "y": 140,
+          "mode": "direct",
+          "terminal": false,
+          "due_hours": 48,
+          "instructions": "核对合同金额、付款节点、开票与回款安排。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "contracts",
+              "actions": [
+                "view",
+                "return",
+                "approve"
+              ],
+              "scope": "input"
+            }
+          ]
+        },
+        {
+          "key": "contract_delivery",
+          "name": "交付会签",
+          "x": 680,
+          "y": 140,
+          "mode": "direct",
+          "terminal": true,
+          "due_hours": 24,
+          "instructions": "核对交付范围、工期、验收与质保义务者。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "contracts",
+              "actions": [
+                "view",
+                "return",
+                "approve"
+              ],
+              "scope": "input"
+            }
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "from": "contract_draft",
+          "to": "contract_legal",
+          "kind": "normal",
+          "label": "提交会签"
+        },
+        {
+          "from": "contract_legal",
+          "to": "contract_finance",
+          "kind": "normal",
+          "label": "法务通过"
+        },
+        {
+          "from": "contract_finance",
+          "to": "contract_delivery",
+          "kind": "normal",
+          "label": "财务通过"
+        },
+        {
+          "from": "contract_legal",
+          "to": "contract_draft",
+          "kind": "return",
+          "label": "退回修改"
+        },
+        {
+          "from": "contract_finance",
+          "to": "contract_draft",
+          "kind": "return",
+          "label": "退回修改"
+        },
+        {
+          "from": "contract_delivery",
+          "to": "contract_draft",
+          "kind": "return",
+          "label": "退回修改"
+        }
+      ]
+    }
+  ],
+  "triggers": [
+    {
+      "key": "manual_requirement_review",
+      "name": "手动发起需求评审",
+      "type": "manual",
+      "target_flow": "requirement_review",
+      "enabled": true,
+      "roles": [
+        "owner",
+        "editor"
+      ],
+      "members": [],
+      "views": [
+        "requirements"
+      ]
+    },
+    {
+      "key": "manual_defect_fix",
+      "name": "手动发起缺陷修复",
+      "type": "manual",
+      "target_flow": "defect_fix",
+      "enabled": true,
+      "roles": [
+        "owner",
+        "editor"
+      ],
+      "members": [],
+      "views": [
+        "defects"
+      ]
+    },
+    {
+      "key": "manual_release_approval",
+      "name": "手动发起发布审批",
+      "type": "manual",
+      "target_flow": "release_approval",
+      "enabled": true,
+      "roles": [
+        "owner",
+        "editor"
+      ],
+      "members": [],
+      "views": [
+        "releases"
+      ]
+    },
+    {
+      "key": "manual_acceptance_sign",
+      "name": "手动发起验收审批",
+      "type": "manual",
+      "target_flow": "acceptance_sign",
+      "enabled": true,
+      "roles": [
+        "owner",
+        "editor"
+      ],
+      "members": [],
+      "views": [
+        "acceptances"
+      ]
+    },
+    {
+      "key": "manual_change_approval",
+      "name": "手动发起变更审批",
+      "type": "manual",
+      "target_flow": "change_approval",
+      "enabled": true,
+      "roles": [
+        "owner",
+        "editor"
+      ],
+      "members": [],
+      "views": [
+        "changes"
+      ]
+    },
+    {
+      "key": "manual_rectification",
+      "name": "手动发起整改申请",
+      "type": "manual",
+      "target_flow": "rectification",
+      "enabled": true,
+      "roles": [
+        "owner",
+        "editor"
+      ],
+      "members": [],
+      "views": [
+        "rectifications"
+      ]
+    },
+    {
+      "key": "manual_production_incident",
+      "name": "手动发起生产工单",
+      "type": "manual",
+      "target_flow": "production_incident",
+      "enabled": true,
+      "roles": [
+        "owner",
+        "editor"
+      ],
+      "members": [],
+      "views": [
+        "work_orders"
+      ]
+    },
+    {
+      "key": "manual_project_initiation",
+      "name": "手动发起立项审批",
+      "type": "manual",
+      "target_flow": "project_initiation",
+      "enabled": true,
+      "roles": [
+        "owner",
+        "editor"
+      ],
+      "members": [],
+      "views": [
+        "initiatives"
+      ]
+    },
+    {
+      "key": "manual_tender_review",
+      "name": "手动发起招标与答疑",
+      "type": "manual",
+      "target_flow": "tender_review",
+      "enabled": true,
+      "roles": [
+        "owner",
+        "editor"
+      ],
+      "members": [],
+      "views": [
+        "tenders"
+      ]
+    },
+    {
+      "key": "manual_bid_review",
+      "name": "手动发起投标与定标",
+      "type": "manual",
+      "target_flow": "bid_review",
+      "enabled": true,
+      "roles": [
+        "owner",
+        "editor"
+      ],
+      "members": [],
+      "views": [
+        "bids"
+      ]
+    },
+    {
+      "key": "manual_design_review",
+      "name": "手动发起设计评审",
+      "type": "manual",
+      "target_flow": "design_review",
+      "enabled": true,
+      "roles": [
+        "owner",
+        "editor"
+      ],
+      "members": [],
+      "views": [
+        "designs"
+      ]
+    },
+    {
+      "key": "manual_code_review",
+      "name": "手动发起代码评审",
+      "type": "manual",
+      "target_flow": "code_review",
+      "enabled": true,
+      "roles": [
+        "owner",
+        "editor"
+      ],
+      "members": [],
+      "views": [
+        "code_reviews"
+      ]
+    },
+    {
+      "key": "manual_closure_review",
+      "name": "手动发起结项审批",
+      "type": "manual",
+      "target_flow": "closure_review",
+      "enabled": true,
+      "roles": [
+        "owner",
+        "editor"
+      ],
+      "members": [],
+      "views": [
+        "closures"
+      ]
+    },
+    {
+      "key": "manual_contract_review",
+      "name": "手动发起合同会签",
+      "type": "manual",
+      "target_flow": "contract_review",
+      "enabled": true,
+      "roles": [
+        "owner",
+        "editor"
+      ],
+      "members": [],
+      "views": [
+        "contracts"
+      ]
+    }
+  ],
+  "description": "从立项、招标、投标、合同、设计、开发、测试、发布、验收、结算到结项归档的软件研发模板。"
+}

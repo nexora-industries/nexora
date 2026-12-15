@@ -1,0 +1,4 @@
+{
+  "files": { "includes": ["src/**", "e2e/**", "!src/lib/schema.ts"] },
+  "formatter": {"indentStyle": "space","lineWidth":105}
+}
