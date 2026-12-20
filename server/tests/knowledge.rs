@@ -326,3 +326,205 @@ async fn knowledge_bases_documents_versions_and_retrieval() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn knowledge_base_grants_restrict_and_extend_access() {
+    let url = std::env::var("NEXORA_TEST_DATABASE_URL")
+        .expect("set NEXORA_TEST_DATABASE_URL to an isolated *_test database");
+    let options = url.parse::<PgConnectOptions>().unwrap();
+    assert!(
+        matches!(options.get_host(), "127.0.0.1" | "localhost" | "postgres")
+            && options.get_database().unwrap().ends_with("_test")
+    );
+    let pool = nexora::connect(&url, None).await.unwrap();
+    let owner = PgPool::connect(&url).await.unwrap();
+    sqlx::raw_sql(include_str!("../seed.sql"))
+        .execute(&owner)
+        .await
+        .unwrap();
+    let app = nexora::app(pool, false);
+    let platform = login(&app, "atlas", "lin").await;
+    let code = format!("kg{}", Uuid::new_v4().simple());
+    call(
+        &app,
+        &platform,
+        "POST",
+        "tenants",
+        json!({"code":code,"name":"授权测试租户","administrator":{"name":"授权管理员","username":"chen"}}),
+        200,
+    )
+    .await;
+    let admin = login(&app, &code, "chen").await;
+    let created = call(
+        &app,
+        &admin,
+        "POST",
+        "knowledge-bases",
+        json!({"name":"受限知识库","description":"仅授权成员可访问"}),
+        200,
+    )
+    .await
+    .1;
+    let base_id = created["knowledge_base_id"].as_str().unwrap().to_string();
+    call(
+        &app,
+        &admin,
+        "POST",
+        &format!("knowledge-bases/{base_id}/documents"),
+        json!({"name":"初始文档","content":"受限内容"}),
+        200,
+    )
+    .await;
+
+    let username = format!("k{}", &Uuid::new_v4().simple().to_string()[..10]);
+    call(
+        &app,
+        &admin,
+        "POST",
+        "users",
+        json!({"username":username,"name":"知识成员","password":"Nexora-demo-42"}),
+        200,
+    )
+    .await;
+    let users = get(&app, &admin, "users").await;
+    let worker_id = users
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|user| user["username"] == username.as_str())
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let role_name = format!("知识角色 {}", &Uuid::new_v4().simple().to_string()[..6]);
+    call(
+        &app,
+        &admin,
+        "POST",
+        "roles",
+        json!({"name":role_name,"scope":"tenant"}),
+        200,
+    )
+    .await;
+    let roles = get(&app, &admin, "roles").await;
+    let role_id = roles
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["name"] == role_name.as_str())
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call(
+        &app,
+        &admin,
+        "PUT",
+        &format!("roles/{role_id}/grants"),
+        json!({"permissions":["home","knowledge"]}),
+        200,
+    )
+    .await;
+    call(
+        &app,
+        &admin,
+        "PUT",
+        &format!("memberships/{worker_id}/roles"),
+        json!({"role_ids":[role_id]}),
+        200,
+    )
+    .await;
+    let worker = login(&app, &code, &username).await;
+    let bases = get(&app, &worker, "knowledge-bases").await;
+    assert!(
+        !bases
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|base| base["id"] == base_id.as_str()),
+        "unauthorized tenant knowledge base should not be listed"
+    );
+    call(
+        &app,
+        &worker,
+        "GET",
+        &format!("knowledge-bases/{base_id}/documents"),
+        Value::Null,
+        403,
+    )
+    .await;
+    call(
+        &app,
+        &admin,
+        "PUT",
+        &format!("knowledge-bases/{base_id}/grants"),
+        json!({"grants":[{"membership_id":worker_id,"access":"view"}]}),
+        200,
+    )
+    .await;
+    let bases = get(&app, &worker, "knowledge-bases").await;
+    let visible = bases
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|base| base["id"] == base_id.as_str())
+        .expect("granted base should be listed");
+    assert_eq!(visible["can_edit"], false);
+    call(
+        &app,
+        &worker,
+        "GET",
+        &format!("knowledge-bases/{base_id}/documents"),
+        Value::Null,
+        200,
+    )
+    .await;
+    // View-only grant cannot write.
+    call(
+        &app,
+        &worker,
+        "POST",
+        &format!("knowledge-bases/{base_id}/documents"),
+        json!({"name":"无权限文档","content":"不应写入"}),
+        403,
+    )
+    .await;
+    call(
+        &app,
+        &admin,
+        "PUT",
+        &format!("knowledge-bases/{base_id}/grants"),
+        json!({"grants":[{"membership_id":worker_id,"access":"edit"}]}),
+        200,
+    )
+    .await;
+    call(
+        &app,
+        &worker,
+        "POST",
+        &format!("knowledge-bases/{base_id}/documents"),
+        json!({"name":"可写文档","content":"授权成员可以写入"}),
+        200,
+    )
+    .await;
+    let grants = get(&app, &admin, &format!("knowledge-bases/{base_id}/grants")).await;
+    assert_eq!(grants["grants"][0]["access"], "edit");
+    call(
+        &app,
+        &admin,
+        "PUT",
+        &format!("knowledge-bases/{base_id}/grants"),
+        json!({"grants":[]}),
+        200,
+    )
+    .await;
+    call(
+        &app,
+        &worker,
+        "GET",
+        &format!("knowledge-bases/{base_id}/documents"),
+        Value::Null,
+        403,
+    )
+    .await;
+}

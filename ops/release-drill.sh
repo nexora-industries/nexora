@@ -47,6 +47,15 @@ created=yes
 port=${NEXORA_RELEASE_DRILL_PORT:-3900}
 database_url="postgres://postgres:postgres@127.0.0.1:55432/$db"
 app_url="postgres://nexora_dev_app:nexora-local-app@127.0.0.1:55432/$db"
+# Validate the separate migration step before starting the API.
+NEXORA_ENV=production NEXORA_MIGRATE_ONLY=1 \
+  DATABASE_URL="$database_url" NEXORA_APP_DATABASE_URL="$app_url" \
+  server/target/release/nexora-api >"$tmp/migrate.log" 2>&1
+grep -q "migrations complete" "$tmp/migrate.log" || {
+  cat "$tmp/migrate.log" >&2
+  echo "Release migration step failed" >&2
+  exit 1
+}
 NEXORA_ENV=production NEXORA_HTTP_ADDR="127.0.0.1:$port" \
   DATABASE_URL="$database_url" NEXORA_APP_DATABASE_URL="$app_url" \
   server/target/release/nexora-api >"$tmp/api.log" 2>&1 &

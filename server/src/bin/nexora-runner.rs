@@ -7,9 +7,10 @@ async fn run_adapter_job(
     runner_id: Uuid,
     adapter: &str,
 ) -> Result<Option<Uuid>, Box<dyn std::error::Error>> {
-    let Some(job) = nexora::runner::lease(pool, tenant, runner_id).await? else {
+    let Some(mut job) = nexora::runner::lease(pool, tenant, runner_id).await? else {
         return Ok(None);
     };
+    let git_root = env::var("NEXORA_GIT_ROOT").unwrap_or_else(|_| "/data/nexora-git".to_owned());
     let heartbeat_pool = pool.clone();
     let job_id = job.id;
     let token = job.lease_token;
@@ -23,12 +24,25 @@ async fn run_adapter_job(
             }
         }
     });
-    let execution = match adapter {
-        "docker" => nexora::runner::execute_docker(&job).await,
-        "k8s" => nexora::runner::execute_k8s(&job).await,
-        "vm" => nexora::runner::execute_vm(&job).await,
-        _ => Err("未知执行适配器".to_owned()),
-    };
+    let execution = async {
+        nexora::runner::inject_deployment_secrets(
+            pool,
+            tenant,
+            std::path::Path::new(&git_root),
+            runner_id,
+            adapter,
+            &mut job,
+        )
+        .await?;
+        match adapter {
+            "docker" => nexora::runner::execute_docker(&job).await,
+            "k8s" => nexora::runner::execute_k8s(&job).await,
+            "vm" => nexora::runner::execute_vm(&job).await,
+            _ => Err("未知执行适配器".to_owned()),
+        }
+    }
+    .await
+    .and_then(|result| nexora::runner::attest_result(&job, runner_id, result));
     heartbeat.abort();
     match execution {
         Ok(result) => {
@@ -44,14 +58,28 @@ async fn run_adapter_job(
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let owner = env::var("DATABASE_URL")?;
+    let _log_guard = nexora::logging::init("nexora-runner");
     let runtime = env::var("NEXORA_APP_DATABASE_URL").ok();
-    let pool = nexora::connect(&owner, runtime.as_deref()).await?;
+    let database = env::var("DATABASE_URL")
+        .ok()
+        .or_else(|| runtime.clone())
+        .ok_or("DATABASE_URL or NEXORA_APP_DATABASE_URL is required")?;
+    let pool = nexora::connect(&database, runtime.as_deref()).await?;
     let tenant_code = env::var("NEXORA_TENANT_CODE")?;
     let runner_id = Uuid::parse_str(&env::var("NEXORA_RUNNER_ID")?)?;
-    let adapter = env::var("NEXORA_RUNNER_ADAPTER").unwrap_or_else(|_| "simulate".into());
+    let production = env::var("NEXORA_ENV").is_ok_and(|value| value == "production");
+    let adapter = env::var("NEXORA_RUNNER_ADAPTER").unwrap_or_else(|_| {
+        if production {
+            "docker".into()
+        } else {
+            "simulate".into()
+        }
+    });
     if !["simulate", "docker", "k8s", "vm"].contains(&adapter.as_str()) {
         return Err("NEXORA_RUNNER_ADAPTER must be simulate, docker, k8s or vm".into());
+    }
+    if production && adapter == "simulate" {
+        return Err("生产环境禁止使用 simulate 执行适配器".into());
     }
     let tenant: Option<Uuid> = sqlx::query_scalar("SELECT tenant_by_code($1)")
         .bind(&tenant_code)
@@ -63,7 +91,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|value| value.parse::<u64>().ok())
         .unwrap_or(1000)
         .max(100);
-    println!(
+    tracing::info!(
         "nexora-runner {runner_id} polling tenant {tenant_code} ({adapter}) every {poll_ms}ms"
     );
     loop {
@@ -77,9 +105,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             } => {
                 match result {
-                    Ok(Some(job)) => println!("runner {runner_id} processed job {job}"),
+                    Ok(Some(job)) => tracing::info!("runner {runner_id} processed job {job}"),
                     Ok(None) => {}
-                    Err(error) => eprintln!("runner tick failed: {error}"),
+                    Err(error) => tracing::error!("runner tick failed: {error}"),
                 }
             }
         }

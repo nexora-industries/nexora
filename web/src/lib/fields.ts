@@ -42,6 +42,7 @@ export const waitKindLabels: Record<string, string> = {
 };
 export const fieldTypes: { value: string; label: string }[] = [
   { value: "text", label: "文本" },
+  { value: "html", label: "HTML" },
   { value: "number", label: "数值" },
   { value: "date", label: "日期" },
   { value: "boolean", label: "布尔" },
@@ -50,6 +51,29 @@ export const fieldTypes: { value: string; label: string }[] = [
   { value: "member", label: "成员" },
   { value: "record", label: "记录引用" },
 ];
+export const htmlPreviewModes = [
+  { value: "static", label: "静态预览" },
+  { value: "interactive", label: "交互预览" },
+];
+export const defaultHtmlPreview = "static";
+export const maxHtmlBytes = 1024 * 1024;
+export function htmlPreviewLabel(value?: string | null) {
+  const mode = value || defaultHtmlPreview;
+  return htmlPreviewModes.find((item) => item.value === mode)?.label ?? mode;
+}
+export function htmlByteLength(value: string) {
+  return new TextEncoder().encode(value).length;
+}
+export function htmlLimit(field: Models["FieldDef"]) {
+  const validation = field.validation;
+  const raw =
+    validation && typeof validation === "object" && "max_bytes" in validation
+      ? (validation as { max_bytes?: unknown }).max_bytes
+      : undefined;
+  return typeof raw === "number" && Number.isInteger(raw) && raw > 0
+    ? Math.min(raw, maxHtmlBytes)
+    : maxHtmlBytes;
+}
 export const displayModes = [
   { value: "list", label: "列表" },
   { value: "grid", label: "网格" },
@@ -97,6 +121,8 @@ export function displayValue(
       return Array.isArray(value) ? value.join("、") : String(value);
     case "date":
       return formatTime(String(value));
+    case "html":
+      return String(value).trim() ? "预览" : "—";
     default:
       return String(value);
   }

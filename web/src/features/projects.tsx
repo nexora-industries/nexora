@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, FolderOpen, Plus } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Feedback, field, Modal, RecordFilters, Table } from "../components/common";
 import { Button } from "../components/ui/button";
@@ -43,14 +43,39 @@ export function Projects({ me }: Props) {
   });
   const [open, setOpen] = useState(false);
   const rows = list.data;
+  const pageSize = 10;
+  const [page, setPage] = useState(1);
+  const totalPages = Math.max(1, Math.ceil((rows?.length ?? 0) / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const pageRows = rows?.slice((currentPage - 1) * pageSize, currentPage * pageSize) ?? [];
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
   return (
     <>
-      <div className="page-head">
-        <div>
-          <h1>项目空间</h1>
-          <p className="muted">每个项目绑定一份模板快照，项目内的导航和字段来自模板。</p>
-        </div>
+      <div className="record-tools">
+        <RecordFilters
+          subject="项目"
+          placeholder="搜索项目名称或说明"
+          search={search}
+          onSearch={(value) => {
+            setSearch(value);
+            setPage(1);
+          }}
+          filter={state}
+          onFilter={(value) => {
+            setState(value);
+            setPage(1);
+          }}
+          count={rows?.length}
+          options={[
+            { value: "all", label: "全部项目" },
+            { value: "active", label: "进行中" },
+            { value: "archived", label: "已归档" },
+          ]}
+        />
         <Button
+          className="ml-auto"
           onClick={() => {
             create.reset();
             setOpen(true);
@@ -60,29 +85,13 @@ export function Projects({ me }: Props) {
           新建项目
         </Button>
       </div>
-      <div className="record-tools">
-        <RecordFilters
-          subject="项目"
-          placeholder="搜索项目名称或说明"
-          search={search}
-          onSearch={setSearch}
-          filter={state}
-          onFilter={setState}
-          count={rows?.length}
-          options={[
-            { value: "all", label: "全部项目" },
-            { value: "active", label: "进行中" },
-            { value: "archived", label: "已归档" },
-          ]}
-        />
-      </div>
       <Feedback error={list.error} loading={list.isPending} />
       <Table
         kind="projects"
-        heads={["项目", "模板", "我的角色", "成员", "记录", "更新时间"]}
+        heads={["项目", "模板", "我的角色", "成员", "记录", "更新时间", "工作空间"]}
         empty={rows?.length === 0}
       >
-        {rows?.map((p) => (
+        {pageRows.map((p) => (
           <tr
             key={p.id}
             className="clickable"
@@ -104,9 +113,42 @@ export function Projects({ me }: Props) {
             <td>{p.member_count}</td>
             <td>{p.record_count}</td>
             <td>{formatTime(p.updated_at)}</td>
+            <td>
+              <Button
+                variant="outline"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  navigate(`/projects/${p.id}/workspace`);
+                }}
+              >
+                工作空间
+              </Button>
+            </td>
           </tr>
         ))}
       </Table>
+      {rows && rows.length > 0 && (
+        <div className="pagination flex justify-end items-center gap-3">
+          <span className="muted text-sm mr-auto">
+            第 {currentPage} / {totalPages} 页
+          </span>
+          <Button
+            variant="outline"
+            disabled={currentPage <= 1}
+            onClick={() => setPage(currentPage - 1)}
+          >
+            上一页
+          </Button>
+          {currentPage}
+          <Button
+            variant="outline"
+            disabled={currentPage >= totalPages}
+            onClick={() => setPage(currentPage + 1)}
+          >
+            下一页
+          </Button>
+        </div>
+      )}
       {open && (
         <Modal
           title="新建项目"

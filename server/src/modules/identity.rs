@@ -1,4 +1,12 @@
 use super::*;
+
+// No member or role details are broadcast. Each client reloads its own grants.
+async fn notify_grants_changed(tx: &mut Tx) -> Result<()> {
+    sqlx::query("INSERT INTO events(tenant_id,kind) VALUES (current_tenant(),'grants')")
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
 use chrono::{DateTime, Utc};
 
 pub fn router() -> OpenApiRouter<App> {
@@ -7,6 +15,7 @@ pub fn router() -> OpenApiRouter<App> {
         .routes(routes!(toggle_tenant))
         .routes(routes!(users, create_user))
         .routes(routes!(edit_member))
+        .routes(routes!(set_labor_cost))
         .routes(routes!(handover, handover_apply))
         .routes(routes!(assign))
         .routes(routes!(roles, create_role))
@@ -85,6 +94,13 @@ async fn create_tenant(auth: Auth, Json(input): Json<NewTenant>) -> Result<Json<
     let member = add_member(&mut a.tx, &input.administrator).await?;
     let role:Uuid=sqlx::query_scalar("INSERT INTO roles(tenant_id,name,scope,builtin) VALUES(current_tenant(),'租户管理员','tenant',true) RETURNING id").fetch_one(&mut *a.tx).await?;
     sqlx::query("INSERT INTO role_grants SELECT current_tenant(),$1,key FROM menus WHERE key<>'tenants.manage'").bind(role).execute(&mut *a.tx).await?;
+    sqlx::query(
+        "INSERT INTO calendar_days(tenant_id,date,name,day_type)
+         SELECT current_tenant(),date,name,day_type FROM calendar_reference
+         ON CONFLICT (tenant_id,date) DO NOTHING",
+    )
+    .execute(&mut *a.tx)
+    .await?;
     sqlx::query("INSERT INTO membership_roles VALUES(current_tenant(),$1,$2)")
         .bind(member)
         .bind(role)
@@ -149,6 +165,10 @@ struct Member {
     roles: Vec<String>,
     permissions: Vec<String>,
     admin: bool,
+    labor_cost_price: Option<f64>,
+    labor_cost_currency: Option<String>,
+    labor_cost_unit: Option<String>,
+    labor_cost_effective_from: Option<DateTime<Utc>>,
 }
 
 #[utoipa::path(get,path="/users",responses((status=200,body=[Member]),(status=403)))]
@@ -158,8 +178,140 @@ async fn users(auth: Auth) -> Result<Json<Vec<Member>>> {
         ARRAY(SELECT role_id FROM membership_roles WHERE membership_id=m.id ORDER BY role_id) role_ids,
         ARRAY(SELECT r.name FROM membership_roles mr JOIN roles r ON r.id=mr.role_id WHERE membership_id=m.id ORDER BY r.name) roles,
         ARRAY(SELECT permission FROM effective_grants WHERE membership_id=m.id AND m.active ORDER BY permission) permissions,
-        EXISTS(SELECT FROM membership_roles mr JOIN roles r ON r.id=mr.role_id WHERE membership_id=m.id AND r.builtin) admin
-        FROM memberships m JOIN users u ON m.user_id=u.id ORDER BY u.username").fetch_all(&mut *a.tx).await?))
+        EXISTS(SELECT FROM membership_roles mr JOIN roles r ON r.id=mr.role_id WHERE membership_id=m.id AND r.builtin) admin,
+        lc.price AS labor_cost_price,lc.currency AS labor_cost_currency,lc.unit AS labor_cost_unit,
+        lc.effective_from AS labor_cost_effective_from
+        FROM memberships m JOIN users u ON m.user_id=u.id
+        LEFT JOIN LATERAL (
+          SELECT cr.price::float8 AS price,cr.currency,cr.unit,cr.effective_from
+          FROM cost_rates cr WHERE cr.kind='labor' AND cr.rate_key=m.id::text
+          ORDER BY cr.effective_from DESC,cr.version DESC LIMIT 1
+        ) lc ON true
+        ORDER BY u.username").fetch_all(&mut *a.tx).await?))
+}
+
+/// 人力的成本在用户管理按成员设置；工时按工作日期匹配当时生效的成员成本。
+/// 旧的按角色 key 费率仍仅作为历史数据的兼容回退，不再从成本配置页新增。
+async fn write_member_labor_cost(
+    tx: &mut Tx,
+    membership_id: Uuid,
+    member_name: &str,
+    actor: Uuid,
+    price: f64,
+    currency: &str,
+    unit: &str,
+    note: &str,
+    effective_from: Option<DateTime<Utc>>,
+) -> Result<()> {
+    if !price.is_finite() || price < 0.0 {
+        return Err(Error::invalid("人工成本不能为负数"));
+    }
+    let currency = if currency.trim().is_empty() {
+        "CNY".to_owned()
+    } else {
+        currency.trim().to_uppercase()
+    };
+    if currency.len() != 3 || !currency.chars().all(|c| c.is_ascii_uppercase()) {
+        return Err(Error::invalid("人工成本币种应为三个大写字母"));
+    }
+    let unit = unit.trim();
+    let unit = if unit.is_empty() { "小时" } else { unit };
+    if unit.chars().count() > 40 {
+        return Err(Error::invalid("人工成本单位最多 40 个字符"));
+    }
+    let latest: Option<(Uuid, f64, String, String, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT id,price::float8,currency,unit,effective_from FROM cost_rates
+         WHERE kind='labor' AND rate_key=$1 ORDER BY effective_from DESC,version DESC LIMIT 1",
+    )
+    .bind(membership_id.to_string())
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((_, latest_price, latest_currency, latest_unit, _)) = &latest
+        && (*latest_price - price).abs() < 0.000001
+        && latest_currency == &currency
+        && latest_unit == unit
+    {
+        return Ok(());
+    }
+    let now = effective_from.unwrap_or_else(Utc::now);
+    if let Some((latest_id, _, _, _, latest_from)) = &latest
+        && now > *latest_from
+    {
+        sqlx::query(
+            "UPDATE cost_rates SET effective_to=$2
+             WHERE id=$1 AND (effective_to IS NULL OR effective_to>$2)",
+        )
+        .bind(latest_id)
+        .bind(now)
+        .execute(&mut **tx)
+        .await?;
+    }
+    let version: i32 = sqlx::query_scalar(
+        "SELECT COALESCE(max(version),0)+1 FROM cost_rates WHERE kind='labor' AND rate_key=$1",
+    )
+    .bind(membership_id.to_string())
+    .fetch_one(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO cost_rates(tenant_id,kind,rate_key,name,unit,currency,price,effective_from,effective_to,version,note,created_by)
+         VALUES(current_tenant(),'labor',$1,$2,$3,$4,$5::numeric,$6,NULL,$7,$8,$9)",
+    )
+    .bind(membership_id.to_string())
+    .bind(format!("{member_name} · 人工成本"))
+    .bind(unit)
+    .bind(&currency)
+    .bind(format!("{price:.6}"))
+    .bind(now)
+    .bind(version)
+    .bind(note)
+    .bind(actor)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+#[derive(Deserialize, ToSchema)]
+struct LaborCostInput {
+    price: f64,
+    #[serde(default)]
+    currency: Option<String>,
+    #[serde(default)]
+    unit: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    effective_from: Option<DateTime<Utc>>,
+}
+
+#[utoipa::path(put,path="/memberships/{id}/labor-cost",request_body=LaborCostInput,
+    responses((status=200,body=Change),(status=403),(status=404),(status=422)))]
+async fn set_labor_cost(
+    mut a: Auth,
+    Path(id): Path<Uuid>,
+    Json(input): Json<LaborCostInput>,
+) -> Result<Json<Change>> {
+    a = a.require("users.manage").await?;
+    let member_name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM memberships WHERE id=$1")
+            .bind(id)
+            .fetch_optional(&mut *a.tx)
+            .await?;
+    let Some(member_name) = member_name else {
+        return Err(Error::new(StatusCode::NOT_FOUND, "not_found", "成员不存在"));
+    };
+    write_member_labor_cost(
+        &mut a.tx,
+        id,
+        &member_name,
+        a.member,
+        input.price,
+        input.currency.as_deref().unwrap_or("CNY"),
+        input.unit.as_deref().unwrap_or("小时"),
+        input.note.as_deref().unwrap_or("由用户管理设置"),
+        input.effective_from,
+    )
+    .await?;
+    a.finish("users.labor_cost", id).await
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -182,6 +334,25 @@ async fn add_member(tx: &mut Tx, account: &Account) -> Result<Uuid> {
         && !(10..=72).contains(&p.len())
     {
         return Err(Error::invalid("密码应为 10–72 字节"));
+    }
+    if account.password.is_some() {
+        let taken: bool = sqlx::query_scalar("SELECT username_taken($1)")
+            .bind(username)
+            .fetch_one(&mut **tx)
+            .await?;
+        if taken {
+            return Err(Error::detail(
+                StatusCode::CONFLICT,
+                "username_taken",
+                "该用户名已被使用",
+                json!({
+                    "field_errors": [{
+                        "path": "username",
+                        "message": "用户名在全系统内必须唯一，请更换用户名或选择关联已有账号"
+                    }]
+                }),
+            ));
+        }
     }
     let user: Option<Uuid> = sqlx::query_scalar("SELECT provision_user($1,$2)")
         .bind(username)
@@ -477,6 +648,7 @@ async fn assign(
         .bind(&input.role_ids)
         .execute(&mut *a.tx)
         .await?;
+    notify_grants_changed(&mut a.tx).await?;
     a.finish("users.assign", format!("{id} {:?}", input.role_ids))
         .await
 }
@@ -578,6 +750,7 @@ async fn grant(
         .bind(&p)
         .execute(&mut *a.tx)
         .await?;
+    notify_grants_changed(&mut a.tx).await?;
     a.finish("menus.grant", format!("{id} {}", p.join(",")))
         .await
 }

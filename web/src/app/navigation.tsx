@@ -13,17 +13,28 @@ export function Navigation({
   compact: boolean;
 }) {
   const path = useLocation().pathname;
-  const [agents, show] = useState(path.startsWith("/agents/"));
+  const [agents, show] = useState(path.startsWith("/agents/") || path.startsWith("/agent-workspaces"));
   useEffect(() => {
-    if (path.startsWith("/agents/")) show(true);
+    if (path.startsWith("/agents/") || path.startsWith("/agent-workspaces")) show(true);
   }, [path]);
   const groups = [
-    { name: "工作空间", keys: ["home", "inbox", "projects"] },
+    { name: "工作空间", keys: ["home", "inbox", "projects", "cost", "cost.manage", "portraits", "portraits.admin", "repositories"] },
     {
       name: "平台配置",
-      keys: ["agents", "models", "definitions", "knowledge", "templates", "resources"],
+      keys: [
+        "agents",
+        "models",
+        "definitions",
+        "agent-workspaces",
+        "knowledge",
+        "templates",
+        "resources",
+      ],
     },
-    { name: "系统管理", keys: ["admin", "tenants", "users", "roles", "menus", "audit"] },
+    {
+      name: "系统管理",
+      keys: ["admin", "tenants", "users", "roles", "menus", "audit", "calendar", "mcp"],
+    },
   ];
   return (
     <nav aria-label="主导航">
@@ -47,7 +58,7 @@ export function Navigation({
               return (
                 <div className="nav-item" key={m.key}>
                   <NavLink
-                    end
+                    end={m.key !== "agent-workspaces"}
                     to={m.path}
                     title={m.name}
                     aria-label={m.name}

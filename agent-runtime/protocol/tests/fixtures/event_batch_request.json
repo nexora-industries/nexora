@@ -1,0 +1,73 @@
+{
+  "protocol_version": 1,
+  "attempt": 1,
+  "events": [
+    {
+      "client_seq": 1,
+      "event": {
+        "type": "message_created",
+        "payload": {
+          "message": {
+            "id": "0a000000-0000-0000-0000-000000000004",
+            "seq": null,
+            "role": "assistant",
+            "content": "",
+            "status": "streaming",
+            "tool_calls": [],
+            "tool_call_id": null,
+            "name": null,
+            "created_at": "2026-12-18T00:00:02Z"
+          }
+        }
+      }
+    },
+    {
+      "client_seq": 2,
+      "event": {
+        "type": "message_delta",
+        "payload": {
+          "message_id": "0a000000-0000-0000-0000-000000000004",
+          "delta": "我先查看"
+        }
+      }
+    },
+    {
+      "client_seq": 3,
+      "event": {
+        "type": "tool_started",
+        "payload": {
+          "tool_call_id": "call_1",
+          "name": "read",
+          "location": "container"
+        }
+      }
+    },
+    {
+      "client_seq": 4,
+      "event": {
+        "type": "task_started",
+        "payload": {
+          "task_id": "0a000000-0000-0000-0000-00000000001e",
+          "tool_call_id": "call_1",
+          "command": "ls -1",
+          "workdir": "",
+          "mode": "sync",
+          "pid": 123
+        }
+      }
+    },
+    {
+      "client_seq": 5,
+      "event": {
+        "type": "task_finished",
+        "payload": {
+          "task_id": "0a000000-0000-0000-0000-00000000001e",
+          "tool_call_id": "call_1",
+          "state": "succeeded",
+          "exit_code": 0,
+          "duration_ms": 12
+        }
+      }
+    }
+  ]
+}

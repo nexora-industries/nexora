@@ -115,6 +115,9 @@ async fn runner_leases_completes_and_fails_simulated_jobs() {
         .unwrap();
     let runner_uuid = Uuid::parse_str(&runner_id).unwrap();
 
+    // An older pipeline step must be left untouched for a real adapter.
+    let pipeline: Uuid = sqlx::query_scalar("INSERT INTO jobs(tenant_id,pool_id,kind,payload) VALUES ($1,$2,'pipeline_step','{}') RETURNING id")
+        .bind(tenant_id).bind(Uuid::parse_str(&pool_id).unwrap()).fetch_one(&owner).await.unwrap();
     let success = call(
         &app,
         &admin,
@@ -131,6 +134,14 @@ async fn runner_leases_completes_and_fails_simulated_jobs() {
         .unwrap();
     assert_eq!(processed, Some(Uuid::parse_str(&success_id).unwrap()));
     let jobs = get(&app, &admin, &format!("resource-pools/{pool_id}/jobs")).await;
+    assert!(
+        jobs.as_array()
+            .unwrap()
+            .iter()
+            .any(|job| job["id"] == json!(pipeline)
+                && job["status"] == "queued"
+                && job["attempts"] == 0)
+    );
     let done = jobs
         .as_array()
         .unwrap()

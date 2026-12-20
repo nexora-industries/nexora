@@ -1,0 +1,11 @@
+{
+  "name": "nexora-mcp-client-acceptance",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "accept": "node acceptance.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3"
+  }
+}

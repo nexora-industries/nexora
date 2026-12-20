@@ -1,0 +1,3 @@
+[workspace]
+members = ["protocol", "mock-manager", "runtime"]
+resolver = "2"

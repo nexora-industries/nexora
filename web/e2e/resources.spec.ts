@@ -2,7 +2,6 @@ import { expect, type Page, test } from "@playwright/test";
 
 async function login(page: Page) {
   await page.goto("/");
-  await page.getByPlaceholder("请输入租户标识").fill("atlas");
   await page.getByPlaceholder("请输入账号").fill("lin");
   await page.getByPlaceholder("请输入密码").fill("Nexora-demo-42");
   await page.getByRole("button", { name: "登录", exact: true }).click();
@@ -15,8 +14,8 @@ test("资源池、执行节点、队列与日志", async ({ page }) => {
   const runnerName = `执行节点${suffix}`;
   await login(page);
   await page.goto("/resources");
-  await expect(page.getByRole("heading", { name: "资源与节点" })).toBeVisible();
-  await page.getByRole("button", { name: "新增" }).click();
+  await expect(page.locator("header [aria-current=page]")).toHaveText("资源与节点");
+  await page.getByRole("button", { name: "新增", exact: true }).click();
   let dialog = page.getByRole("dialog");
   await dialog.getByLabel("资源池名称").fill(poolName);
   await dialog.getByLabel("服务地址").fill("unix:///var/run/docker.sock");
@@ -26,7 +25,7 @@ test("资源池、执行节点、队列与日志", async ({ page }) => {
   await dialog.getByRole("button", { name: "保存" }).click();
   await expect(dialog).toBeHidden();
   await page.locator(".project-nav").getByRole("button", { name: new RegExp(poolName) }).click();
-  await expect(page.getByRole("heading", { name: poolName })).toBeVisible();
+  await expect(page.locator(".resources-pool-item.active")).toContainText(poolName);
 
   await page.getByRole("button", { name: "新增节点" }).click();
   dialog = page.getByRole("dialog");
@@ -41,6 +40,7 @@ test("资源池、执行节点、队列与日志", async ({ page }) => {
   await row.getByRole("button", { name: "发送心跳" }).click();
   await expect(row).toContainText("在线");
 
+  await page.getByRole("button", { name: /执行队列/ }).click();
   await page.getByRole("button", { name: "新增任务" }).click();
   dialog = page.getByRole("dialog");
   await dialog.getByLabel("任务参数（JSON）").fill('{"cmd":"echo hi"}');

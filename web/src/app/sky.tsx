@@ -28,7 +28,7 @@ export function Starfield() {
           cx={`${x / 5.2}%`}
           cy={`${y / 4.1}%`}
           r={1 + (i % 3) * 0.3}
-          fill="white"
+          fill="var(--sky-star)"
           opacity=".45"
           style={{ animationDelay: `-${i * 0.79}s` }}
         />
@@ -109,27 +109,33 @@ export function Dipper() {
     <svg className="dipper" aria-hidden="true" viewBox="0 0 600 370" fill="none">
       <defs>
         <radialGradient id="glow">
-          <stop stopColor="white" />
-          <stop offset=".12" stopColor="#caf0ff" stopOpacity=".85" />
-          <stop offset=".3" stopColor="#87caff" stopOpacity=".38" />
-          <stop offset="1" stopColor="#659fff" stopOpacity="0" />
+          <stop stopColor="var(--sky-star)" />
+          <stop offset=".12" stopColor="var(--sky-glow)" stopOpacity=".85" />
+          <stop offset=".3" stopColor="var(--sky-glow)" stopOpacity=".38" />
+          <stop offset="1" stopColor="var(--sky-glow)" stopOpacity="0" />
         </radialGradient>
         <path
           id="glint"
-          fill="white"
+          fill="var(--sky-star)"
           d="M-16 0C-2 -1 -1 -2 0 -21C1 -2 2 -1 16 0C2 1 1 2 0 21C-1 2 -2 1 -16 0"
         />
         <path id="dipper-line" d={path} pathLength="1" />
       </defs>
       <StarChart />
-      <g stroke="#bddcff" strokeWidth="1.35" strokeLinejoin="round">
+      <g stroke="var(--sky-line)" strokeWidth="1.35" strokeLinejoin="round">
         <use href="#dipper-line" opacity=".18" />
         <use href="#dipper-line" className="sky-trace" opacity=".82" />
-        <use href="#dipper-line" className="sky-trail" opacity="0" stroke="#f1fcff" strokeWidth="2.2" />
+        <use
+          href="#dipper-line"
+          className="sky-trail"
+          opacity="0"
+          stroke="var(--sky-trail)"
+          strokeWidth="2.2"
+        />
       </g>
       <g className="sky-spark" opacity="0" style={{ offsetPath: `path("${path}")` }}>
         <circle r="20" fill="url(#glow)" />
-        <circle r="2.7" fill="white" />
+        <circle r="2.7" fill="var(--sky-star)" />
       </g>
       {dipper.map(([x, y], i) => (
         <g
@@ -159,13 +165,13 @@ export function Dipper() {
                   opacity={i === 6 ? 1 : 0.52}
                   transform={i === 6 ? undefined : "scale(.62)"}
                 />
-                <circle r="4.4" fill="white" />
+                <circle r="4.4" fill="var(--sky-star)" />
               </g>
             </g>
           </g>
         </g>
       ))}
-      <g className="star-label" fill="white">
+      <g className="star-label" fill="var(--sky-star)">
         <text x="516" y="98" fontSize="18" letterSpacing="4">
           天枢
         </text>

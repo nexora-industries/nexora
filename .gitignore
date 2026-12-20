@@ -3,8 +3,14 @@
 *.log
 .DS_Store
 /server/target/
+/server/data/
+/agent-runtime/target/
 /web/node_modules/
+/ops/mcp-client-acceptance/node_modules/
 /web/dist/
 /web/test-results/
 /web/playwright-report/
 /web/e2e-report.json
+/data/
+logs/
+/server/logs/

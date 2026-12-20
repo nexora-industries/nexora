@@ -41,6 +41,7 @@
         "start_date",
         "owner",
         "budget",
+        "booth_guide",
         "updated_at"
       ],
       "default_columns": [
@@ -195,6 +196,12 @@
           "key": "venue",
           "name": "地点",
           "type": "text"
+        },
+        {
+          "key": "booth_guide",
+          "name": "展位导览",
+          "type": "html",
+          "html_preview": "interactive"
         }
       ]
     },
@@ -519,6 +526,29 @@
           "kind": "return",
           "label": "退回"
         }
+      ],
+      "ranges": [
+        {
+          "key": "list_review",
+          "name": "清单复核",
+          "description": "只复核已有关联物料清单，退回后再次核对，通过即停止。",
+          "input": {
+            "view": "activity",
+            "multiple": false,
+            "required": true
+          },
+          "start": "prepare_list",
+          "node_keys": [
+            "prepare_list",
+            "review_list"
+          ],
+          "exits": [
+            {
+              "node": "review_list",
+              "action": "approve"
+            }
+          ]
+        }
       ]
     }
   ],
@@ -536,7 +566,8 @@
       "members": [],
       "views": [
         "activity"
-      ]
+      ],
+      "range_key": "full"
     },
     {
       "key": "start_material_preparation",
@@ -560,7 +591,25 @@
         "activities": [
           "$event.record_id"
         ]
-      }
+      },
+      "range_key": "full"
+    },
+    {
+      "key": "manual_list_review",
+      "name": "发起清单复核",
+      "type": "manual",
+      "target_flow": "prepare_materials",
+      "range_key": "list_review",
+      "enabled": true,
+      "roles": [
+        "owner",
+        "editor"
+      ],
+      "members": [],
+      "views": [
+        "activity"
+      ],
+      "agents": []
     }
   ]
 }

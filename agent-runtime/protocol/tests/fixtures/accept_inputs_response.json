@@ -1,0 +1,16 @@
+{
+  "protocol_version": 1,
+  "messages": [
+    {
+      "id": "0a000000-0000-0000-0000-000000000029",
+      "seq": 3,
+      "role": "user",
+      "content": "请优先检查权限边界。",
+      "status": "complete",
+      "tool_calls": [],
+      "tool_call_id": null,
+      "name": null,
+      "created_at": "2026-12-18T00:00:03Z"
+    }
+  ]
+}

@@ -106,21 +106,17 @@ async fn provider_connection_test_checks_http_endpoint_and_credentials() {
         axum::serve(listener, mock).await.unwrap();
     });
     tokio::time::sleep(Duration::from_millis(100)).await;
-    unsafe {
-        std::env::set_var("NEXORA_TEST_PROVIDER_KEY", "test-key");
-        std::env::set_var("NEXORA_TEST_PROVIDER_WRONG", "wrong-key");
-    }
-    for (name, reference) in [
-        ("有效连接", "NEXORA_TEST_PROVIDER_KEY"),
-        ("错误凭据", "NEXORA_TEST_PROVIDER_WRONG"),
-        ("缺失凭据", "NEXORA_TEST_PROVIDER_MISSING"),
+    for (name, api_key) in [
+        ("有效连接", "test-key"),
+        ("错误凭据", "wrong-key"),
+        ("缺失凭据", ""),
     ] {
         call(
             &app,
             &admin,
             "POST",
             "providers",
-            json!({"name":name,"kind":"openai","base_url":format!("http://{address}/v1"),"credential_ref":reference}),
+            json!({"name":name,"kind":"openai","base_url":format!("http://{address}/v1"),"api_key":api_key}),
             200,
         )
         .await;
@@ -190,5 +186,5 @@ async fn provider_connection_test_checks_http_endpoint_and_credentials() {
     .await
     .1;
     assert_eq!(result["ok"], false);
-    assert!(result["message"].as_str().unwrap().contains("未配置"));
+    assert!(result["message"].as_str().unwrap().contains("凭据被拒绝"));
 }

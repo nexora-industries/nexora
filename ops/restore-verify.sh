@@ -20,7 +20,15 @@ counts=$(compose exec -T db psql -v ON_ERROR_STOP=1 -U postgres -d "$database" -
          ',tasks='||(SELECT count(*) FROM tasks)||
          ',wait_items='||(SELECT count(*) FROM flow_waits)||
          ',agent_runs='||(SELECT count(*) FROM agent_runs)||
+         ',usage_entries='||(SELECT count(*) FROM usage_entries)||
+         ',documents='||(SELECT count(*) FROM documents)||
+         ',document_versions='||(SELECT count(*) FROM document_versions)||
+         ',chunks='||(SELECT count(*) FROM chunks)||
+         ',knowledge_base_grants='||(SELECT count(*) FROM knowledge_base_grants)||
+         ',task_actions='||(SELECT count(*) FROM task_actions)||
+         ',node_runs='||(SELECT count(*) FROM node_runs)||
          ',events='||(SELECT count(*) FROM events)||
-         ',jobs='||(SELECT count(*) FROM jobs)")
+         ',jobs='||(SELECT count(*) FROM jobs)||
+         ',job_logs='||(SELECT count(*) FROM job_logs)")
 echo "Restore verify passed: $database"
 echo "$counts"

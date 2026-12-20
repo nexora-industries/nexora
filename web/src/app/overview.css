@@ -34,12 +34,14 @@
 .welcome .star-label {
   display: none;
 }
-.welcome div,
-.welcome p {
-  color: #d8e4ff;
-}
 .welcome > :is(div, h1, p) {
   max-width: 55%;
+}
+.welcome > :is(div, h1) {
+  color: light-dark(#172a47, #f2f6ff);
+}
+.welcome p {
+  color: light-dark(#344c6c, #d8e4ff);
 }
 .welcome h1 {
   font-size: clamp(25px, 2vw, 34px);
@@ -101,9 +103,11 @@ main > .shortcuts .shortcut:hover {
   gap: 11px;
 }
 .shortcut {
-  font-size: 14px;
+  min-width: 0;
+  font-size: 13px;
   font-weight: 550;
-  padding: 16px;
+  white-space: nowrap;
+  padding: 14px 12px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -126,8 +130,9 @@ main > .shortcuts .shortcut:hover {
   --icon: light-dark(#277890, #73c6e8);
 }
 .shortcut span {
-  width: 38px;
-  height: 38px;
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
   border-radius: 11px;
   justify-content: center;
   color: var(--icon);
@@ -202,6 +207,13 @@ main > .shortcuts .shortcut:hover {
   font-size: 12px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+.summary-line > a {
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--accent);
+  font-weight: 500;
+  white-space: nowrap;
 }
 .personal .summary-line {
   color: var(--muted);
@@ -279,7 +291,9 @@ main > .shortcuts .shortcut:hover {
     max-width: 60%;
   }
   .launchpad .shortcuts {
-    gap: 6px;
+    grid-auto-flow: row;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px 4px;
   }
   .launchpad .shortcut {
     padding: 4px 0;

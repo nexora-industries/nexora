@@ -1,17 +1,59 @@
 mod agent;
+pub(crate) mod agent_runtime;
+mod agent_workspace;
 mod audit;
+mod calendar;
+pub(crate) mod cost;
+mod delivery;
+pub(crate) mod deploy;
+pub(crate) mod discussion;
+mod evidence;
+pub(crate) mod export;
+pub(crate) mod fork;
+pub(crate) mod html_store;
 mod identity;
+pub(crate) mod import;
 mod integration;
+pub(crate) mod issue;
+pub(crate) mod jobs;
 mod knowledge;
+pub(crate) mod mcp;
+pub(crate) mod mirror;
 mod model;
 mod monitoring;
+pub(crate) mod notification;
 mod oidc;
+pub(crate) mod package;
+pub(crate) mod pipeline;
+mod plan;
+mod plan_view;
+mod policy;
+pub(crate) mod portrait;
 mod project;
+pub(crate) mod project_code;
+pub(crate) mod public;
+pub(crate) mod pull;
 mod record;
+mod record_html_tools;
+mod record_service;
+pub(crate) mod recycle;
+pub(crate) mod ref_operation;
+pub(crate) mod release;
+pub(crate) mod relocation;
+pub(crate) mod repository;
+mod repository_template;
 mod resource;
+pub(crate) mod security;
 mod session;
+pub(crate) mod stats;
+pub(crate) mod task_delegation;
 mod template;
+pub(crate) mod tool_service;
+pub(crate) mod webhook;
+pub(crate) mod wiki;
 mod workflow;
+pub(crate) mod workspace;
+pub(crate) mod workspace_storage;
 use crate::{App, Error};
 use axum::{
     Json,
@@ -27,15 +69,17 @@ use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use uuid::Uuid;
 
-type Result<T> = std::result::Result<T, Error>;
-type Tx = sqlx::Transaction<'static, sqlx::Postgres>;
+pub(crate) type Result<T> = std::result::Result<T, Error>;
+pub(crate) type Tx = sqlx::Transaction<'static, sqlx::Postgres>;
 
 pub fn router() -> OpenApiRouter<App> {
     OpenApiRouter::new()
         .merge(session::router())
         .merge(identity::router())
         .merge(audit::router())
+        .merge(calendar::router())
         .merge(agent::router())
+        .merge(agent_workspace::router())
         .merge(knowledge::router())
         .merge(resource::router())
         .merge(integration::router())
@@ -43,31 +87,72 @@ pub fn router() -> OpenApiRouter<App> {
         .merge(template::router())
         .merge(project::router())
         .merge(record::router())
+        .merge(release::router())
+        .merge(deploy::router())
+        .merge(issue::router())
+        .merge(pull::router())
+        .merge(pipeline::router())
+        .merge(package::router())
+        .merge(webhook::router())
+        .merge(fork::router())
+        .merge(discussion::router())
+        .merge(wiki::router())
+        .merge(security::router())
+        .merge(stats::router())
+        .merge(notification::router())
+        .merge(import::router())
+        .merge(export::router())
+        .merge(mirror::router())
+        .merge(project_code::router())
+        .merge(recycle::router())
+        .merge(relocation::router())
+        .merge(public::router())
+        .merge(repository_template::router())
+        .merge(repository::router())
         .merge(workflow::router())
+        .merge(task_delegation::router())
+        .merge(plan::router())
+        .merge(delivery::router())
+        .merge(cost::router())
+        .merge(portrait::router())
+        .merge(workspace::router())
+        .merge(mcp::router())
 }
 
-pub(crate) async fn resume_agent_tasks(pool: &sqlx::PgPool, tenant: Uuid) -> Result<usize> {
+pub(crate) async fn resume_agent_tasks(
+    pool: &sqlx::PgPool,
+    tenant: Uuid,
+    git_root: &std::path::Path,
+) -> Result<usize> {
     let mut tx = pool.begin().await?;
     scope(&mut tx, tenant).await?;
-    let rows: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
-        "SELECT DISTINCT ON (t.id) t.id,t.project_id,i.started_by
-         FROM jobs j
-         JOIN tasks t ON t.id=(j.payload->>'agent_task_id')::uuid
+    let rows: Vec<(Uuid, Uuid, Uuid, String)> = sqlx::query_as(
+        "SELECT DISTINCT ON (t.id) t.id,t.project_id,i.started_by,t.status
+         FROM agent_runtime_runs r
+         JOIN agent_runtime_threads th ON th.id=r.thread_id AND th.origin_kind='workflow_task'
+         JOIN tasks t ON t.id=th.origin_id
          JOIN flow_instances i ON i.id=t.instance_id
-         WHERE j.kind IN ('agent_tool','agent_model')
-           AND j.status IN ('completed','failed','cancelled','uncertain')
-           AND t.status='failed' AND i.status='running'
-           AND (SELECT ta.reason FROM task_actions ta
-                WHERE ta.task_id=t.id AND ta.action='agent_failed'
-                ORDER BY ta.created_at DESC,ta.id DESC LIMIT 1)
-               IN ('等待执行任务：' || j.id::text,'等待模型调用：' || j.id::text)
-         ORDER BY t.id,j.created_at DESC",
+         WHERE r.status IN ('completed','failed','cancelled','interrupted')
+           AND r.tenant_id=$1 AND th.tenant_id=$1 AND t.tenant_id=$1 AND i.tenant_id=$1
+           AND i.status='running'
+           AND (t.status='pending' OR (t.status='failed'
+                AND (SELECT ta.reason FROM task_actions ta
+                     WHERE ta.task_id=t.id AND ta.action='agent_failed'
+                     ORDER BY ta.created_at DESC,ta.id DESC LIMIT 1)
+                    = '等待模型调用：runtime:' || r.id::text))
+           AND NOT EXISTS(
+               SELECT 1 FROM agent_runtime_runs newer
+               WHERE newer.thread_id=r.thread_id
+                 AND (newer.created_at>r.created_at
+                      OR (newer.created_at=r.created_at AND newer.id>r.id)))
+         ORDER BY t.id,r.created_at DESC,r.id DESC",
     )
+    .bind(tenant)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
     let mut resumed = 0;
-    for (task_id, project_id, actor) in rows {
+    for (task_id, project_id, actor, task_status) in rows {
         let mut tx = pool.begin().await?;
         scope(&mut tx, tenant).await?;
         lock(&mut tx, tenant).await?;
@@ -85,8 +170,8 @@ pub(crate) async fn resume_agent_tasks(pool: &sqlx::PgPool, tenant: Uuid) -> Res
         .bind(task_id)
         .fetch_optional(&mut *tx)
         .await?;
-        if updated.is_some() {
-            workflow::run_agent_tasks(&mut tx, project_id, &loaded).await?;
+        if task_status == "pending" || updated.is_some() {
+            workflow::run_agent_tasks(&mut tx, project_id, &loaded, git_root).await?;
             resumed += 1;
         }
         tx.commit().await?;
@@ -94,7 +179,7 @@ pub(crate) async fn resume_agent_tasks(pool: &sqlx::PgPool, tenant: Uuid) -> Res
     Ok(resumed)
 }
 
-pub(super) async fn audit_result(
+pub(crate) async fn audit_result(
     pool: &sqlx::PgPool,
     tenant: Uuid,
     member: Uuid,
@@ -121,69 +206,15 @@ pub(super) async fn audit_result(
     Ok(())
 }
 
-pub(crate) async fn execute_model_job(payload: &Value) -> std::result::Result<Value, String> {
-    let kind = payload
-        .get("provider_kind")
-        .and_then(Value::as_str)
-        .ok_or("模型任务缺少供应商类型")?;
-    let base_url = payload
-        .get("base_url")
-        .and_then(Value::as_str)
-        .ok_or("模型任务缺少服务地址")?;
-    let credential_ref = payload
-        .get("credential_ref")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let model = payload
-        .get("model")
-        .and_then(Value::as_str)
-        .ok_or("模型任务缺少模型标识")?;
-    let prompt = payload.get("prompt").and_then(Value::as_str).unwrap_or("");
-    let input = payload
-        .get("input")
-        .and_then(Value::as_str)
-        .ok_or("模型任务缺少输入")?;
-    let max_tokens = payload
-        .get("max_tokens")
-        .and_then(Value::as_i64)
-        .map(|value| value.clamp(1, i64::from(i32::MAX)) as i32);
-    let images: Vec<(String, String)> = payload
-        .get("images")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| {
-                    let media_type = item.get("media_type").and_then(Value::as_str)?;
-                    let data = item.get("data").and_then(Value::as_str)?;
-                    Some((media_type.to_owned(), data.to_owned()))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let text = model::complete_chat(
-        kind,
-        base_url,
-        credential_ref,
-        model,
-        prompt,
-        input,
-        &images,
-        max_tokens,
-    )
-    .await?;
-    Ok(json!({"text":text}))
-}
-
-async fn scope(tx: &mut Tx, tenant: Uuid) -> Result<()> {
-    sqlx::query("SELECT set_config('nexora.tenant_id',$1,true)")
+pub(crate) async fn scope(tx: &mut Tx, tenant: Uuid) -> Result<()> {
+    sqlx::query("SELECT set_config('nexora.tenant_id',$1,true),pg_advisory_xact_lock_shared(824617289045617293)")
         .bind(tenant.to_string())
         .execute(&mut **tx)
         .await?;
     Ok(())
 }
 
-async fn lock(tx: &mut Tx, tenant: Uuid) -> Result<()> {
+pub(crate) async fn lock(tx: &mut Tx, tenant: Uuid) -> Result<()> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(tenant.to_string())
         .execute(&mut **tx)

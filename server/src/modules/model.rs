@@ -1,22 +1,72 @@
-use serde_json::{Value, json};
-use std::env;
 use std::time::Duration;
+use uuid::Uuid;
 
-fn credential(reference: &str) -> Result<Option<String>, String> {
-    let reference = reference.trim();
-    if reference.is_empty() {
-        return Ok(None);
-    }
-    match env::var(reference) {
-        Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
-        _ => Err(format!("凭据引用 {reference} 未配置为环境变量")),
+pub const PRICE_UNIT: &str = "百万 tokens";
+
+pub(super) fn usage_cost(
+    input_tokens: i64,
+    cache_hit_input_tokens: i64,
+    output_tokens: i64,
+    input_price: f64,
+    cache_hit_input_price: f64,
+    output_price: f64,
+) -> f64 {
+    let cached = cache_hit_input_tokens.clamp(0, input_tokens);
+    let uncached = input_tokens - cached;
+    (uncached as f64 / 1_000_000.0) * input_price
+        + (cached as f64 / 1_000_000.0) * cache_hit_input_price
+        + (output_tokens as f64 / 1_000_000.0) * output_price
+}
+
+pub(super) async fn current_price(
+    conn: &mut sqlx::PgConnection,
+    model_id: Uuid,
+) -> Result<Option<(f64, f64, f64, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT input_price::float8,cache_hit_input_price::float8,output_price::float8,currency
+         FROM model_prices
+         WHERE model_id=$1 AND effective_from<=now()
+           AND (start_time IS NULL
+             OR (start_time<=end_time
+                 AND (now() AT TIME ZONE 'Asia/Shanghai')::time>=start_time
+                 AND (now() AT TIME ZONE 'Asia/Shanghai')::time<end_time)
+             OR (start_time>end_time
+                 AND ((now() AT TIME ZONE 'Asia/Shanghai')::time>=start_time
+                   OR (now() AT TIME ZONE 'Asia/Shanghai')::time<end_time)))
+           AND (weekdays::int & (1 << (EXTRACT(ISODOW FROM (now() AT TIME ZONE 'Asia/Shanghai'))::int - 1))) <> 0
+           AND (day_types::int & (
+             CASE
+               WHEN EXISTS(SELECT 1 FROM calendar_days h
+                 WHERE h.date=(now() AT TIME ZONE 'Asia/Shanghai')::date
+                   AND h.day_type='holiday') THEN 4
+               WHEN EXISTS(SELECT 1 FROM calendar_days h
+                 WHERE h.date=(now() AT TIME ZONE 'Asia/Shanghai')::date
+                   AND h.day_type='workday') THEN 8
+               WHEN EXTRACT(ISODOW FROM (now() AT TIME ZONE 'Asia/Shanghai'))::int IN (6,7) THEN 2
+               ELSE 1
+             END
+           )) <> 0
+         ORDER BY effective_from DESC,(start_time IS NOT NULL) DESC,created_at DESC
+         LIMIT 1",
+    )
+    .bind(model_id)
+    .fetch_optional(conn)
+    .await
+}
+
+fn credential(api_key: &str) -> Option<String> {
+    let api_key = api_key.trim();
+    if api_key.is_empty() {
+        None
+    } else {
+        Some(api_key.to_owned())
     }
 }
 
 pub(super) async fn test_provider(
     kind: &str,
     base_url: &str,
-    credential_ref: &str,
+    api_key: &str,
 ) -> Result<String, String> {
     if kind == "mock" {
         return Ok("模拟供应商连接正常".into());
@@ -25,7 +75,7 @@ pub(super) async fn test_provider(
     if base.is_empty() {
         return Err("外部服务地址为空".into());
     }
-    let credential = credential(credential_ref)?;
+    let credential = credential(api_key);
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()
@@ -59,114 +109,13 @@ pub(super) async fn test_provider(
     }
 }
 
-fn chat_body(
-    model: &str,
-    prompt: &str,
-    input: &str,
-    images: &[(String, String)],
-    max_tokens: Option<i32>,
-) -> Value {
-    let content = if images.is_empty() {
-        json!(input)
-    } else {
-        let mut parts = vec![json!({"type":"text","text":input})];
-        for (media_type, data) in images {
-            parts.push(json!({
-                "type":"image_url",
-                "image_url":{"url":format!("data:{media_type};base64,{data}")}
-            }));
-        }
-        json!(parts)
-    };
-    let mut body = json!({
-        "model":model,
-        "messages":[
-            {"role":"system","content":prompt},
-            {"role":"user","content":content}
-        ]
-    });
-    if let Some(max_tokens) = max_tokens.filter(|value| *value > 0) {
-        body["max_tokens"] = json!(max_tokens);
-    }
-    body
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn complete_chat(
-    kind: &str,
-    base_url: &str,
-    credential_ref: &str,
-    model: &str,
-    prompt: &str,
-    input: &str,
-    images: &[(String, String)],
-    max_tokens: Option<i32>,
-) -> Result<String, String> {
-    let base = base_url.trim().trim_end_matches('/');
-    if base.is_empty() {
-        return Err("外部服务地址为空".into());
-    }
-    let credential = credential(credential_ref)?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|_| "无法创建 HTTP 客户端".to_owned())?;
-    let url = if kind == "azure" {
-        base.to_owned()
-    } else {
-        format!("{base}/chat/completions")
-    };
-    let body = chat_body(model, prompt, input, images, max_tokens);
-    let mut request = client.post(url).json(&body);
-    if let Some(value) = credential {
-        request = if kind == "azure" {
-            request.header("api-key", value)
-        } else {
-            request.bearer_auth(value)
-        };
-    }
-    let response = request
-        .send()
-        .await
-        .map_err(|error| format!("模型请求失败：{error}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!("模型服务返回 HTTP {}", status.as_u16()));
-    }
-    let payload: Value = response
-        .json()
-        .await
-        .map_err(|_| "模型响应格式无效".to_owned())?;
-    payload
-        .pointer("/choices/0/message/content")
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| "模型响应缺少内容".into())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::chat_body;
-    use serde_json::json;
+    use super::usage_cost;
 
     #[test]
-    fn chat_body_adds_vision_parts_when_images_exist() {
-        let body = chat_body(
-            "vision-model",
-            "请描述图片",
-            "查看附件",
-            &[("image/png".to_owned(), "aW1n".to_owned())],
-            Some(64),
-        );
-        assert_eq!(body["max_tokens"], 64);
-        assert_eq!(body["messages"][1]["content"][0]["type"], "text");
-        assert_eq!(
-            body["messages"][1]["content"][1],
-            json!({
-                "type":"image_url",
-                "image_url":{"url":"data:image/png;base64,aW1n"}
-            })
-        );
+    fn usage_cost_is_per_million_tokens() {
+        assert!((usage_cost(1_000_000, 0, 500_000, 2.0, 0.5, 8.0) - 6.0).abs() < 1e-9);
+        assert!((usage_cost(1_000_000, 400_000, 0, 2.0, 0.5, 8.0) - 1.4).abs() < 1e-9);
     }
 }

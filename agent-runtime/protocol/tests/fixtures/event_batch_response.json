@@ -1,0 +1,18 @@
+{
+  "protocol_version": 1,
+  "ack_seq": 5,
+  "thread_event_seq": 5,
+  "assignments": [
+    {
+      "message_id": "0a000000-0000-0000-0000-000000000004",
+      "seq": 2
+    }
+  ],
+  "control": {
+    "cancel_requested": false,
+    "permission_revoked": false,
+    "state": "running",
+    "lease_expires_at": "2026-12-18T00:00:30Z",
+    "cancel_task_ids": []
+  }
+}

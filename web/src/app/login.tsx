@@ -1,10 +1,10 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ArrowRight, Building2, Eye, EyeOff, LockKeyhole, UserRound } from "lucide-react";
+import { ArrowRight, Eye, EyeOff, LockKeyhole, Sparkles, UserRound } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Brand, Feedback, field } from "../components/common";
 import { Button } from "../components/ui/button";
-import { api, cache } from "../lib/api";
+import { type ApiFailure, api, cache } from "../lib/api";
 
 import { Dipper, Starfield } from "./sky";
 import { ThemePicker } from "./theme";
@@ -19,28 +19,47 @@ function randomToken(bytes = 32) {
   return base64Url(crypto.getRandomValues(new Uint8Array(bytes)));
 }
 
+type Credentials = { username: string; password: string };
+type TenantChoice = { id: string; code: string; name: string };
+
 export function Login() {
   const [visible, show] = useState(false);
   const navigate = useNavigate();
   const [oidcError, setOidcError] = useState("");
   const [oidcBusy, setOidcBusy] = useState(false);
+  const [tenantChoices, setTenantChoices] = useState<TenantChoice[]>([]);
+  const [credentials, setCredentials] = useState<Credentials | null>(null);
   const callbackHandled = useRef(false);
   const oidcConfig = useQuery({
     queryKey: ["oidc-config"],
     queryFn: async () => (await api.GET("/api/v1/sessions/oidc/config")).data,
   });
   const login = useMutation({
-    mutationFn: async (d: FormData) => {
+    mutationFn: async (input: Credentials & { tenant?: string }) => {
       await api.POST("/api/v1/sessions", {
         body: {
-          tenant: field(d, "tenant"),
-          username: field(d, "username"),
-          password: field(d, "password"),
+          username: input.username,
+          password: input.password,
+          ...(input.tenant ? { tenant: input.tenant } : {}),
         },
       });
       await cache.invalidateQueries({ queryKey: ["me"] });
     },
+    onSuccess: () => {
+      setTenantChoices([]);
+      setCredentials(null);
+    },
+    onError: (error) => {
+      const failure = error as ApiFailure;
+      if (failure.code === "tenant_required") {
+        const detail = failure.detail as { tenants?: TenantChoice[] } | undefined;
+        setTenantChoices(detail?.tenants ?? []);
+      } else {
+        setTenantChoices([]);
+      }
+    },
   });
+  const tenantRequired = (login.error as ApiFailure | null)?.code === "tenant_required";
   useEffect(() => {
     if (window.location.pathname !== "/oidc/callback" || callbackHandled.current) return;
     callbackHandled.current = true;
@@ -134,18 +153,26 @@ export function Login() {
           className="login-form"
           onSubmit={(e) => {
             e.preventDefault();
-            login.mutate(new FormData(e.currentTarget));
+            const data = new FormData(e.currentTarget);
+            const next = { username: field(data, "username"), password: field(data, "password") };
+            setCredentials(next);
+            setTenantChoices([]);
+            login.mutate(next);
           }}
         >
+          <div className="login-card-stars" aria-hidden="true">
+            <span className="login-card-star sky-twinkle" />
+            <span className="login-card-star sky-twinkle" />
+            <span className="login-card-star sky-twinkle" />
+            <span className="login-card-star sky-twinkle" />
+            <span className="login-card-shooting-star" />
+          </div>
+          <div className="login-form-kicker">
+            <Sparkles size={14} />
+            <span>星空工作空间</span>
+          </div>
           <h1>登录天枢</h1>
-          <p className="muted">使用租户账号进入你的工作空间</p>
-          <label>
-            租户标识
-            <div className="inputIcon">
-              <Building2 />
-              <input name="tenant" required autoComplete="organization" placeholder="请输入租户标识" />
-            </div>
-          </label>
+          <p className="muted">使用账号和密码进入你的工作空间</p>
           <label>
             账号
             <div className="inputIcon">
@@ -173,17 +200,40 @@ export function Login() {
               {visible ? <EyeOff size={18} /> : <Eye size={18} />}
             </Button>
           </div>
-          <Feedback error={login.error} />
+          {tenantChoices.length > 0 ? (
+            <div className="mt-3">
+              <p className="muted text-sm">该账号关联多个租户，请选择要进入的租户</p>
+              <div className="mt-2 flex flex-col gap-2">
+                {tenantChoices.map((tenant) => (
+                  <Button
+                    key={tenant.id}
+                    type="button"
+                    variant="outline"
+                    className="login-tenant-choice w-full"
+                    disabled={login.isPending}
+                    onClick={() => {
+                      if (credentials) login.mutate({ ...credentials, tenant: tenant.code });
+                    }}
+                  >
+                    {tenant.name}
+                    <span className="muted text-xs">{tenant.code}</span>
+                  </Button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <Feedback error={tenantRequired ? null : login.error} />
+          )}
           {oidcError && <p className="negative text-sm">{oidcError}</p>}
           {oidcBusy && <p className="muted text-sm">正在完成 OIDC 登录…</p>}
-          <Button type="submit" className="w-full mt-3" disabled={login.isPending}>
+          <Button type="submit" className="login-submit w-full mt-3" disabled={login.isPending}>
             {login.isPending ? "正在登录…" : "登录"} <ArrowRight size={17} />
           </Button>
           {oidcConfig.data?.enabled && (
             <Button
               type="button"
               variant="outline"
-              className="w-full mt-2"
+              className="login-oidc w-full mt-2"
               onClick={() => void startOidc()}
             >
               使用 OIDC 登录

@@ -1,21 +1,22 @@
-use super::agent::{AgentDef, mock_structured_draft, parse_model_json, validate_structured};
-use super::project::{
-    Loaded, acceptance_approval_blockers, change_approval_blockers, has_action, load,
-    release_approval_blockers, requirement_approval_blockers, sign_acceptance_record,
-    stage_approval_blockers, trigger_payment_nodes, view_for,
+use super::agent::AgentDef;
+use super::evidence::snapshot_flow_code_policies;
+use super::project::{Loaded, has_action, load, view_for};
+use super::template::{
+    ACTIONS, ROLES, TemplateDef, ValidationError, ViewDef, field_value_error, key_ok,
 };
-use super::template::{ACTIONS, ROLES, TemplateDef, ValidationError, ViewDef, key_ok};
 use super::*;
-use axum::extract::Query;
+use axum::extract::{Query, State};
 use axum::http::HeaderMap;
-use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path as FsPath;
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
 pub struct FlowDef {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reusable: bool,
     pub key: String,
     pub name: String,
     #[serde(default)]
@@ -28,6 +29,35 @@ pub struct FlowDef {
     pub nodes: Vec<NodeDef>,
     #[serde(default)]
     pub edges: Vec<EdgeDef>,
+    #[serde(default)]
+    pub ranges: Vec<FlowRange>,
+}
+
+/// A named local run over the same main graph. `full` is implicit and always
+/// covers every node from the main start to its terminal nodes.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
+pub struct FlowRange {
+    pub key: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub input: Option<FlowInput>,
+    pub start: String,
+    #[serde(default)]
+    pub node_keys: Vec<String>,
+    #[serde(default)]
+    pub exits: Vec<FlowExit>,
+    #[serde(default)]
+    pub preconditions: Option<Value>,
+    #[serde(default)]
+    pub result: Option<Value>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
+pub struct FlowExit {
+    pub node: String,
+    pub action: String,
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
@@ -43,8 +73,24 @@ fn default_true() -> bool {
     true
 }
 
+/// Declarative mapping used when a node becomes active: for every instance
+/// record of `from_view`, select an existing target record whose record field
+/// references it, or create a draft target record with that reference.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
+pub struct RecordMap {
+    pub view: String,
+    pub from_view: String,
+    pub ref_field: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub fields: std::collections::BTreeMap<String, Value>,
+}
+
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
 pub struct NodeDef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<super::policy::Evidence>,
     pub key: String,
     pub name: String,
     #[serde(default)]
@@ -65,8 +111,17 @@ pub struct NodeDef {
     pub join: bool,
     #[serde(default)]
     pub due_hours: Option<i32>,
+    /// Optional default planning duration in working days. Independent from
+    /// `due_hours`, which keeps its task-deadline meaning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_days: Option<i32>,
+    /// Optional responsibility role used as the default plan owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_role: Option<String>,
     #[serde(default)]
     pub instructions: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub maps: Vec<RecordMap>,
 }
 
 fn default_mode() -> String {
@@ -114,6 +169,15 @@ pub struct EdgeDef {
     pub wait: Option<WaitSpec>,
     #[serde(default)]
     pub subflow: Option<String>,
+    /// For a same-graph call, the local range to run. Cross-flow legacy calls
+    /// leave this empty.
+    #[serde(default)]
+    pub subflow_range: Option<String>,
+    /// What the caller does when a called instance is cancelled:
+    /// `block` (default, wait for manual handling), `retry` (补办) or
+    /// `cancel` (terminate the caller).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_cancel: Option<String>,
 }
 
 fn default_edge_kind() -> String {
@@ -144,6 +208,9 @@ pub struct TriggerDef {
     #[serde(rename = "type")]
     pub kind: String,
     pub target_flow: String,
+    /// `full` or a declared local range key on the main graph.
+    #[serde(default = "default_range_key")]
+    pub range_key: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -162,6 +229,92 @@ pub struct TriggerDef {
     pub conditions: Option<Value>,
     #[serde(default)]
     pub inputs: Option<Value>,
+}
+
+fn default_range_key() -> String {
+    "full".into()
+}
+
+pub const FULL_RANGE: &str = "full";
+
+/// Resolved execution boundary for an instance. For the full range terminal
+/// nodes end a branch; for a local range an explicit node+action pair does.
+#[derive(Clone, Debug)]
+pub struct EffectiveRange {
+    pub key: String,
+    pub name: String,
+    pub input: Option<FlowInput>,
+    pub start: String,
+    pub nodes: HashSet<String>,
+    pub exits: Vec<FlowExit>,
+    pub preconditions: Option<Value>,
+    pub result: Option<Value>,
+    pub full: bool,
+}
+
+impl EffectiveRange {
+    pub fn allows_node(&self, key: &str) -> bool {
+        self.full || self.nodes.contains(key)
+    }
+
+    pub fn is_exit(&self, node: &NodeDef, action: &str) -> bool {
+        if self.full {
+            return node.terminal;
+        }
+        self.exits
+            .iter()
+            .any(|exit| exit.node == node.key && exit.action == action)
+    }
+}
+
+pub fn effective_range(flow: &FlowDef, range_key: &str) -> Result<EffectiveRange> {
+    let key = if range_key.trim().is_empty() {
+        FULL_RANGE
+    } else {
+        range_key.trim()
+    };
+    if key == FULL_RANGE {
+        let start = flow
+            .start
+            .clone()
+            .or_else(|| flow.nodes.first().map(|node| node.key.clone()))
+            .ok_or_else(|| Error::invalid("流程缺少起始节点"))?;
+        return Ok(EffectiveRange {
+            key: FULL_RANGE.into(),
+            name: "全程".into(),
+            input: flow.input.clone(),
+            start,
+            nodes: flow.nodes.iter().map(|node| node.key.clone()).collect(),
+            exits: flow
+                .nodes
+                .iter()
+                .filter(|node| node.terminal)
+                .map(|node| FlowExit {
+                    node: node.key.clone(),
+                    action: "*".into(),
+                })
+                .collect(),
+            preconditions: None,
+            result: None,
+            full: true,
+        });
+    }
+    let range = flow
+        .ranges
+        .iter()
+        .find(|range| range.key == key)
+        .ok_or_else(|| Error::invalid("运行范围不存在"))?;
+    Ok(EffectiveRange {
+        key: range.key.clone(),
+        name: range.name.clone(),
+        input: range.input.clone(),
+        start: range.start.clone(),
+        nodes: range.node_keys.iter().cloned().collect(),
+        exits: range.exits.clone(),
+        preconditions: range.preconditions.clone(),
+        result: range.result.clone(),
+        full: false,
+    })
 }
 
 fn valid_key(value: &str) -> bool {
@@ -244,6 +397,339 @@ fn validate_conditions(
     }
 }
 
+fn validate_ranges(flow: &FlowDef, base: &str, push: &mut impl FnMut(String, String)) {
+    let mut keys = HashSet::from(["full".to_owned()]);
+    for (ri, range) in flow.ranges.iter().enumerate() {
+        let rb = format!("{base}.ranges[{ri}]");
+        if !valid_key(&range.key) {
+            push(
+                format!("{rb}.key"),
+                "运行范围标识需以小写字母开头，仅含小写字母、数字和下划线".into(),
+            );
+        }
+        if range.key == "full" || !keys.insert(range.key.clone()) {
+            push(
+                format!("{rb}.key"),
+                "运行范围标识重复或使用了保留键 full".into(),
+            );
+        }
+        if range.name.trim().is_empty() {
+            push(format!("{rb}.name"), "运行范围名称不能为空".into());
+        }
+        if let Some(input) = &range.input
+            && !flow
+                .nodes
+                .iter()
+                .any(|node| node.views.iter().any(|grant| grant.view == input.view))
+        {
+            push(
+                format!("{rb}.input.view"),
+                format!("局部范围输入视图未被任何节点授权：{}", input.view),
+            );
+        }
+        let node_keys: HashSet<&str> = range.node_keys.iter().map(String::as_str).collect();
+        if range.node_keys.is_empty() {
+            push(format!("{rb}.node_keys"), "运行范围至少需要一个节点".into());
+        }
+        let mut seen = HashSet::new();
+        for key in &range.node_keys {
+            if !seen.insert(key.as_str()) {
+                push(format!("{rb}.node_keys"), format!("范围内节点重复：{key}"));
+            }
+            if !flow.nodes.iter().any(|node| node.key == *key) {
+                push(
+                    format!("{rb}.node_keys"),
+                    format!("范围内节点不存在：{key}"),
+                );
+            }
+        }
+        if !flow.nodes.iter().any(|node| node.key == range.start) {
+            push(format!("{rb}.start"), "入口节点不存在".into());
+        } else if !node_keys.contains(range.start.as_str()) {
+            push(format!("{rb}.start"), "入口节点必须在范围内".into());
+        }
+        if range.exits.is_empty() {
+            push(format!("{rb}.exits"), "局部范围至少需要一个出口".into());
+        }
+        let mut exit_seen = HashSet::new();
+        for (ei, exit) in range.exits.iter().enumerate() {
+            let eb = format!("{rb}.exits[{ei}]");
+            if !node_keys.contains(exit.node.as_str()) {
+                push(
+                    format!("{eb}.node"),
+                    format!("出口节点不在范围内：{}", exit.node),
+                );
+            }
+            let Some(node) = flow.nodes.iter().find(|node| node.key == exit.node) else {
+                push(
+                    format!("{eb}.node"),
+                    format!("出口节点不存在：{}", exit.node),
+                );
+                continue;
+            };
+            if !ACTIONS.contains(&exit.action.as_str())
+                || !matches!(exit.action.as_str(), "submit" | "approve")
+            {
+                push(
+                    format!("{eb}.action"),
+                    "出口完成动作只能是提交或通过".into(),
+                );
+            }
+            if !node
+                .views
+                .iter()
+                .any(|grant| grant.actions.contains(&exit.action))
+            {
+                push(
+                    format!("{eb}.action"),
+                    format!("节点 {} 未授权完成动作 {}", exit.node, exit.action),
+                );
+            }
+            if !exit_seen.insert((exit.node.clone(), exit.action.clone())) {
+                push(eb.clone(), "出口重复".into());
+            }
+        }
+        // Every declared node must be reachable from the range start using the
+        // configured edges (including explicit returns) that stay in range.
+        let mut reachable = HashSet::new();
+        let mut queue = VecDeque::new();
+        if node_keys.contains(range.start.as_str()) {
+            reachable.insert(range.start.as_str());
+            queue.push_back(range.start.as_str());
+        }
+        while let Some(current) = queue.pop_front() {
+            for edge in flow.edges.iter().filter(|edge| edge.from == current) {
+                if node_keys.contains(edge.to.as_str()) && reachable.insert(edge.to.as_str()) {
+                    queue.push_back(edge.to.as_str());
+                }
+            }
+        }
+        for key in &range.node_keys {
+            if !reachable.contains(key.as_str()) {
+                push(
+                    format!("{rb}.node_keys"),
+                    format!("范围内节点不可达：{key}"),
+                );
+            }
+        }
+        for exit in &range.exits {
+            if !reachable.contains(exit.node.as_str()) {
+                push(format!("{rb}.exits"), format!("出口不可达：{}", exit.node));
+            }
+        }
+        // A local run must not cut a required parallel branch or leave a join
+        // waiting for a dependency that it deliberately excluded.
+        for node in flow
+            .nodes
+            .iter()
+            .filter(|node| node_keys.contains(node.key.as_str()))
+        {
+            let has_continuing_action = node
+                .views
+                .iter()
+                .flat_map(|grant| grant.actions.iter())
+                .filter(|action| matches!(action.as_str(), "submit" | "approve"))
+                .any(|action| {
+                    !range
+                        .exits
+                        .iter()
+                        .any(|exit| exit.node == node.key && exit.action == *action)
+                });
+            if !has_continuing_action {
+                continue;
+            }
+            for edge in flow
+                .edges
+                .iter()
+                .filter(|edge| edge.from == node.key && edge.kind == "parallel")
+            {
+                if !node_keys.contains(edge.to.as_str()) {
+                    push(
+                        format!("{rb}.node_keys"),
+                        format!("并行分支被截断：{} → {}", node.key, edge.to),
+                    );
+                }
+            }
+            if node.join {
+                for edge in flow
+                    .edges
+                    .iter()
+                    .filter(|edge| edge.to == node.key && edge.kind != "return")
+                {
+                    if !node_keys.contains(edge.from.as_str()) {
+                        push(
+                            format!("{rb}.node_keys"),
+                            format!("汇合依赖不在范围内：{} → {}", edge.from, node.key),
+                        );
+                    }
+                }
+            }
+        }
+        // A continuing action that is not an exit must stay inside the range;
+        // otherwise a local run would silently leak into nodes it does not own.
+        for node in flow
+            .nodes
+            .iter()
+            .filter(|node| node_keys.contains(node.key.as_str()))
+        {
+            let continuing: Vec<&String> = node
+                .views
+                .iter()
+                .flat_map(|grant| grant.actions.iter())
+                .filter(|action| matches!(action.as_str(), "submit" | "approve"))
+                .collect();
+            for action in continuing {
+                let is_exit = range
+                    .exits
+                    .iter()
+                    .any(|exit| exit.node == node.key && exit.action == *action);
+                if is_exit {
+                    continue;
+                }
+                let in_range_next = flow.edges.iter().any(|edge| {
+                    edge.from == node.key
+                        && edge.kind != "return"
+                        && edge.to != node.key
+                        && node_keys.contains(edge.to.as_str())
+                });
+                if !in_range_next {
+                    push(
+                        format!("{rb}.node_keys"),
+                        format!(
+                            "节点 {} 的动作 {} 未声明出口，且范围内没有合法后继",
+                            node.key, action
+                        ),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn validate_range_io(
+    def: &TemplateDef,
+    flow: &FlowDef,
+    base: &str,
+    push: &mut impl FnMut(String, String),
+) {
+    for (ri, range) in flow.ranges.iter().enumerate() {
+        let rb = format!("{base}.ranges[{ri}]");
+        if let Some(preconditions) = range.preconditions.as_ref()
+            && !preconditions.is_null()
+            && !preconditions.as_object().is_some_and(Map::is_empty)
+        {
+            let view = range
+                .input
+                .as_ref()
+                .and_then(|input| def.views.iter().find(|view| view.key == input.view));
+            match view {
+                Some(view) => {
+                    validate_conditions(preconditions, view, &format!("{rb}.preconditions"), push)
+                }
+                None => push(
+                    format!("{rb}.preconditions"),
+                    "运行范围的前置条件需要有效的输入视图".into(),
+                ),
+            }
+        }
+        let Some(result) = range.result.as_ref() else {
+            continue;
+        };
+        if result.is_null() {
+            continue;
+        }
+        let updates: Vec<&Value> = match result {
+            Value::Array(items) => items.iter().collect(),
+            Value::Object(map) => match map.get("updates") {
+                Some(Value::Array(items)) => items.iter().collect(),
+                Some(_) => {
+                    push(
+                        format!("{rb}.result.updates"),
+                        "结果写回映射的 updates 必须是数组".into(),
+                    );
+                    continue;
+                }
+                None => vec![result],
+            },
+            _ => {
+                push(
+                    format!("{rb}.result"),
+                    "结果写回映射必须是对象或数组".into(),
+                );
+                continue;
+            }
+        };
+        for (ui, update) in updates.iter().enumerate() {
+            let ub = format!("{rb}.result[{ui}]");
+            let Some(map) = update.as_object() else {
+                push(ub.clone(), "结果写回项必须是对象".into());
+                continue;
+            };
+            if let Some(action) = map.get("action").and_then(Value::as_str)
+                && !matches!(action, "submit" | "approve")
+            {
+                push(
+                    format!("{ub}.action"),
+                    "结果写回动作只能是提交或通过".into(),
+                );
+            }
+            let Some(view_key) = map.get("view").and_then(Value::as_str) else {
+                push(format!("{ub}.view"), "结果写回项缺少视图".into());
+                continue;
+            };
+            let Some(view) = def.views.iter().find(|view| view.key == view_key) else {
+                push(
+                    format!("{ub}.view"),
+                    format!("结果写回视图不存在：{view_key}"),
+                );
+                continue;
+            };
+            let writable = flow
+                .nodes
+                .iter()
+                .filter(|node| range.node_keys.contains(&node.key))
+                .any(|node| {
+                    node.views.iter().any(|grant| {
+                        grant.view == view_key && grant.actions.iter().any(|a| a == "update")
+                    })
+                });
+            if !writable {
+                push(
+                    format!("{ub}.view"),
+                    format!("结果写回视图未被范围内节点授权修改：{view_key}"),
+                );
+            }
+            let Some(field_key) = map.get("field").and_then(Value::as_str) else {
+                push(format!("{ub}.field"), "结果写回项缺少字段".into());
+                continue;
+            };
+            let Some(field) = view
+                .fields
+                .iter()
+                .find(|field| field.key == field_key && !field.system)
+            else {
+                push(
+                    format!("{ub}.field"),
+                    format!("结果写回只能写入自定义字段：{field_key}"),
+                );
+                continue;
+            };
+            let Some(value) = map.get("value") else {
+                push(format!("{ub}.value"), "结果写回项缺少值".into());
+                continue;
+            };
+            if let Some(message) = field_value_error(field, value) {
+                push(format!("{ub}.value"), message);
+            }
+            if let Some(record_id) = map.get("record_id").and_then(Value::as_str)
+                && Uuid::parse_str(record_id).is_err()
+            {
+                push(format!("{ub}.record_id"), "结果写回记录标识无效".into());
+            }
+        }
+    }
+}
+
 pub fn validate_workflow(def: &TemplateDef) -> Vec<ValidationError> {
     let mut errors = Vec::new();
     let mut push = |path: String, message: String| {
@@ -251,6 +737,17 @@ pub fn validate_workflow(def: &TemplateDef) -> Vec<ValidationError> {
     };
     let view_keys: HashSet<&str> = def.views.iter().map(|v| v.key.as_str()).collect();
     let all_flow_keys: HashSet<&str> = def.flows.iter().map(|f| f.key.as_str()).collect();
+    if def
+        .flows
+        .iter()
+        .enumerate()
+        .any(|(i, f)| f.reusable != (i > 0))
+    {
+        push(
+            "flows".into(),
+            "模板首项应为主流程，后续流程必须声明为可复用子流程".into(),
+        );
+    }
     let mut flow_keys = HashSet::new();
     for (fi, flow) in def.flows.iter().enumerate() {
         let base = format!("flows[{fi}]");
@@ -346,6 +843,90 @@ pub fn validate_workflow(def: &TemplateDef) -> Vec<ValidationError> {
             {
                 push(format!("{nb}.due_hours"), "期限小时数必须大于 0".into());
             }
+            if let Some(days) = node.plan_days
+                && !(1..=365).contains(&days)
+            {
+                push(
+                    format!("{nb}.plan_days"),
+                    "计划默认工期必须是 1 到 365 个工作日".into(),
+                );
+            }
+            if let Some(role) = node.plan_role.as_deref()
+                && !ROLES.contains(&role)
+            {
+                push(format!("{nb}.plan_role"), "计划责任角色无效".into());
+            }
+            for (mi, map) in node.maps.iter().enumerate() {
+                let mb = format!("{nb}.maps[{mi}]");
+                if !view_keys.contains(map.view.as_str()) {
+                    push(
+                        format!("{mb}.view"),
+                        format!("映射目标视图不存在：{}", map.view),
+                    );
+                }
+                if !view_keys.contains(map.from_view.as_str()) {
+                    push(
+                        format!("{mb}.from_view"),
+                        format!("映射来源视图不存在：{}", map.from_view),
+                    );
+                }
+                if map.view == map.from_view {
+                    push(
+                        format!("{mb}.view"),
+                        "映射目标视图不能与来源视图相同".into(),
+                    );
+                }
+                if let Some(view) = def.views.iter().find(|view| view.key == map.view) {
+                    match view.fields.iter().find(|field| field.key == map.ref_field) {
+                        Some(field)
+                            if field.kind == "record"
+                                && field.ref_view.as_deref() == Some(map.from_view.as_str()) => {}
+                        Some(_) => push(
+                            format!("{mb}.ref_field"),
+                            format!(
+                                "映射引用字段 {} 必须是引用来源视图 {} 的记录字段",
+                                map.ref_field, map.from_view
+                            ),
+                        ),
+                        None => push(
+                            format!("{mb}.ref_field"),
+                            format!("映射引用字段不存在：{}", map.ref_field),
+                        ),
+                    }
+                    for (key, value) in &map.fields {
+                        if *key == map.ref_field {
+                            push(
+                                format!("{mb}.fields.{key}"),
+                                "映射字段不能覆盖引用字段".into(),
+                            );
+                            continue;
+                        }
+                        match view.fields.iter().find(|field| field.key == *key) {
+                            Some(field) if !field.system => {
+                                if let Some(message) = field_value_error(field, value) {
+                                    push(format!("{mb}.fields.{key}"), message);
+                                }
+                            }
+                            Some(_) => push(
+                                format!("{mb}.fields.{key}"),
+                                "映射只能设置自定义字段".into(),
+                            ),
+                            None => push(
+                                format!("{mb}.fields.{key}"),
+                                format!("映射字段不存在：{key}"),
+                            ),
+                        }
+                    }
+                }
+                if !node.views.iter().any(|grant| {
+                    grant.view == map.view && grant.actions.iter().any(|action| action == "create")
+                }) {
+                    push(
+                        format!("{mb}.view"),
+                        format!("节点没有视图 {} 的新增权限，不能自动映射记录", map.view),
+                    );
+                }
+            }
         }
         if flow.nodes.is_empty() {
             push(format!("{base}.nodes"), "流程至少需要一个节点".into());
@@ -401,15 +982,46 @@ pub fn validate_workflow(def: &TemplateDef) -> Vec<ValidationError> {
             }
             if edge.kind == "subflow" {
                 match edge.subflow.as_deref() {
-                    None => push(format!("{eb}.subflow"), "子流程连线必须选择目标流程".into()),
+                    None => push(
+                        format!("{eb}.subflow"),
+                        "子流程连线必须选择目标流程或局部范围".into(),
+                    ),
                     Some(key) if !all_flow_keys.contains(key) => {
                         push(format!("{eb}.subflow"), format!("子流程不存在：{key}"))
                     }
-                    Some(key) if key == flow.key => {
-                        push(format!("{eb}.subflow"), "子流程不能指向当前流程".into())
+                    Some(key) if key == flow.key => match edge.subflow_range.as_deref() {
+                        None => push(
+                            format!("{eb}.subflow_range"),
+                            "调用本图局部范围时需要指定范围".into(),
+                        ),
+                        Some(range_key)
+                            if range_key == flow.key
+                                || !flow.ranges.iter().any(|range| range.key == range_key) =>
+                        {
+                            push(
+                                format!("{eb}.subflow_range"),
+                                format!("局部范围不存在：{range_key}"),
+                            )
+                        }
+                        Some(_) => {}
+                    },
+                    Some(_) => {
+                        if let Some(range_key) = &edge.subflow_range {
+                            push(
+                                format!("{eb}.subflow_range"),
+                                format!("跨流程调用不能指定局部范围：{range_key}"),
+                            );
+                        }
                     }
-                    Some(_) => {}
                 }
+            }
+            if let Some(policy) = edge.on_cancel.as_deref()
+                && !["block", "retry", "cancel"].contains(&policy)
+            {
+                push(
+                    format!("{eb}.on_cancel"),
+                    "取消处理策略只能是阻塞、补办或终止".into(),
+                );
             }
             if let Some(wait) = &edge.wait {
                 if !["person", "credential", "external", "subtask"].contains(&wait.kind.as_str()) {
@@ -439,13 +1051,21 @@ pub fn validate_workflow(def: &TemplateDef) -> Vec<ValidationError> {
             }
             has_edge = true;
         }
+        let range_exit_nodes: HashSet<&str> = flow
+            .ranges
+            .iter()
+            .flat_map(|range| range.exits.iter().map(|exit| exit.node.as_str()))
+            .collect();
         for node in &flow.nodes {
             let normal_edges: Vec<&EdgeDef> = flow
                 .edges
                 .iter()
                 .filter(|e| e.from == node.key && e.kind != "return")
                 .collect();
-            if !node.terminal && normal_edges.is_empty() {
+            if !node.terminal
+                && normal_edges.is_empty()
+                && !range_exit_nodes.contains(node.key.as_str())
+            {
                 push(
                     format!("{base}.nodes.{}", node.key),
                     "非终止节点缺少出口分支".into(),
@@ -504,10 +1124,23 @@ pub fn validate_workflow(def: &TemplateDef) -> Vec<ValidationError> {
                 reachable.insert(start_key.clone());
                 queue.push_back(start_key.clone());
             }
+            // Local ranges are explicit alternative entries into the same graph.
+            for range in &flow.ranges {
+                if node_keys.contains(&range.start) && reachable.insert(range.start.clone()) {
+                    queue.push_back(range.start.clone());
+                }
+            }
             while let Some(current) = queue.pop_front() {
                 for edge in flow.edges.iter().filter(|e| e.from == current) {
                     if reachable.insert(edge.to.clone()) {
                         queue.push_back(edge.to.clone());
+                    }
+                    if let Some(range_key) = &edge.subflow_range
+                        && let Some(range) =
+                            flow.ranges.iter().find(|range| range.key == *range_key)
+                        && reachable.insert(range.start.clone())
+                    {
+                        queue.push_back(range.start.clone());
                     }
                 }
             }
@@ -546,29 +1179,103 @@ pub fn validate_workflow(def: &TemplateDef) -> Vec<ValidationError> {
             visited.insert(key.to_owned());
             false
         }
-        if let Some(start_key) = &start
-            && cycle(start_key, flow, &mut visiting, &mut visited)
-        {
+        let mut has_cycle = false;
+        for node in &flow.nodes {
+            if cycle(&node.key, flow, &mut visiting, &mut visited) {
+                has_cycle = true;
+                break;
+            }
+        }
+        if has_cycle {
             push(format!("{base}.edges"), "普通连线不能形成循环".into());
         }
+        validate_ranges(flow, &base, &mut push);
+        validate_range_io(def, flow, &base, &mut push);
     }
 
-    let mut subflow_targets: HashMap<&str, Vec<&str>> = HashMap::new();
+    // Build the call graph over (flow, range) pairs so a local range can call
+    // another range on the same graph without being mistaken for recursion.
+    let mut subflow_targets: HashMap<String, Vec<String>> = HashMap::new();
     for flow in &def.flows {
-        for edge in &flow.edges {
-            if edge.kind == "subflow"
-                && let Some(target) = edge.subflow.as_deref()
-            {
+        let mut scopes: Vec<Option<&str>> = vec![None];
+        scopes.extend(flow.ranges.iter().map(|range| Some(range.key.as_str())));
+        for scope in scopes {
+            let source_nodes: Option<HashSet<&str>> = scope.map(|key| {
+                flow.ranges
+                    .iter()
+                    .find(|range| range.key == key)
+                    .map(|range| range.node_keys.iter().map(String::as_str).collect())
+                    .unwrap_or_default()
+            });
+            let source = format!("{}#{}", flow.key, scope.unwrap_or(FULL_RANGE));
+            for edge in &flow.edges {
+                if edge.kind != "subflow"
+                    || source_nodes
+                        .as_ref()
+                        .is_some_and(|nodes| !nodes.contains(edge.from.as_str()))
+                {
+                    continue;
+                }
+                let Some(target) = edge.subflow.as_deref() else {
+                    continue;
+                };
+                let target_key = if target == flow.key {
+                    format!(
+                        "{}#{}",
+                        target,
+                        edge.subflow_range.as_deref().unwrap_or(FULL_RANGE)
+                    )
+                } else {
+                    format!("{target}#{}", FULL_RANGE)
+                };
                 subflow_targets
-                    .entry(flow.key.as_str())
+                    .entry(source.clone())
                     .or_default()
-                    .push(target);
+                    .push(target_key);
+            }
+            // An agent node whose definition is allowed to use start_flow can
+            // trigger any agent rule that names it. Include those edges in the
+            // same call graph so cross-range recursion is rejected statically.
+            let agent_ids: HashSet<&str> = flow
+                .nodes
+                .iter()
+                .filter(|node| {
+                    source_nodes
+                        .as_ref()
+                        .is_none_or(|nodes| nodes.contains(node.key.as_str()))
+                })
+                .filter_map(|node| {
+                    node.executor.as_ref().and_then(|executor| {
+                        (executor.kind == "agent")
+                            .then_some(executor.agent.as_deref())
+                            .flatten()
+                    })
+                })
+                .collect();
+            if !agent_ids.is_empty() {
+                for trigger in &def.triggers {
+                    if trigger.kind != "agent" || !trigger.enabled {
+                        continue;
+                    }
+                    if !trigger
+                        .agents
+                        .iter()
+                        .any(|agent| agent_ids.contains(agent.as_str()))
+                    {
+                        continue;
+                    }
+                    let target_key = format!("{}#{}", trigger.target_flow, trigger.range_key);
+                    subflow_targets
+                        .entry(source.clone())
+                        .or_default()
+                        .push(target_key);
+                }
             }
         }
     }
     fn flow_cycle(
         node: &str,
-        map: &HashMap<&str, Vec<&str>>,
+        map: &HashMap<String, Vec<String>>,
         visiting: &mut HashSet<String>,
         visited: &mut HashSet<String>,
     ) -> bool {
@@ -590,14 +1297,19 @@ pub fn validate_workflow(def: &TemplateDef) -> Vec<ValidationError> {
         visited.insert(node.to_owned());
         false
     }
-    for flow in &def.flows {
+    let mut calls: Vec<String> = subflow_targets.keys().cloned().collect();
+    calls.sort();
+    for call in calls {
         if flow_cycle(
-            &flow.key,
+            &call,
             &subflow_targets,
             &mut HashSet::new(),
             &mut HashSet::new(),
         ) {
-            push("flows".into(), "子流程不能形成循环".into());
+            push(
+                "flows".into(),
+                "子流程、局部范围或智能体触发不能形成循环".into(),
+            );
             break;
         }
     }
@@ -618,6 +1330,20 @@ pub fn validate_workflow(def: &TemplateDef) -> Vec<ValidationError> {
             push(
                 format!("{base}.target_flow"),
                 format!("目标流程不存在：{}", trigger.target_flow),
+            );
+        } else if let Some(flow) = def
+            .flows
+            .iter()
+            .find(|flow| flow.key == trigger.target_flow)
+            && trigger.range_key != FULL_RANGE
+            && !flow
+                .ranges
+                .iter()
+                .any(|range| range.key == trigger.range_key)
+        {
+            push(
+                format!("{base}.range_key"),
+                format!("运行范围不存在：{}", trigger.range_key),
             );
         }
         match trigger.kind.as_str() {
@@ -655,6 +1381,17 @@ pub fn validate_workflow(def: &TemplateDef) -> Vec<ValidationError> {
                 if trigger.event.as_deref().is_none_or(|e| e.trim().is_empty()) {
                     push(format!("{base}.event"), "请选择事件类型".into());
                 }
+                if trigger.event.as_deref() == Some("field_change")
+                    && !trigger
+                        .conditions
+                        .as_ref()
+                        .is_some_and(condition_has_change)
+                {
+                    push(
+                        format!("{base}.event"),
+                        "指定字段变化需要配置 changed 或 changed_from_to 条件".into(),
+                    );
+                }
             }
             other => push(format!("{base}.type"), format!("未知触发方式：{other}")),
         }
@@ -665,7 +1402,18 @@ pub fn validate_workflow(def: &TemplateDef) -> Vec<ValidationError> {
                 def.flows
                     .iter()
                     .find(|flow| flow.key == trigger.target_flow)
-                    .and_then(|flow| flow.input.as_ref().map(|input| input.view.clone()))
+                    .and_then(|flow| {
+                        if trigger.range_key == FULL_RANGE {
+                            flow.input.as_ref()
+                        } else {
+                            flow.ranges
+                                .iter()
+                                .find(|range| range.key == trigger.range_key)
+                                .and_then(|range| range.input.as_ref())
+                                .or(flow.input.as_ref())
+                        }
+                        .map(|input| input.view.clone())
+                    })
             });
             if let Some(view) = view_key
                 .as_deref()
@@ -673,6 +1421,86 @@ pub fn validate_workflow(def: &TemplateDef) -> Vec<ValidationError> {
             {
                 validate_conditions(conditions, view, &format!("{base}.conditions"), &mut push);
             }
+        }
+    }
+    // Static check for event-trigger recursion: a flow started by an event
+    // must not be able to write records back into a view whose save event
+    // triggers another flow, eventually looping back to the same view.
+    let mut event_writes: HashMap<String, Vec<String>> = HashMap::new();
+    for trigger in &def.triggers {
+        if trigger.kind != "event" || !trigger.enabled {
+            continue;
+        }
+        let Some(source) = trigger.source_view.as_deref() else {
+            continue;
+        };
+        let Some(flow) = def
+            .flows
+            .iter()
+            .find(|flow| flow.key == trigger.target_flow)
+        else {
+            continue;
+        };
+        let range_nodes: Option<HashSet<&str>> = if trigger.range_key == FULL_RANGE {
+            None
+        } else {
+            flow.ranges
+                .iter()
+                .find(|range| range.key == trigger.range_key)
+                .map(|range| range.node_keys.iter().map(String::as_str).collect())
+        };
+        for node in &flow.nodes {
+            if range_nodes
+                .as_ref()
+                .is_some_and(|nodes| !nodes.contains(node.key.as_str()))
+            {
+                continue;
+            }
+            for grant in &node.views {
+                if grant
+                    .actions
+                    .iter()
+                    .any(|action| action == "create" || action == "update")
+                {
+                    event_writes
+                        .entry(source.to_owned())
+                        .or_default()
+                        .push(grant.view.clone());
+                }
+            }
+        }
+    }
+    let mut reported = HashSet::new();
+    for (index, trigger) in def.triggers.iter().enumerate() {
+        if trigger.kind != "event" || !trigger.enabled {
+            continue;
+        }
+        let Some(source) = trigger.source_view.as_deref() else {
+            continue;
+        };
+        if !reported.insert(source.to_owned()) {
+            continue;
+        }
+        let mut stack = event_writes.get(source).cloned().unwrap_or_default();
+        let mut visited = HashSet::new();
+        let mut recursive = false;
+        while let Some(view) = stack.pop() {
+            if view == source {
+                recursive = true;
+                break;
+            }
+            if !visited.insert(view.clone()) {
+                continue;
+            }
+            if let Some(next) = event_writes.get(&view) {
+                stack.extend(next.iter().cloned());
+            }
+        }
+        if recursive {
+            push(
+                format!("triggers[{index}]"),
+                format!("事件触发存在递归风险：流程可写回触发来源视图 {source}"),
+            );
         }
     }
     errors
@@ -820,12 +1648,34 @@ pub(super) fn evaluate_conditions(
     condition_matches(conditions, view, old, new)
 }
 
+fn condition_has_change(condition: &Value) -> bool {
+    let Some(object) = condition.as_object() else {
+        return false;
+    };
+    if object
+        .get("op")
+        .and_then(Value::as_str)
+        .is_some_and(|op| matches!(op, "changed" | "changed_from_to"))
+    {
+        return true;
+    }
+    ["all", "any"].iter().any(|key| {
+        object
+            .get(*key)
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.iter().any(condition_has_change))
+    })
+}
+
 pub(super) fn trigger_event_matches(trigger: &TriggerDef, event_kind: &str) -> bool {
     match trigger.event.as_deref() {
         Some("create") => event_kind == "create",
         Some("update") => event_kind == "update",
         Some("save") | Some("any_save") | Some("any") | None => true,
-        Some("field_change") => true,
+        Some("field_change") => trigger
+            .conditions
+            .as_ref()
+            .is_some_and(condition_has_change),
         Some(_) => false,
     }
 }
@@ -907,7 +1757,12 @@ fn collect_input_value(value: &Value, event_record: Uuid, ids: &mut Vec<Uuid>) {
     }
 }
 
-fn trigger_record_ids(trigger: &TriggerDef, event_record: Uuid, flow: &FlowDef) -> Vec<Uuid> {
+fn trigger_record_ids(
+    trigger: &TriggerDef,
+    event_record: Uuid,
+    flow: &FlowDef,
+    range_key: &str,
+) -> Vec<Uuid> {
     let mut ids = Vec::new();
     if let Some(Value::Object(map)) = trigger.inputs.as_ref() {
         for value in map.values() {
@@ -921,7 +1776,16 @@ fn trigger_record_ids(trigger: &TriggerDef, event_record: Uuid, flow: &FlowDef) 
             }
         }
     }
-    if ids.is_empty() && flow.input.is_some() {
+    let range_input = if range_key == FULL_RANGE {
+        flow.input.as_ref()
+    } else {
+        flow.ranges
+            .iter()
+            .find(|range| range.key == range_key)
+            .and_then(|range| range.input.as_ref())
+            .or(flow.input.as_ref())
+    };
+    if ids.is_empty() && range_input.is_some() {
         ids.push(event_record);
     }
     ids.sort();
@@ -930,7 +1794,7 @@ fn trigger_record_ids(trigger: &TriggerDef, event_record: Uuid, flow: &FlowDef) 
 }
 
 #[derive(Clone)]
-pub(super) struct RecordEvent {
+pub(crate) struct RecordEvent {
     pub event_id: Uuid,
     pub project_id: Uuid,
     pub view_key: String,
@@ -971,11 +1835,13 @@ async fn apply_event_trigger(
         &loaded.def,
         loaded,
         flow,
+        &trigger.range_key,
         Some(&trigger.key),
         "event",
         record_ids,
         inputs,
         member,
+        None,
     )
     .await?;
     sqlx::query("UPDATE event_receipts SET instance_id=$1 WHERE id=$2")
@@ -998,12 +1864,13 @@ async fn apply_event_trigger(
     Ok(())
 }
 
-pub(super) async fn process_record_event(
+pub(crate) async fn process_record_event(
     pool: &PgPool,
     tenant: Uuid,
     member: Uuid,
     admin: bool,
     event: RecordEvent,
+    git_root: &FsPath,
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
     scope(&mut tx, tenant).await?;
@@ -1031,7 +1898,7 @@ pub(super) async fn process_record_event(
         let Some(flow) = flow_of(&loaded.def, &trigger.target_flow).cloned() else {
             continue;
         };
-        let record_ids = trigger_record_ids(&trigger, event.record_id, &flow);
+        let record_ids = trigger_record_ids(&trigger, event.record_id, &flow, &trigger.range_key);
         let inputs = trigger
             .inputs
             .as_ref()
@@ -1065,11 +1932,11 @@ pub(super) async fn process_record_event(
                 sqlx::query("RELEASE SAVEPOINT event_trigger")
                     .execute(&mut *tx)
                     .await?;
-                eprintln!("event trigger {} could not start its flow", trigger.key);
+                tracing::error!("event trigger {} could not start its flow", trigger.key);
             }
         }
     }
-    run_agent_tasks(&mut tx, event.project_id, &loaded).await?;
+    run_agent_tasks(&mut tx, event.project_id, &loaded, git_root).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -1200,6 +2067,7 @@ struct TaskJoined {
     task: TaskRow,
     flow_key: String,
     flow_name: String,
+    range_key: String,
     definition: Value,
     assignee_name: Option<String>,
     failure_reason: Option<String>,
@@ -1211,6 +2079,8 @@ struct InstanceRow {
     project_id: Uuid,
     flow_key: String,
     flow_name: String,
+    range_key: String,
+    range_name: Option<String>,
     definition: Value,
     inputs: Value,
     status: String,
@@ -1219,6 +2089,8 @@ struct InstanceRow {
     started_by: Uuid,
     trigger_key: Option<String>,
     trigger_type: String,
+    exit_reached: bool,
+    blocked_reason: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     completed_at: Option<DateTime<Utc>>,
@@ -1234,16 +2106,28 @@ fn flow_from_instance(instance: &InstanceRow) -> Result<FlowDef> {
     })
 }
 
+type InstanceStateRow = (
+    String,
+    Option<String>,
+    Option<DateTime<Utc>>,
+    Option<String>,
+    bool,
+);
+
 async fn reload_instance(tx: &mut Tx, instance: &mut InstanceRow) -> Result<()> {
-    let row: Option<(String, Option<String>, Option<DateTime<Utc>>)> =
-        sqlx::query_as("SELECT status,current_node,completed_at FROM flow_instances WHERE id=$1")
-            .bind(instance.id)
-            .fetch_optional(&mut **tx)
-            .await?;
-    if let Some((status, current_node, completed_at)) = row {
+    let row: Option<InstanceStateRow> = sqlx::query_as(
+        "SELECT status,current_node,completed_at,blocked_reason,exit_reached
+         FROM flow_instances WHERE id=$1",
+    )
+    .bind(instance.id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((status, current_node, completed_at, blocked_reason, exit_reached)) = row {
         instance.status = status;
         instance.current_node = current_node;
         instance.completed_at = completed_at;
+        instance.blocked_reason = blocked_reason;
+        instance.exit_reached = exit_reached;
     }
     Ok(())
 }
@@ -1255,6 +2139,8 @@ pub(super) struct TaskView {
     pub project_id: Uuid,
     pub flow_key: String,
     pub flow_name: String,
+    pub range_key: String,
+    pub range_name: String,
     pub node_key: String,
     pub node_name: String,
     pub mode: String,
@@ -1265,6 +2151,8 @@ pub(super) struct TaskView {
     pub version: i32,
     pub due_at: Option<DateTime<Utc>>,
     pub allowed_actions: Vec<String>,
+    pub can_delegate: bool,
+    pub latest_delegation: Option<super::task_delegation::DelegationView>,
     pub return_targets: Vec<TaskTarget>,
     pub failure_reason: Option<String>,
 }
@@ -1281,7 +2169,7 @@ struct WaitRow {
     instance_id: Uuid,
     flow_name: String,
     from_node_key: String,
-    target_node_key: String,
+    pub(crate) target_node_key: String,
     kind: String,
     description: String,
     follower_membership_id: Option<Uuid>,
@@ -1397,6 +2285,7 @@ fn task_view(
             "流程实例定义无法解析",
         )
     })?;
+    let range = effective_range(&flow, &joined.range_key)?;
     let allowed = node_of(&flow, &joined.task.node_key)
         .map(|node| task_allowed_actions(&joined.task, node, def, &flow, role, member, admin))
         .unwrap_or_default();
@@ -1404,6 +2293,7 @@ fn task_view(
         .edges
         .iter()
         .filter(|edge| edge.from == joined.task.node_key && edge.kind == "return")
+        .filter(|edge| range.allows_node(&edge.to))
         .filter_map(|edge| {
             node_of(&flow, &edge.to).map(|node| TaskTarget {
                 key: node.key.clone(),
@@ -1417,6 +2307,8 @@ fn task_view(
         project_id: joined.task.project_id,
         flow_key: joined.flow_key.clone(),
         flow_name: joined.flow_name.clone(),
+        range_key: joined.range_key.clone(),
+        range_name: range.name,
         node_key: joined.task.node_key.clone(),
         node_name: joined.task.node_name.clone(),
         mode: joined.task.mode.clone(),
@@ -1426,7 +2318,11 @@ fn task_view(
         status: joined.task.status.clone(),
         version: joined.task.version,
         due_at: joined.task.due_at,
+        can_delegate: allowed
+            .iter()
+            .any(|action| matches!(action.as_str(), "submit" | "approve")),
         allowed_actions: allowed,
+        latest_delegation: None,
         return_targets,
         failure_reason: joined.failure_reason.clone(),
     })
@@ -1445,7 +2341,7 @@ pub(super) async fn tasks_for_record(
     admin: bool,
 ) -> Result<Vec<TaskView>> {
     let rows: Vec<TaskJoined> = sqlx::query_as(
-        "SELECT t.*,i.flow_key,i.flow_name,i.definition,m.name assignee_name,
+        "SELECT t.*,i.flow_key,i.flow_name,i.range_key,i.definition,m.name assignee_name,
            (SELECT ta.reason FROM task_actions ta WHERE ta.task_id=t.id AND ta.action='agent_failed'
             ORDER BY ta.created_at DESC LIMIT 1) failure_reason
          FROM tasks t
@@ -1487,6 +2383,11 @@ pub(super) async fn tasks_for_record(
                 )
             });
         }
+        task.can_delegate = task
+            .allowed_actions
+            .iter()
+            .any(|action| matches!(action.as_str(), "submit" | "approve"));
+        task.latest_delegation = super::task_delegation::latest_for_task(tx, task.id).await?;
         tasks.push(task);
     }
     Ok(tasks)
@@ -1566,25 +2467,12 @@ async fn set_record_status(
     status: &str,
     member: Uuid,
 ) -> Result<i32> {
-    let revision: Option<i32> = sqlx::query_scalar(
-        "UPDATE records SET status=$1,revision=revision+1,updated_by=$2,updated_at=now()
-         WHERE id=$3 AND project_id=$4 AND deleted_at IS NULL RETURNING revision",
-    )
-    .bind(status)
-    .bind(member)
-    .bind(record_id)
-    .bind(project_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some(revision) = revision else {
-        return Err(Error::invalid("流程关联的记录不存在"));
-    };
-    sqlx::query(
-        "INSERT INTO record_revisions(tenant_id,project_id,record_id,revision,view_key,title,body,data,parent_id,status,created_by)
-         SELECT tenant_id,project_id,id,revision,view_key,title,body,data,parent_id,status,updated_by FROM records WHERE id=$1",
-    )
-    .bind(record_id)
-    .execute(&mut **tx)
+    let revision = super::record_service::Writer {
+        project: project_id,
+        member,
+        run: None,
+    }
+    .status(tx, record_id, status)
     .await?;
     sqlx::query(
         "UPDATE instance_records SET record_revision=$1 WHERE project_id=$2 AND instance_id=$3 AND record_id=$4",
@@ -1595,26 +2483,20 @@ async fn set_record_status(
     .bind(record_id)
     .execute(&mut **tx)
     .await?;
+    // Workflow-owned status transitions advance the frozen baseline atomically.
+    // Out-of-band edits do not pass through here and therefore invalidate evidence.
+    sqlx::query(
+        "UPDATE flow_code_policies
+         SET record_revisions=jsonb_set(record_revisions,ARRAY[$3::text],to_jsonb($4::int),true)
+         WHERE tenant_id=current_tenant() AND project_id=$1 AND instance_id=$2",
+    )
+    .bind(project_id)
+    .bind(instance_id)
+    .bind(record_id.to_string())
+    .bind(revision)
+    .execute(&mut **tx)
+    .await?;
     Ok(revision)
-}
-
-fn flow_node_next(flow: &FlowDef, node: &NodeDef) -> Option<String> {
-    if node.terminal {
-        return None;
-    }
-    let outgoing: Vec<&EdgeDef> = flow
-        .edges
-        .iter()
-        .filter(|e| e.from == node.key && e.kind != "return")
-        .collect();
-    outgoing
-        .iter()
-        .find(|e| e.kind == "normal")
-        .or_else(|| outgoing.iter().find(|e| e.kind == "condition"))
-        .or_else(|| outgoing.iter().find(|e| e.kind == "wait"))
-        .or_else(|| outgoing.iter().find(|e| e.kind == "subflow"))
-        .or_else(|| outgoing.iter().find(|e| e.kind == "default"))
-        .map(|e| e.to.clone())
 }
 
 async fn flow_next_with_context(
@@ -1623,6 +2505,7 @@ async fn flow_next_with_context(
     instance: &InstanceRow,
     flow: &FlowDef,
     node: &NodeDef,
+    range: &EffectiveRange,
 ) -> Result<Option<EdgeDef>> {
     if node.terminal {
         return Ok(None);
@@ -1630,7 +2513,9 @@ async fn flow_next_with_context(
     let edges: Vec<&EdgeDef> = flow
         .edges
         .iter()
-        .filter(|edge| edge.from == node.key && edge.kind != "return")
+        .filter(|edge| {
+            edge.from == node.key && edge.kind != "return" && range.allows_node(edge.to.as_str())
+        })
         .collect();
     if edges.is_empty() {
         return Ok(None);
@@ -1678,32 +2563,95 @@ async fn flow_next_with_context(
 pub fn simulate_steps(
     def: &TemplateDef,
     flow_key: Option<&str>,
+    range_key: Option<&str>,
+    sample: Option<&Value>,
 ) -> std::result::Result<Vec<Value>, String> {
-    let flow = match flow_key {
-        Some(key) => def
-            .flows
-            .iter()
-            .find(|flow| flow.key == key)
-            .ok_or_else(|| format!("流程不存在：{key}"))?,
+    let (flow, implied_range) = match flow_key {
+        Some(key) => {
+            let flow = def
+                .flows
+                .iter()
+                .find(|flow| flow.key == key)
+                .ok_or_else(|| format!("流程不存在：{key}"))?;
+            (flow, None)
+        }
         None => match def.flows.first() {
-            Some(flow) => flow,
+            Some(flow) => (flow, None),
             None => return Ok(vec![]),
         },
     };
-    let start = flow
-        .start
-        .clone()
-        .or_else(|| flow.nodes.first().map(|n| n.key.clone()))
-        .ok_or_else(|| "流程缺少起始节点".to_string())?;
+    let range_key = range_key
+        .map(str::to_owned)
+        .or(implied_range)
+        .unwrap_or_else(|| FULL_RANGE.to_owned());
+    let range =
+        effective_range(flow, &range_key).map_err(|_| format!("运行范围不存在：{range_key}"))?;
+    let start = range.start.clone();
+    let sample_view = range
+        .input
+        .as_ref()
+        .and_then(|input| view_for(def, &input.view))
+        .or_else(|| def.views.first());
+    let (old_map, new_map) = match sample_view {
+        Some(view) => {
+            let mut data = Map::new();
+            let mut title = String::new();
+            let mut body = String::new();
+            let mut status = "draft".to_owned();
+            if let Some(object) = sample.and_then(Value::as_object) {
+                title = object
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                body = object
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                if let Some(value) = object.get("status").and_then(Value::as_str) {
+                    status = value.to_owned();
+                }
+                if let Some(map) = object.get("data").and_then(Value::as_object) {
+                    data = map.clone();
+                } else {
+                    for (key, value) in object {
+                        if !matches!(key.as_str(), "title" | "body" | "status" | "data") {
+                            data.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
+            }
+            let old = default_event_data(view);
+            let new = event_data(&data, &title, &body, &status);
+            (old, new)
+        }
+        None => (Map::new(), Map::new()),
+    };
     let mut steps = Vec::new();
     let mut visited = HashSet::new();
     let mut pending = vec![start];
     while let Some(key) = pending.pop() {
-        if !visited.insert(key.clone()) {
+        if !range.allows_node(&key) || !visited.insert(key.clone()) {
             continue;
         }
         let Some(node) = node_of(flow, &key) else {
             continue;
+        };
+        let exit_actions: Vec<String> = if range.full {
+            Vec::new()
+        } else {
+            range
+                .exits
+                .iter()
+                .filter(|exit| exit.node == node.key)
+                .map(|exit| exit.action.clone())
+                .collect()
+        };
+        let is_exit = if range.full {
+            node.terminal
+        } else {
+            !exit_actions.is_empty()
         };
         let executor = match &node.executor {
             Some(exec) if exec.kind == "role" => {
@@ -1732,32 +2680,73 @@ pub fn simulate_steps(
                 })
             })
             .collect();
+        let mut actions: Vec<String> = Vec::new();
+        for grant in &node.views {
+            for action in &grant.actions {
+                if !actions.contains(action) {
+                    actions.push(action.clone());
+                }
+            }
+        }
         steps.push(json!({
             "node_key": node.key,
             "node_name": node.name,
             "mode": node.mode,
             "terminal": node.terminal,
+            "is_exit": is_exit,
+            "exit_actions": exit_actions,
+            "range_key": range.key,
             "join": node.join,
             "executor": executor,
+            "actions": actions,
             "views": views
         }));
-        if node.terminal {
+        if is_exit {
             continue;
         }
         let branches: Vec<&EdgeDef> = flow
             .edges
             .iter()
-            .filter(|edge| edge.from == node.key && edge.kind == "parallel")
+            .filter(|edge| {
+                edge.from == node.key
+                    && edge.kind == "parallel"
+                    && range.allows_node(edge.to.as_str())
+            })
             .collect();
-        for edge in branches.into_iter().rev() {
-            pending.push(edge.to.clone());
+        if !branches.is_empty() {
+            for edge in branches.iter().rev() {
+                pending.push(edge.to.clone());
+            }
+            continue;
         }
-        if let Some(next) = flow_node_next(flow, node)
-            && !flow
-                .edges
-                .iter()
-                .any(|edge| edge.from == node.key && edge.kind == "parallel")
+        let mut fallback = None;
+        let mut next = None;
+        for edge in flow
+            .edges
+            .iter()
+            .filter(|edge| edge.from == node.key && edge.kind != "return")
         {
+            if !range.allows_node(edge.to.as_str()) {
+                continue;
+            }
+            match edge.kind.as_str() {
+                "condition" => {
+                    if let Some(view) = sample_view
+                        && evaluate_conditions(edge.condition.as_ref(), view, &old_map, &new_map)
+                    {
+                        next = Some(edge.to.clone());
+                        break;
+                    }
+                }
+                "normal" | "wait" | "subflow" => {
+                    next = Some(edge.to.clone());
+                    break;
+                }
+                "default" if fallback.is_none() => fallback = Some(edge.to.clone()),
+                _ => {}
+            }
+        }
+        if let Some(next) = next.or(fallback) {
             pending.push(next);
         }
     }
@@ -1795,6 +2784,144 @@ async fn insert_task(
     .await?)
 }
 
+fn resolve_map_value(value: &Value, source_id: Uuid, revision: i32, title: &str) -> Value {
+    match value {
+        Value::String(text) => Value::String(
+            text.replace("$source.id", &source_id.to_string())
+                .replace("$source.revision", &revision.to_string())
+                .replace("$source.title", title),
+        ),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| resolve_map_value(item, source_id, revision, title))
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, item)| {
+                    (
+                        key.clone(),
+                        resolve_map_value(item, source_id, revision, title),
+                    )
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply_node_maps(
+    tx: &mut Tx,
+    project_id: Uuid,
+    instance_id: Uuid,
+    node: &NodeDef,
+    def: &TemplateDef,
+    role: &str,
+    starter: Uuid,
+    round: i32,
+) -> Result<()> {
+    for map in &node.maps {
+        let Some(view) = view_for(def, &map.view) else {
+            continue;
+        };
+        if !has_action(view, role, "create")
+            || !node.views.iter().any(|grant| {
+                grant.view == map.view && grant.actions.iter().any(|action| action == "create")
+            })
+        {
+            continue;
+        }
+        let sources: Vec<(Uuid, String, i32)> = sqlx::query_as(
+            "SELECT r.id,r.title,r.revision FROM instance_records ir
+             JOIN records r ON r.id=ir.record_id
+             WHERE ir.instance_id=$1 AND ir.project_id=$2 AND r.view_key=$3
+               AND r.deleted_at IS NULL
+             ORDER BY ir.created_at,ir.id",
+        )
+        .bind(instance_id)
+        .bind(project_id)
+        .bind(&map.from_view)
+        .fetch_all(&mut **tx)
+        .await?;
+        for (source_id, source_title, source_revision) in sources {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM instance_records ir
+                 JOIN records r ON r.id=ir.record_id
+                 WHERE ir.instance_id=$1 AND ir.project_id=$2 AND r.view_key=$3
+                   AND r.deleted_at IS NULL AND r.data->>$4 = $5)",
+            )
+            .bind(instance_id)
+            .bind(project_id)
+            .bind(&map.view)
+            .bind(&map.ref_field)
+            .bind(source_id.to_string())
+            .fetch_one(&mut **tx)
+            .await?;
+            if exists {
+                continue;
+            }
+            let mut data = Map::new();
+            for field in view.fields.iter().filter(|field| !field.system) {
+                if let Some(default) = &field.default {
+                    data.insert(field.key.clone(), default.clone());
+                }
+            }
+            for (key, value) in &map.fields {
+                data.insert(
+                    key.clone(),
+                    resolve_map_value(value, source_id, source_revision, &source_title),
+                );
+            }
+            data.insert(map.ref_field.clone(), Value::String(source_id.to_string()));
+            for (key, value) in &data {
+                if let Some(field) = view
+                    .fields
+                    .iter()
+                    .find(|field| field.key == *key && !field.system)
+                    && let Some(message) = field_value_error(field, value)
+                {
+                    return Err(Error::detail(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "invalid_input",
+                        "节点映射写入字段校验失败",
+                        json!({ "field_errors": [{ "path": key, "message": message }] }),
+                    ));
+                }
+            }
+            let title = if map.title.trim().is_empty() {
+                source_title.clone()
+            } else if map.title.contains("{title}") {
+                map.title.replace("{title}", &source_title)
+            } else {
+                format!("{} · {}", map.title.trim(), source_title)
+            };
+            let title: String = title.chars().take(200).collect();
+            let record_id = super::record_service::Writer {
+                project: project_id,
+                member: starter,
+                run: None,
+            }
+            .create(tx, view, &title, "", &mut data, None)
+            .await?;
+            sqlx::query(
+                "INSERT INTO instance_records(tenant_id,project_id,instance_id,record_id,record_revision,start_revision,kind,node_key,round)
+                 VALUES(current_tenant(),$1,$2,$3,1,1,'output',$4,$5)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(project_id)
+            .bind(instance_id)
+            .bind(record_id)
+            .bind(&node.key)
+            .bind(round)
+            .execute(&mut **tx)
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 async fn start_node(
     tx: &mut Tx,
     project_id: Uuid,
@@ -1813,6 +2940,51 @@ async fn start_node(
     .bind(round)
     .fetch_one(&mut **tx)
     .await?;
+    if !node.maps.is_empty() {
+        let snapshot: Option<Value> =
+            sqlx::query_scalar("SELECT snapshot FROM projects WHERE id=$1")
+                .bind(project_id)
+                .fetch_optional(&mut **tx)
+                .await?;
+        if let Some(snapshot) = snapshot {
+            let def: TemplateDef = serde_json::from_value(snapshot).map_err(|_| {
+                Error::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal_error",
+                    "项目模板快照无法解析",
+                )
+            })?;
+            let starter: Option<Uuid> = sqlx::query_scalar(
+                "SELECT started_by FROM flow_instances WHERE id=$1 AND project_id=$2",
+            )
+            .bind(instance_id)
+            .bind(project_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+            if let Some(starter) = starter {
+                let role: Option<String> = sqlx::query_scalar(
+                    "SELECT role FROM project_members WHERE project_id=$1 AND membership_id=$2",
+                )
+                .bind(project_id)
+                .bind(starter)
+                .fetch_optional(&mut **tx)
+                .await?;
+                if let Some(role) = role {
+                    apply_node_maps(
+                        tx,
+                        project_id,
+                        instance_id,
+                        node,
+                        &def,
+                        &role,
+                        starter,
+                        round,
+                    )
+                    .await?;
+                }
+            }
+        }
+    }
     let executor = node
         .executor
         .as_ref()
@@ -1927,7 +3099,7 @@ pub(super) async fn attach_output(
     admin: bool,
 ) -> Result<()> {
     let rows: Vec<TaskJoined> = sqlx::query_as(
-        "SELECT t.*,i.flow_key,i.flow_name,i.definition,m.name assignee_name,
+        "SELECT t.*,i.flow_key,i.flow_name,i.range_key,i.definition,m.name assignee_name,
            (SELECT ta.reason FROM task_actions ta WHERE ta.task_id=t.id AND ta.action='agent_failed'
             ORDER BY ta.created_at DESC LIMIT 1) failure_reason
          FROM tasks t
@@ -1968,8 +3140,8 @@ pub(super) async fn attach_output(
             .fetch_one(&mut **tx)
             .await?;
         sqlx::query(
-            "INSERT INTO instance_records(tenant_id,project_id,instance_id,record_id,record_revision,kind,node_key,round)
-             SELECT current_tenant(),$1,$2,$3,$4,'output',$5,$6
+            "INSERT INTO instance_records(tenant_id,project_id,instance_id,record_id,record_revision,start_revision,kind,node_key,round)
+             SELECT current_tenant(),$1,$2,$3,$4,$4,'output',$5,$6
              WHERE NOT EXISTS(SELECT FROM instance_records WHERE instance_id=$2 AND record_id=$3)
              ON CONFLICT DO NOTHING",
         )
@@ -1990,6 +3162,7 @@ pub(super) async fn attach_output(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum RecordFlowAccess {
     NotInFlow,
     Allowed,
@@ -2011,6 +3184,86 @@ pub(super) async fn record_in_active_flow(
     .await?)
 }
 
+/// Batch equivalent of `record_flow_access`, used by project-plan views. It
+/// performs two queries regardless of the number of records and deliberately
+/// reuses the same task, node, role and view grant rules.
+pub(super) async fn record_flow_access_batch(
+    tx: &mut Tx,
+    def: &TemplateDef,
+    loaded: &Loaded,
+    view_keys: &HashMap<Uuid, String>,
+    action: &str,
+    member: Uuid,
+    admin: bool,
+) -> Result<HashMap<Uuid, RecordFlowAccess>> {
+    let record_ids: Vec<Uuid> = view_keys.keys().copied().collect();
+    let mut result: HashMap<Uuid, RecordFlowAccess> = record_ids
+        .iter()
+        .map(|id| (*id, RecordFlowAccess::NotInFlow))
+        .collect();
+    if record_ids.is_empty() {
+        return Ok(result);
+    }
+    let active: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT ir.record_id FROM flow_instances i
+         JOIN instance_records ir ON ir.instance_id=i.id
+         WHERE i.project_id=$1 AND i.status='running' AND ir.record_id=ANY($2)",
+    )
+    .bind(loaded.row.id)
+    .bind(&record_ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    for id in active {
+        result.insert(id, RecordFlowAccess::Denied);
+    }
+    #[derive(FromRow)]
+    struct RecordTaskJoined {
+        record_id: Uuid,
+        #[sqlx(flatten)]
+        joined: TaskJoined,
+    }
+    let rows: Vec<RecordTaskJoined> = sqlx::query_as(
+        "SELECT ir.record_id,t.*,i.flow_key,i.flow_name,i.range_key,i.definition,m.name assignee_name,
+           (SELECT ta.reason FROM task_actions ta WHERE ta.task_id=t.id AND ta.action='agent_failed'
+            ORDER BY ta.created_at DESC LIMIT 1) failure_reason
+         FROM tasks t
+         JOIN flow_instances i ON i.id=t.instance_id AND i.status='running'
+         JOIN node_runs nr ON nr.id=t.node_run_id AND nr.status='active'
+         JOIN instance_records ir ON ir.instance_id=i.id AND ir.record_id=ANY($2)
+         LEFT JOIN memberships m ON m.id=t.assignee_membership_id
+         WHERE t.project_id=$1 AND t.status IN ('pending','claimed')",
+    )
+    .bind(loaded.row.id)
+    .bind(&record_ids)
+    .fetch_all(&mut **tx)
+    .await?;
+    for row in rows {
+        let Some(view_key) = view_keys.get(&row.record_id) else {
+            continue;
+        };
+        let joined = row.joined;
+        let Ok(flow) = serde_json::from_value::<FlowDef>(joined.definition.clone()) else {
+            continue;
+        };
+        let Some(node) = node_of(&flow, &joined.task.node_key) else {
+            continue;
+        };
+        if !can_operate(&joined.task, node, &loaded.role, member, admin) {
+            continue;
+        }
+        let allow = node.views.iter().any(|grant| {
+            grant.view == *view_key
+                && grant.actions.iter().any(|a| a == action)
+                && view_for(def, view_key)
+                    .is_some_and(|view| has_action(view, &loaded.role, action))
+        });
+        if allow {
+            result.insert(row.record_id, RecordFlowAccess::Allowed);
+        }
+    }
+    Ok(result)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn record_flow_access(
     tx: &mut Tx,
@@ -2027,7 +3280,7 @@ pub(super) async fn record_flow_access(
         return Ok(RecordFlowAccess::NotInFlow);
     }
     let rows: Vec<TaskJoined> = sqlx::query_as(
-        "SELECT t.*,i.flow_key,i.flow_name,i.definition,m.name assignee_name,
+        "SELECT t.*,i.flow_key,i.flow_name,i.range_key,i.definition,m.name assignee_name,
            (SELECT ta.reason FROM task_actions ta WHERE ta.task_id=t.id AND ta.action='agent_failed'
             ORDER BY ta.created_at DESC LIMIT 1) failure_reason
          FROM tasks t
@@ -2079,10 +3332,10 @@ pub fn router() -> OpenApiRouter<App> {
 
 #[derive(Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
-struct InboxFilters {
-    project: Option<Uuid>,
-    node: Option<String>,
-    due_before: Option<DateTime<Utc>>,
+pub(super) struct InboxFilters {
+    pub project: Option<Uuid>,
+    pub node: Option<String>,
+    pub due_before: Option<DateTime<Utc>>,
 }
 
 #[derive(Serialize, ToSchema, Clone)]
@@ -2098,9 +3351,11 @@ struct InboxEntry {
 }
 
 #[derive(Serialize, ToSchema)]
-struct InboxPage {
+pub(super) struct InboxPage {
     pending: Vec<InboxEntry>,
     done: Vec<InboxEntry>,
+    repository_notifications: Vec<crate::modules::notification::NotificationView>,
+    repository_unread: i64,
 }
 
 #[derive(FromRow)]
@@ -2109,11 +3364,12 @@ struct DoneRow {
     task: TaskRow,
     flow_key: String,
     flow_name: String,
+    range_key: String,
     definition: Value,
     assignee_name: Option<String>,
     last_action: String,
     acted_at: DateTime<Utc>,
-    reason: Option<String>,
+    pub(crate) reason: Option<String>,
 }
 
 async fn user_projects(
@@ -2140,13 +3396,17 @@ async fn user_projects(
     Ok(map)
 }
 
-async fn inbox_data(
+pub(super) async fn inbox_data(
     tx: &mut Tx,
     member: Uuid,
     admin: bool,
     filters: &InboxFilters,
+    allowed_projects: Option<&[Uuid]>,
 ) -> Result<InboxPage> {
-    let projects = user_projects(tx, member, admin).await?;
+    let mut projects = user_projects(tx, member, admin).await?;
+    if let Some(allowed) = allowed_projects {
+        projects.retain(|id, _| allowed.contains(id));
+    }
     let definitions: HashMap<Uuid, TemplateDef> = projects
         .iter()
         .filter_map(|(id, (_, _, snapshot))| {
@@ -2156,7 +3416,7 @@ async fn inbox_data(
         })
         .collect();
     let pending_rows: Vec<TaskJoined> = sqlx::query_as(
-        "SELECT t.*,i.flow_key,i.flow_name,i.definition,m.name assignee_name,
+        "SELECT t.*,i.flow_key,i.flow_name,i.range_key,i.definition,m.name assignee_name,
            (SELECT ta.reason FROM task_actions ta WHERE ta.task_id=t.id AND ta.action='agent_failed'
             ORDER BY ta.created_at DESC LIMIT 1) failure_reason
          FROM tasks t
@@ -2231,7 +3491,7 @@ async fn inbox_data(
     }
 
     let done_rows: Vec<DoneRow> = sqlx::query_as(
-        "SELECT t.*,i.flow_key,i.flow_name,i.definition,m.name assignee_name,
+        "SELECT t.*,i.flow_key,i.flow_name,i.range_key,i.definition,m.name assignee_name,
            (SELECT ta.reason FROM task_actions ta WHERE ta.task_id=t.id AND ta.action='agent_failed'
             ORDER BY ta.created_at DESC LIMIT 1) failure_reason,
            ta.action last_action,ta.created_at acted_at,ta.reason
@@ -2267,6 +3527,7 @@ async fn inbox_data(
             task: row.task.clone(),
             flow_key: row.flow_key.clone(),
             flow_name: row.flow_name.clone(),
+            range_key: row.range_key.clone(),
             definition: row.definition.clone(),
             assignee_name: row.assignee_name.clone(),
             failure_reason: None,
@@ -2293,25 +3554,51 @@ async fn inbox_data(
             note: row.reason.clone(),
         });
     }
-    Ok(InboxPage { pending, done })
+    let repository_notifications =
+        crate::modules::notification::list_notifications(tx, member, None, None, 50).await?;
+    let repository_unread = crate::modules::notification::unread_notifications(tx, member).await?;
+    Ok(InboxPage {
+        pending,
+        done,
+        repository_notifications,
+        repository_unread,
+    })
 }
 
 #[utoipa::path(get,path="/inbox",params(InboxFilters),responses((status=200,body=InboxPage),(status=403)))]
 async fn inbox(mut a: Auth, Query(filters): Query<InboxFilters>) -> Result<Json<InboxPage>> {
     a = a.require("inbox").await?;
     Ok(Json(
-        inbox_data(&mut a.tx, a.member, a.admin, &filters).await?,
+        inbox_data(&mut a.tx, a.member, a.admin, &filters, None).await?,
     ))
 }
 
+type RangeOptionSpec<'a> = (
+    &'a str,
+    &'a str,
+    String,
+    String,
+    bool,
+    Option<&'a FlowInput>,
+);
+
 #[derive(Serialize, ToSchema)]
 struct FlowOption {
+    /// Start path key: the main flow key for `full`, otherwise the range key.
     key: String,
+    main_flow_key: String,
+    range_key: String,
     name: String,
     description: String,
     input_view: Option<String>,
     input_required: bool,
     input_multiple: bool,
+    start_node: String,
+    start_node_name: String,
+    exits: Vec<FlowExit>,
+    preconditions: Option<Value>,
+    result: Option<Value>,
+    is_full: bool,
     manual_trigger_keys: Vec<String>,
 }
 
@@ -2321,22 +3608,52 @@ async fn project_flows(mut a: Auth, Path(id): Path<Uuid>) -> Result<Json<Vec<Flo
     let loaded = load(&mut a.tx, a.member, a.admin, id)
         .await?
         .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not_found", "项目不存在"))?;
-    let list = loaded
-        .def
-        .flows
-        .iter()
-        .map(|flow| {
-            let can_see_input = flow.input.as_ref().is_none_or(|input| {
+    let mut list = Vec::new();
+    for flow in &loaded.def.flows {
+        let mut options: Vec<RangeOptionSpec> = vec![(
+            &flow.key,
+            FULL_RANGE,
+            flow.name.clone(),
+            flow.description.clone(),
+            true,
+            flow.input.as_ref(),
+        )];
+        for range in &flow.ranges {
+            options.push((
+                &range.key,
+                &range.key,
+                range.name.clone(),
+                range.description.clone(),
+                false,
+                range.input.as_ref().or(flow.input.as_ref()),
+            ));
+        }
+        for (key, range_key, name, description, is_full, input) in options {
+            let range = match effective_range(flow, range_key) {
+                Ok(range) => range,
+                Err(_) => continue,
+            };
+            let can_see_input = input.is_none_or(|input| {
                 view_for(&loaded.def, &input.view)
                     .is_some_and(|view| has_action(view, &loaded.role, "view"))
             });
-            FlowOption {
-                key: flow.key.clone(),
-                name: flow.name.clone(),
-                description: flow.description.clone(),
-                input_view: flow.input.as_ref().map(|i| i.view.clone()),
-                input_required: flow.input.as_ref().map(|i| i.required).unwrap_or(false),
-                input_multiple: flow.input.as_ref().map(|i| i.multiple).unwrap_or(false),
+            list.push(FlowOption {
+                key: key.to_owned(),
+                main_flow_key: flow.key.clone(),
+                range_key: range_key.to_owned(),
+                name,
+                description,
+                input_view: input.map(|input| input.view.clone()),
+                input_required: input.map(|input| input.required).unwrap_or(false),
+                input_multiple: input.map(|input| input.multiple).unwrap_or(false),
+                start_node: range.start.clone(),
+                start_node_name: node_of(flow, &range.start)
+                    .map(|node| node.name.clone())
+                    .unwrap_or_else(|| range.start.clone()),
+                exits: range.exits.clone(),
+                preconditions: range.preconditions.clone(),
+                result: range.result.clone(),
+                is_full,
                 manual_trigger_keys: if can_see_input {
                     loaded
                         .def
@@ -2344,6 +3661,7 @@ async fn project_flows(mut a: Auth, Path(id): Path<Uuid>) -> Result<Json<Vec<Flo
                         .iter()
                         .filter(|t| {
                             t.target_flow == flow.key
+                                && t.range_key == range_key
                                 && t.kind == "manual"
                                 && t.enabled
                                 && role_can_start(t, &loaded.role, a.member)
@@ -2353,9 +3671,9 @@ async fn project_flows(mut a: Auth, Path(id): Path<Uuid>) -> Result<Json<Vec<Flo
                 } else {
                     vec![]
                 },
-            }
-        })
-        .collect();
+            });
+        }
+    }
     Ok(Json(list))
 }
 
@@ -2363,16 +3681,26 @@ async fn project_flows(mut a: Auth, Path(id): Path<Uuid>) -> Result<Json<Vec<Flo
 struct StartInput {
     #[serde(default)]
     trigger_key: Option<String>,
+    /// Optional local range on the main graph; defaults to the trigger's
+    /// range, then to `full`.
+    #[serde(default)]
+    range_key: Option<String>,
     #[serde(default)]
     record_ids: Vec<Uuid>,
     #[serde(default)]
     inputs: Map<String, Value>,
+    /// Optional project plan item to associate with this run in the same
+    /// transaction. The item's project, main record, version and range are
+    /// validated by the plan module.
+    #[serde(default)]
+    plan_item_id: Option<Uuid>,
 }
 
 #[derive(Serialize, ToSchema)]
 struct InstanceMutation {
     request_id: Uuid,
     instance_id: Uuid,
+    range_key: String,
     current_node: String,
     task_ids: Vec<Uuid>,
 }
@@ -2383,11 +3711,13 @@ async fn begin_instance(
     def: &TemplateDef,
     loaded: &Loaded,
     flow: &FlowDef,
+    range_key: &str,
     trigger_key: Option<&str>,
     trigger_type: &str,
     record_ids: &[Uuid],
     inputs: &Map<String, Value>,
     member: Uuid,
+    plan_item_id: Option<Uuid>,
 ) -> Result<(Uuid, String, Vec<Uuid>)> {
     if loaded.row.archived {
         return Err(Error::detail(
@@ -2397,7 +3727,8 @@ async fn begin_instance(
             json!({}),
         ));
     }
-    if flow.key == "defect_fix" {
+    let range = effective_range(flow, range_key)?;
+    if flow.key == "defect_fix" || range.key == "defect_fix" {
         for record_id in record_ids {
             let status: Option<String> = sqlx::query_scalar(
                 "SELECT status FROM records
@@ -2423,7 +3754,7 @@ async fn begin_instance(
     if record_ids.len() != original_len {
         return Err(Error::invalid("输入记录不能重复"));
     }
-    if let Some(flow_input) = &flow.input {
+    if let Some(flow_input) = &range.input {
         let Some(view) = view_for(def, &flow_input.view) else {
             return Err(Error::invalid("流程输入视图不存在"));
         };
@@ -2455,18 +3786,57 @@ async fn begin_instance(
         let Some((view_key, _)) = row else {
             return Err(Error::invalid("输入记录不存在"));
         };
-        if flow.input.as_ref().is_none_or(|i| i.view != view_key) {
+        if range.input.as_ref().is_none_or(|i| i.view != view_key) {
             return Err(Error::invalid("输入记录不属于流程输入视图"));
         }
     }
-    let definition = serde_json::to_value(flow).unwrap();
+    if let Some(preconditions) = range.preconditions.as_ref()
+        && !preconditions.is_null()
+        && !preconditions.as_object().is_some_and(Map::is_empty)
+    {
+        let Some(input) = range.input.as_ref() else {
+            return Err(Error::invalid("运行范围配置了前置条件但没有输入视图"));
+        };
+        if record_ids.is_empty() {
+            return Err(Error::invalid("运行范围的前置条件需要输入记录"));
+        }
+        let Some(view) = view_for(def, &input.view) else {
+            return Err(Error::invalid("流程输入视图不存在"));
+        };
+        for record_id in &record_ids {
+            let row: Option<(Value, String, String, String)> = sqlx::query_as(
+                "SELECT data,title,body,status FROM records
+                 WHERE id=$1 AND project_id=$2 AND deleted_at IS NULL",
+            )
+            .bind(record_id)
+            .bind(loaded.row.id)
+            .fetch_optional(&mut **tx)
+            .await?;
+            let Some((data, title, body, status)) = row else {
+                return Err(Error::invalid("输入记录不存在"));
+            };
+            let map = data.as_object().cloned().unwrap_or_default();
+            let current = event_data(&map, &title, &body, &status);
+            if !evaluate_conditions(Some(preconditions), view, &current, &current) {
+                return Err(Error::detail(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "precondition_not_met",
+                    "运行范围的前置条件未满足",
+                    json!({ "record_id": record_id, "range_key": range.key }),
+                ));
+            }
+        }
+    }
+    let definition = super::policy::freeze(flow, def);
     let instance_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO flow_instances(tenant_id,project_id,flow_key,flow_name,definition,inputs,started_by,trigger_key,trigger_type)
-         VALUES(current_tenant(),$1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
+        "INSERT INTO flow_instances(tenant_id,project_id,flow_key,flow_name,range_key,range_name,definition,inputs,started_by,trigger_key,trigger_type)
+         VALUES(current_tenant(),$1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id",
     )
     .bind(loaded.row.id)
     .bind(&flow.key)
     .bind(&flow.name)
+    .bind(&range.key)
+    .bind(&range.name)
     .bind(&definition)
     .bind(Value::Object(inputs.clone()))
     .bind(member)
@@ -2476,8 +3846,8 @@ async fn begin_instance(
     .await?;
     for record_id in &record_ids {
         sqlx::query(
-            "INSERT INTO instance_records(tenant_id,project_id,instance_id,record_id,record_revision,kind,node_key,round)
-             SELECT current_tenant(),$1,$2,r.id,r.revision,'input',NULL,1 FROM records r WHERE r.id=$3 AND r.project_id=$1",
+            "INSERT INTO instance_records(tenant_id,project_id,instance_id,record_id,record_revision,start_revision,kind,node_key,round)
+             SELECT current_tenant(),$1,$2,r.id,r.revision,r.revision,'input',NULL,1 FROM records r WHERE r.id=$3 AND r.project_id=$1",
         )
         .bind(loaded.row.id)
         .bind(instance_id)
@@ -2485,12 +3855,12 @@ async fn begin_instance(
         .execute(&mut **tx)
         .await?;
     }
-    let start_key = flow
-        .start
-        .clone()
-        .or_else(|| flow.nodes.first().map(|n| n.key.clone()))
-        .ok_or_else(|| Error::invalid("流程缺少节点"))?;
+    snapshot_flow_code_policies(tx, loaded.row.id, instance_id, &record_ids).await?;
+    let start_key = range.start.clone();
     let node = node_of(flow, &start_key).ok_or_else(|| Error::invalid("流程起始节点不存在"))?;
+    if !range.allows_node(&start_key) {
+        return Err(Error::invalid("局部范围入口不在范围内"));
+    }
     let (_node_run, task_ids) = start_node(tx, loaded.row.id, instance_id, node, 1).await?;
     sqlx::query(
         "UPDATE flow_instances SET current_node=$1,current_round=1,updated_at=now() WHERE id=$2",
@@ -2499,12 +3869,27 @@ async fn begin_instance(
     .bind(instance_id)
     .execute(&mut **tx)
     .await?;
+    if let Some(item_id) = plan_item_id {
+        super::plan::bind_started_run(tx, loaded, instance_id, item_id, member).await?;
+    } else if !matches!(trigger_type, "subflow") {
+        let _ = super::plan::auto_bind_started_run(
+            tx,
+            loaded,
+            instance_id,
+            &flow.key,
+            &range.key,
+            &record_ids,
+            member,
+        )
+        .await;
+    }
     Ok((instance_id, start_key, task_ids))
 }
 
 #[utoipa::path(post,path="/projects/{id}/flows/{key}/instances",request_body=StartInput,responses((status=200,body=InstanceMutation),(status=403),(status=404),(status=422)))]
 async fn start_instance(
     mut a: Auth,
+    State(app): State<App>,
     Path((project_id, key)): Path<(Uuid, String)>,
     Json(input): Json<StartInput>,
 ) -> Result<Json<InstanceMutation>> {
@@ -2520,21 +3905,49 @@ async fn start_instance(
             json!({}),
         ));
     }
-    let Some(flow) = flow_of(&loaded.def, &key) else {
-        return Err(Error::new(StatusCode::NOT_FOUND, "not_found", "流程不存在"));
+    // The path key may be the main flow key or, for convenience, one of its
+    // local range keys.
+    let (flow, path_range) = match flow_of(&loaded.def, &key) {
+        Some(flow) => (flow, None),
+        None => {
+            let found = loaded.def.flows.iter().find_map(|flow| {
+                flow.ranges
+                    .iter()
+                    .any(|range| range.key == key)
+                    .then_some((flow, Some(key.clone())))
+            });
+            let Some(found) = found else {
+                return Err(Error::new(StatusCode::NOT_FOUND, "not_found", "流程不存在"));
+            };
+            found
+        }
     };
+    let requested_range = input.range_key.clone().or(path_range);
     let trigger = match &input.trigger_key {
         Some(trigger_key) => loaded
             .def
             .triggers
             .iter()
-            .find(|t| t.key == *trigger_key && t.target_flow == key)
+            .find(|t| {
+                t.key == *trigger_key
+                    && t.target_flow == flow.key
+                    && requested_range
+                        .as_deref()
+                        .is_none_or(|range| t.range_key == range)
+            })
             .cloned(),
         None => loaded
             .def
             .triggers
             .iter()
-            .find(|t| t.target_flow == key && t.kind == "manual" && t.enabled)
+            .find(|t| {
+                t.target_flow == flow.key
+                    && t.kind == "manual"
+                    && t.enabled
+                    && requested_range
+                        .as_deref()
+                        .is_none_or(|range| t.range_key == range)
+            })
             .cloned(),
     };
     let Some(trigger) = trigger else {
@@ -2546,7 +3959,9 @@ async fn start_instance(
     if !role_can_start(&trigger, &loaded.role, a.member) {
         return a.deny("flows.start", &format!("{project_id}/{key}")).await;
     }
-    if let Some(flow_input) = &flow.input
+    let range_key = requested_range.unwrap_or_else(|| trigger.range_key.clone());
+    let range = effective_range(flow, &range_key)?;
+    if let Some(flow_input) = &range.input
         && !trigger.views.is_empty()
         && !trigger.views.contains(&flow_input.view)
     {
@@ -2560,7 +3975,7 @@ async fn start_instance(
         !conditions.is_null() && !conditions.as_object().is_some_and(Map::is_empty)
     });
     if has_conditions {
-        let Some(flow_input) = &flow.input else {
+        let Some(flow_input) = &range.input else {
             return Err(Error::invalid("记录条件需要流程配置输入视图"));
         };
         let Some(view) = view_for(&loaded.def, &flow_input.view) else {
@@ -2598,14 +4013,16 @@ async fn start_instance(
         &loaded.def,
         &loaded,
         flow,
+        &range_key,
         Some(&trigger.key),
         "manual",
         &input.record_ids,
         &input.inputs,
         a.member,
+        input.plan_item_id,
     )
     .await?;
-    run_agent_tasks(&mut a.tx, project_id, &loaded).await?;
+    run_agent_tasks(&mut a.tx, project_id, &loaded, app.git_root()).await?;
     let latest: Option<(String, Option<String>)> =
         sqlx::query_as("SELECT status,current_node FROM flow_instances WHERE id=$1")
             .bind(instance_id)
@@ -2623,6 +4040,7 @@ async fn start_instance(
     Ok(Json(InstanceMutation {
         request_id,
         instance_id,
+        range_key,
         current_node,
         task_ids,
     }))
@@ -2665,7 +4083,10 @@ struct InstanceDetail {
     id: Uuid,
     flow_key: String,
     flow_name: String,
+    range_key: String,
+    range_name: String,
     status: String,
+    blocked_reason: Option<String>,
     current_node: Option<String>,
     current_node_name: Option<String>,
     current_round: i32,
@@ -2693,8 +4114,8 @@ async fn instance_detail(
         .await?
         .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not_found", "项目不存在"))?;
     let instance: Option<InstanceRow> = sqlx::query_as(
-        "SELECT i.id,i.project_id,i.flow_key,i.flow_name,i.definition,i.inputs,i.status,i.current_node,
-           i.current_round,i.started_by,i.trigger_key,i.trigger_type,i.created_at,i.updated_at,i.completed_at
+        "SELECT i.id,i.project_id,i.flow_key,i.flow_name,i.range_key,i.range_name,i.definition,i.inputs,i.status,i.current_node,
+           i.current_round,i.started_by,i.trigger_key,i.trigger_type,i.exit_reached,i.blocked_reason,i.created_at,i.updated_at,i.completed_at
          FROM flow_instances i WHERE i.id=$1 AND i.project_id=$2",
     )
     .bind(instance_id)
@@ -2732,7 +4153,7 @@ async fn instance_detail(
     .fetch_all(&mut *a.tx)
     .await?;
     let task_rows: Vec<TaskJoined> = sqlx::query_as(
-        "SELECT t.*,i.flow_key,i.flow_name,i.definition,m.name assignee_name,
+        "SELECT t.*,i.flow_key,i.flow_name,i.range_key,i.definition,m.name assignee_name,
            (SELECT ta.reason FROM task_actions ta WHERE ta.task_id=t.id AND ta.action='agent_failed'
             ORDER BY ta.created_at DESC LIMIT 1) failure_reason
          FROM tasks t JOIN flow_instances i ON i.id=t.instance_id
@@ -2771,7 +4192,13 @@ async fn instance_detail(
         id: instance.id,
         flow_key: instance.flow_key,
         flow_name: instance.flow_name,
+        range_key: instance.range_key.clone(),
+        range_name: instance
+            .range_name
+            .clone()
+            .unwrap_or_else(|| "全程".to_owned()),
         status: instance.status,
+        blocked_reason: instance.blocked_reason,
         current_node: instance.current_node,
         current_node_name,
         current_round: instance.current_round,
@@ -2804,6 +4231,7 @@ struct WaitReleaseResult {
 #[utoipa::path(post,path="/projects/{id}/instances/{instance}/waits/{wait}/release",responses((status=200,body=WaitReleaseResult),(status=403),(status=409)))]
 async fn release_wait(
     mut a: Auth,
+    State(app): State<App>,
     Path((project_id, instance_id, wait_id)): Path<(Uuid, Uuid, Uuid)>,
 ) -> Result<Json<WaitReleaseResult>> {
     a = a.require("projects").await?;
@@ -2831,8 +4259,8 @@ async fn release_wait(
         return a.deny("flows.wait", &wait_id.to_string()).await;
     }
     let instance: Option<InstanceRow> = sqlx::query_as(
-        "SELECT id,project_id,flow_key,flow_name,definition,inputs,status,current_node,current_round,
-           started_by,trigger_key,trigger_type,created_at,updated_at,completed_at
+        "SELECT id,project_id,flow_key,flow_name,range_key,range_name,definition,inputs,status,current_node,current_round,
+           started_by,trigger_key,trigger_type,exit_reached,blocked_reason,created_at,updated_at,completed_at
          FROM flow_instances WHERE id=$1 AND project_id=$2",
     )
     .bind(instance_id)
@@ -2876,7 +4304,7 @@ async fn release_wait(
     if instance.status == "completed" {
         notify_instance_completed(&mut a.tx, project_id, instance.id).await?;
     }
-    run_agent_tasks(&mut a.tx, project_id, &loaded).await?;
+    run_agent_tasks(&mut a.tx, project_id, &loaded, app.git_root()).await?;
     reload_instance(&mut a.tx, &mut instance).await?;
     let request_id = a
         .finish_id(
@@ -2896,32 +4324,137 @@ async fn release_wait(
 }
 
 #[derive(Deserialize, Serialize, ToSchema)]
-struct TaskActionInput {
-    action: String,
-    expected_task_version: i32,
+pub(crate) struct TaskActionInput {
+    pub(crate) action: String,
+    pub(crate) expected_task_version: i32,
     #[serde(default)]
-    expected_record_revision: Option<i32>,
+    pub(crate) expected_record_revision: Option<i32>,
     #[serde(default)]
-    record_id: Option<Uuid>,
+    pub(crate) record_id: Option<Uuid>,
     #[serde(default)]
-    target_node_key: Option<String>,
+    pub(crate) target_node_key: Option<String>,
     #[serde(default)]
-    reason: Option<String>,
+    pub(crate) reason: Option<String>,
     #[serde(default)]
-    assignee_membership_id: Option<Uuid>,
+    pub(crate) assignee_membership_id: Option<Uuid>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
-struct TaskActionResult {
-    request_id: Uuid,
+pub(crate) struct TaskActionResult {
+    pub(crate) request_id: Uuid,
+    pub(crate) task_id: Uuid,
+    pub(crate) task_version: i32,
+    pub(crate) status: String,
+    pub(crate) instance_id: Uuid,
+    pub(crate) instance_status: String,
+    pub(crate) current_node: Option<String>,
+    pub(crate) next_task_ids: Vec<Uuid>,
+    pub(crate) record_ids: Vec<Uuid>,
+}
+
+pub(crate) struct DelegationTaskContext {
+    pub task_version: i32,
+    pub record_revision: i32,
+    pub completion_action: String,
+    pub input_snapshot: Value,
+}
+
+pub(crate) async fn delegation_task_context(
+    tx: &mut Tx,
+    loaded: &Loaded,
+    project_id: Uuid,
     task_id: Uuid,
-    task_version: i32,
-    status: String,
-    instance_id: Uuid,
-    instance_status: String,
-    current_node: Option<String>,
-    next_task_ids: Vec<Uuid>,
-    record_ids: Vec<Uuid>,
+    record_id: Uuid,
+    member: Uuid,
+    admin: bool,
+) -> Result<DelegationTaskContext> {
+    let Some((task, instance)) = load_task(tx, project_id, task_id).await? else {
+        return Err(Error::new(StatusCode::NOT_FOUND, "not_found", "任务不存在"));
+    };
+    if instance.status != "running" {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            "流程实例已结束",
+        ));
+    }
+    let flow = flow_from_instance(&instance)?;
+    let node = node_of(&flow, &task.node_key)
+        .cloned()
+        .ok_or_else(|| Error::invalid("任务节点不存在"))?;
+    if !can_operate(&task, &node, &loaded.role, member, admin) {
+        if task.mode == "claim" && task.assignee_membership_id.is_none() {
+            return Err(Error::new(StatusCode::CONFLICT, "conflict", "请先认领任务"));
+        }
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "当前账号不能办理该任务",
+        ));
+    }
+    let records = instance_records(tx, project_id, instance.id).await?;
+    let record = records
+        .iter()
+        .find(|record| record.record_id == record_id)
+        .ok_or_else(|| Error::invalid("记录不在此流程实例中"))?;
+    let allowed = ["approve", "submit"]
+        .into_iter()
+        .filter(|action| {
+            task_allowed_actions(
+                &task,
+                &node,
+                &loaded.def,
+                &flow,
+                &loaded.role,
+                member,
+                admin,
+            )
+            .iter()
+            .any(|allowed| allowed == action)
+                && record_target_allowed(&node, &loaded.def, &loaded.role, record, action, member)
+        })
+        .collect::<Vec<_>>();
+    let Some(completion_action) = allowed.first().copied() else {
+        return Err(Error::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_input",
+            "当前任务没有可委托的提交或审核动作",
+        ));
+    };
+    let detail: Option<(String, String, Value)> = sqlx::query_as(
+        "SELECT title,body,data FROM records WHERE id=$1 AND project_id=$2 AND deleted_at IS NULL",
+    )
+    .bind(record_id)
+    .bind(project_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let (title, body, data) = detail.ok_or_else(|| Error::invalid("记录不存在或已删除"))?;
+    Ok(DelegationTaskContext {
+        task_version: task.version,
+        record_revision: record.revision,
+        completion_action: completion_action.to_owned(),
+        input_snapshot: json!({
+            "project_id": project_id,
+            "task_id": task_id,
+            "instance_id": instance.id,
+            "flow": {"key": instance.flow_key, "name": instance.flow_name},
+            "range": {"key": instance.range_key, "name": instance.range_name},
+            "node": {
+                "key": node.key,
+                "name": node.name,
+                "description": node.description,
+                "instructions": node.instructions,
+            },
+            "record": {
+                "id": record_id,
+                "view_key": record.view_key,
+                "title": title,
+                "body": body,
+                "data": data,
+                "revision": record.revision,
+            },
+        }),
+    })
 }
 
 async fn load_task(
@@ -2938,8 +4471,8 @@ async fn load_task(
         return Ok(None);
     };
     let instance: Option<InstanceRow> = sqlx::query_as(
-        "SELECT id,project_id,flow_key,flow_name,definition,inputs,status,current_node,current_round,
-           started_by,trigger_key,trigger_type,created_at,updated_at,completed_at
+        "SELECT id,project_id,flow_key,flow_name,range_key,range_name,definition,inputs,status,current_node,current_round,
+           started_by,trigger_key,trigger_type,exit_reached,blocked_reason,created_at,updated_at,completed_at
          FROM flow_instances WHERE id=$1 AND project_id=$2",
     )
     .bind(task.instance_id)
@@ -3040,11 +4573,14 @@ async fn join_ready(
     instance_id: Uuid,
     flow: &FlowDef,
     node_key: &str,
+    range: &EffectiveRange,
 ) -> Result<bool> {
     let mut predecessors: Vec<&str> = flow
         .edges
         .iter()
-        .filter(|edge| edge.to == node_key && edge.kind != "return")
+        .filter(|edge| {
+            edge.to == node_key && edge.kind != "return" && range.allows_node(edge.from.as_str())
+        })
         .map(|edge| edge.from.as_str())
         .collect();
     predecessors.sort_unstable();
@@ -3053,14 +4589,18 @@ async fn join_ready(
         return Ok(true);
     }
     for predecessor in predecessors {
-        let done: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM node_runs WHERE instance_id=$1 AND node_key=$2 AND status='completed')",
+        // Only the latest run counts. A return supersedes the affected path
+        // and starts a fresh run, while untouched parallel branches keep their
+        // latest completed run and are reused.
+        let status: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM node_runs WHERE instance_id=$1 AND node_key=$2
+             ORDER BY created_at DESC,id DESC LIMIT 1",
         )
         .bind(instance_id)
         .bind(predecessor)
-        .fetch_one(&mut **tx)
+        .fetch_optional(&mut **tx)
         .await?;
-        if !done {
+        if status.as_deref() != Some("completed") {
             return Ok(false);
         }
     }
@@ -3079,7 +4619,11 @@ async fn start_branch(
     let Some(target) = node_of(flow, target_key) else {
         return Ok(());
     };
-    if target.join && !join_ready(tx, instance.id, flow, target_key).await? {
+    let range = effective_range(flow, &instance.range_key)?;
+    if !range.allows_node(target_key) {
+        return Ok(());
+    }
+    if target.join && !join_ready(tx, instance.id, flow, target_key, &range).await? {
         return Ok(());
     }
     if node_run_exists(tx, instance.id, target_key, round).await? {
@@ -3090,7 +4634,7 @@ async fn start_branch(
     Ok(())
 }
 
-fn path_between(flow: &FlowDef, from: &str, to: &str) -> Vec<String> {
+fn path_between(flow: &FlowDef, from: &str, to: &str, range: &EffectiveRange) -> Vec<String> {
     if from == to {
         return vec![from.to_owned()];
     }
@@ -3103,7 +4647,7 @@ fn path_between(flow: &FlowDef, from: &str, to: &str) -> Vec<String> {
             .iter()
             .filter(|edge| edge.from == current && edge.kind != "return")
         {
-            if !seen.insert(edge.to.clone()) {
+            if !range.allows_node(edge.to.as_str()) || !seen.insert(edge.to.clone()) {
                 continue;
             }
             parents.insert(edge.to.clone(), current.clone());
@@ -3176,6 +4720,31 @@ async fn refresh_instance_state(tx: &mut Tx, instance: &mut InstanceRow) -> Resu
         instance.status = "running".into();
         return Ok(());
     }
+    // No runnable node, wait or subflow remains. A local range may only finish
+    // when one of its declared exits was reached; an exhausted branch without
+    // an exit must stay visible as blocked instead of looking successful.
+    let flow = flow_from_instance(instance)?;
+    let range = effective_range(&flow, &instance.range_key)?;
+    let reason = instance.blocked_reason.clone().or_else(|| {
+        if range.full || instance.exit_reached {
+            None
+        } else {
+            Some("范围内已无待办，但没有命中声明的出口".to_owned())
+        }
+    });
+    if let Some(reason) = reason {
+        sqlx::query(
+            "UPDATE flow_instances SET status='blocked',blocked_reason=$1,current_node=NULL,updated_at=now() WHERE id=$2",
+        )
+        .bind(&reason)
+        .bind(instance.id)
+        .execute(&mut **tx)
+        .await?;
+        instance.status = "blocked".into();
+        instance.blocked_reason = Some(reason);
+        instance.current_node = None;
+        return Ok(());
+    }
     complete_instance(tx, instance.id).await?;
     instance.status = "completed".into();
     instance.current_node = None;
@@ -3217,6 +4786,41 @@ async fn create_wait(
     Ok(())
 }
 
+/// Walks the recorded call chain (flow_subflows) and reports whether calling
+/// the target flow/range would revisit an active ancestor.
+async fn lineage_contains(
+    tx: &mut Tx,
+    instance_id: Uuid,
+    target_flow: &str,
+    target_range: &str,
+) -> Result<bool> {
+    let mut current = Some(instance_id);
+    let mut seen = HashSet::new();
+    while let Some(id) = current {
+        if !seen.insert(id) {
+            return Ok(true);
+        }
+        let pair: Option<(String, String)> =
+            sqlx::query_as("SELECT flow_key,range_key FROM flow_instances WHERE id=$1")
+                .bind(id)
+                .fetch_optional(&mut **tx)
+                .await?;
+        let Some((flow_key, range_key)) = pair else {
+            break;
+        };
+        if flow_key == target_flow && range_key == target_range {
+            return Ok(true);
+        }
+        current = sqlx::query_scalar(
+            "SELECT parent_instance_id FROM flow_subflows WHERE child_instance_id=$1 LIMIT 1",
+        )
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?;
+    }
+    Ok(false)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn start_subflow(
     tx: &mut Tx,
@@ -3235,7 +4839,12 @@ async fn start_subflow(
         return Err(Error::invalid("子流程不存在"));
     };
     let records = instance_records(tx, project_id, instance.id).await?;
-    let child_view = child_flow.input.as_ref().map(|input| input.view.as_str());
+    let child_range_key = edge
+        .subflow_range
+        .clone()
+        .unwrap_or_else(|| FULL_RANGE.to_owned());
+    let child_range = effective_range(child_flow, &child_range_key)?;
+    let child_view = child_range.input.as_ref().map(|input| input.view.as_str());
     let matching: Vec<&InstanceRecordRow> = match child_view {
         Some(view) => records
             .iter()
@@ -3246,6 +4855,14 @@ async fn start_subflow(
     if child_view.is_some() && matching.is_empty() {
         return Err(Error::invalid("子流程没有匹配的关联记录"));
     }
+    if lineage_contains(tx, instance.id, child_flow.key.as_str(), &child_range_key).await? {
+        return Err(Error::detail(
+            StatusCode::CONFLICT,
+            "recursive_call",
+            "调用链已包含该流程范围，不能递归调用",
+            json!({ "flow_key": child_flow.key, "range_key": child_range_key }),
+        ));
+    }
     let trigger_key = format!("subflow:{}", node.key);
     let mut child_ids = Vec::new();
     if matching.is_empty() {
@@ -3254,11 +4871,13 @@ async fn start_subflow(
             &loaded.def,
             loaded,
             child_flow,
+            &child_range_key,
             Some(&trigger_key),
             "subflow",
             &[],
             &Map::new(),
             actor,
+            None,
         )
         .await?;
         child_ids.push(child_id);
@@ -3269,11 +4888,13 @@ async fn start_subflow(
                 &loaded.def,
                 loaded,
                 child_flow,
+                &child_range_key,
                 Some(&trigger_key),
                 "subflow",
                 &[record.record_id],
                 &Map::new(),
                 actor,
+                None,
             )
             .await?;
             child_ids.push(child_id);
@@ -3304,6 +4925,178 @@ async fn notify_instance_completed(
 ) -> Result<()> {
     let mut queue = VecDeque::from([completed_instance]);
     while let Some(child_id) = queue.pop_front() {
+        let child_status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM flow_instances WHERE id=$1 AND project_id=$2")
+                .bind(child_id)
+                .bind(project_id)
+                .fetch_optional(&mut **tx)
+                .await?;
+        match child_status.as_deref() {
+            Some("completed") => {}
+            Some("cancelled") => {
+                // A cancelled child is never a successful receipt. The caller
+                // applies the policy configured on the calling edge.
+                let parent: Option<(Uuid, String, String)> = sqlx::query_as(
+                    "UPDATE flow_subflows SET status='cancelled',completed_at=now()
+                     WHERE child_instance_id=$1 AND status='running'
+                     RETURNING parent_instance_id,parent_node_key,parent_target_node_key",
+                )
+                .bind(child_id)
+                .fetch_optional(&mut **tx)
+                .await?;
+                if let Some((parent_id, parent_node, target)) = parent {
+                    let parent_instance: Option<InstanceRow> = sqlx::query_as(
+                        "SELECT id,project_id,flow_key,flow_name,range_key,range_name,definition,inputs,status,current_node,
+                           current_round,started_by,trigger_key,trigger_type,exit_reached,blocked_reason,created_at,updated_at,completed_at
+                         FROM flow_instances WHERE id=$1 AND project_id=$2",
+                    )
+                    .bind(parent_id)
+                    .bind(project_id)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+                    if let Some(mut parent_instance) = parent_instance
+                        && parent_instance.status == "running"
+                    {
+                        let flow = flow_from_instance(&parent_instance).ok();
+                        let edge = flow.as_ref().and_then(|flow| {
+                            flow.edges
+                                .iter()
+                                .find(|edge| {
+                                    edge.from == parent_node
+                                        && edge.to == target
+                                        && edge.kind == "subflow"
+                                })
+                                .cloned()
+                        });
+                        let policy = edge
+                            .as_ref()
+                            .and_then(|edge| edge.on_cancel.as_deref())
+                            .unwrap_or("block");
+                        match policy {
+                            "cancel" => {
+                                cancel_instance_tree(tx, project_id, parent_id).await?;
+                                queue.push_back(parent_id);
+                            }
+                            "retry" => {
+                                let cancelled_count: i64 = sqlx::query_scalar(
+                                    "SELECT count(*) FROM flow_subflows
+                                     WHERE parent_instance_id=$1 AND parent_node_key=$2
+                                       AND parent_target_node_key=$3 AND status='cancelled'",
+                                )
+                                .bind(parent_id)
+                                .bind(&parent_node)
+                                .bind(&target)
+                                .fetch_one(&mut **tx)
+                                .await?;
+                                let mut started = false;
+                                if cancelled_count < 3
+                                    && let Some(child_instance) = sqlx::query_as::<_, InstanceRow>(
+                                        "SELECT id,project_id,flow_key,flow_name,range_key,range_name,definition,inputs,status,current_node,
+                                           current_round,started_by,trigger_key,trigger_type,exit_reached,blocked_reason,created_at,updated_at,completed_at
+                                         FROM flow_instances WHERE id=$1 AND project_id=$2",
+                                    )
+                                    .bind(child_id)
+                                    .bind(project_id)
+                                    .fetch_optional(&mut **tx)
+                                    .await?
+                                    && let Some(loaded) =
+                                        load(tx, parent_instance.started_by, true, project_id)
+                                            .await?
+                                {
+                                    let child_flow = flow_from_instance(&child_instance);
+                                    let child_inputs: Vec<Uuid> = sqlx::query_scalar(
+                                        "SELECT record_id FROM instance_records
+                                         WHERE instance_id=$1 AND project_id=$2 AND kind='input'
+                                         ORDER BY created_at,id",
+                                    )
+                                    .bind(child_id)
+                                    .bind(project_id)
+                                    .fetch_all(&mut **tx)
+                                    .await?;
+                                    if let Ok(child_flow) = child_flow
+                                        && !lineage_contains(
+                                            tx,
+                                            parent_id,
+                                            &child_instance.flow_key,
+                                            &child_instance.range_key,
+                                        )
+                                        .await?
+                                    {
+                                        let inputs = child_instance
+                                            .inputs
+                                            .as_object()
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        if let Ok((new_child, _, _)) = begin_instance(
+                                            tx,
+                                            &loaded.def,
+                                            &loaded,
+                                            &child_flow,
+                                            &child_instance.range_key,
+                                            Some(&format!("subflow:{}", parent_node)),
+                                            "subflow",
+                                            &child_inputs,
+                                            &inputs,
+                                            parent_instance.started_by,
+                                            None,
+                                        )
+                                        .await
+                                        {
+                                            sqlx::query(
+                                                "INSERT INTO flow_subflows(tenant_id,project_id,parent_instance_id,
+                                                   parent_node_key,parent_target_node_key,parent_round,child_instance_id)
+                                                 VALUES(current_tenant(),$1,$2,$3,$4,$5,$6)",
+                                            )
+                                            .bind(project_id)
+                                            .bind(parent_id)
+                                            .bind(&parent_node)
+                                            .bind(&target)
+                                            .bind(parent_instance.current_round)
+                                            .bind(new_child)
+                                            .execute(&mut **tx)
+                                            .await?;
+                                            started = true;
+                                        }
+                                    }
+                                }
+                                if started {
+                                    refresh_instance_state(tx, &mut parent_instance).await?;
+                                } else {
+                                    sqlx::query(
+                                        "UPDATE flow_instances SET blocked_reason=$1,updated_at=now()
+                                         WHERE id=$2 AND blocked_reason IS NULL",
+                                    )
+                                    .bind("被调用的局部实例已取消，补办未能成功，调用方需人工处理")
+                                    .bind(parent_id)
+                                    .execute(&mut **tx)
+                                    .await?;
+                                    parent_instance.blocked_reason = Some(
+                                        "被调用的局部实例已取消，补办未能成功，调用方需人工处理"
+                                            .into(),
+                                    );
+                                    refresh_instance_state(tx, &mut parent_instance).await?;
+                                }
+                            }
+                            _ => {
+                                sqlx::query(
+                                    "UPDATE flow_instances SET blocked_reason=$1,updated_at=now()
+                                     WHERE id=$2 AND blocked_reason IS NULL",
+                                )
+                                .bind("被调用的局部实例已取消，调用方需补办、改派或终止")
+                                .bind(parent_id)
+                                .execute(&mut **tx)
+                                .await?;
+                                parent_instance.blocked_reason =
+                                    Some("被调用的局部实例已取消，调用方需补办、改派或终止".into());
+                                refresh_instance_state(tx, &mut parent_instance).await?;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            _ => continue,
+        }
         let parent: Option<(Uuid, String, String)> = sqlx::query_as(
             "UPDATE flow_subflows SET status='completed',completed_at=now()
              WHERE child_instance_id=$1 AND status='running'
@@ -3329,8 +5122,8 @@ async fn notify_instance_completed(
             continue;
         }
         let parent_instance: Option<InstanceRow> = sqlx::query_as(
-            "SELECT id,project_id,flow_key,flow_name,definition,inputs,status,current_node,
-               current_round,started_by,trigger_key,trigger_type,created_at,updated_at,completed_at
+            "SELECT id,project_id,flow_key,flow_name,range_key,range_name,definition,inputs,status,current_node,
+               current_round,started_by,trigger_key,trigger_type,exit_reached,blocked_reason,created_at,updated_at,completed_at
              FROM flow_instances WHERE id=$1 AND project_id=$2",
         )
         .bind(parent_id)
@@ -3341,6 +5134,12 @@ async fn notify_instance_completed(
             continue;
         };
         if parent_instance.status != "running" {
+            continue;
+        }
+        if parent_instance.blocked_reason.is_some() {
+            // One of the called instances failed or was cancelled; do not
+            // advance the caller as if every required result arrived.
+            refresh_instance_state(tx, &mut parent_instance).await?;
             continue;
         }
         let Ok(flow) = flow_from_instance(&parent_instance) else {
@@ -3383,40 +5182,211 @@ fn agent_id_of(node: &NodeDef) -> Option<Uuid> {
 
 type AgentChunk = (String, String, i32, i32);
 
-async fn acquire_agent_slot(
-    tx: &mut Tx,
-    agent_id: Uuid,
-    max_concurrent: Option<i32>,
-) -> Result<bool> {
-    let Some(limit) = max_concurrent else {
-        return Ok(true);
-    };
-    // Queued or running model/tool jobs reserve a concurrency slot until they
-    // finish; the advisory lock only serialises the in-transaction decision.
-    let active: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM jobs
-         WHERE kind IN ('agent_model','agent_tool')
-           AND status IN ('queued','leased','running')
-           AND payload->>'agent_id'=$1",
-    )
-    .bind(agent_id.to_string())
-    .fetch_one(&mut **tx)
-    .await?;
-    if active >= i64::from(limit) {
+/// Checks whether any record revision captured as agent input has since moved
+/// or the record was deleted. Payload is `{"input_versions":[{record_id,revision}]}`.
+async fn input_versions_changed(tx: &mut Tx, project_id: Uuid, payload: &Value) -> Result<bool> {
+    let Some(input) = payload.get("input_versions") else {
         return Ok(false);
-    }
-    for slot in 0..limit {
-        let key = format!("agent-slot:{agent_id}:{slot}");
-        let acquired: bool =
-            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
-                .bind(&key)
-                .fetch_one(&mut **tx)
-                .await?;
-        if acquired {
+    };
+    let items = match input {
+        Value::Array(items) => Some(items),
+        Value::Object(_) => input.get("records").and_then(Value::as_array),
+        _ => None,
+    };
+    let Some(items) = items else {
+        return Ok(false);
+    };
+    for item in items {
+        let Some(record_id) = item
+            .get("record_id")
+            .and_then(Value::as_str)
+            .and_then(|value| Uuid::parse_str(value).ok())
+        else {
+            continue;
+        };
+        let Some(revision) = item.get("revision").and_then(Value::as_i64) else {
+            continue;
+        };
+        let current: Option<i32> = sqlx::query_scalar(
+            "SELECT revision FROM records
+             WHERE id=$1 AND project_id=$2 AND deleted_at IS NULL",
+        )
+        .bind(record_id)
+        .bind(project_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if current != Some(revision as i32) {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Server-derived identity and frozen baselines for an explicit workflow MCP
+/// call. Model arguments never select the task, project, agent or principal.
+struct WorkflowAgentToolContext {
+    run_id: Uuid,
+    input_versions: Value,
+    loaded: Loaded,
+    task: TaskRow,
+    instance: InstanceRow,
+    node: NodeDef,
+    agent_id: Uuid,
+    agent_version: i32,
+    agent_name: String,
+    def: AgentDef,
+}
+
+fn workflow_tool_enabled(def: &AgentDef, name: &str) -> bool {
+    name == "complete_task" || def.tools.iter().any(|tool| tool == name)
+}
+
+async fn workflow_agent_tool_context(
+    tx: &mut Tx,
+    runtime_run_id: Uuid,
+    tool_name: &str,
+) -> Result<WorkflowAgentToolContext> {
+    let run: Option<(Uuid, String, Value, Uuid)> = sqlx::query_as(
+        "SELECT r.id,r.status,r.input_versions,r.created_by
+         FROM agent_runtime_runs r JOIN agent_runtime_threads th ON th.id=r.thread_id
+         WHERE r.id=$1 AND th.origin_kind='workflow_task'",
+    )
+    .bind(runtime_run_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((run_id, run_status, input_versions, member)) = run else {
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "tool_not_allowed",
+            "该运行没有流程任务工具权限",
+        ));
+    };
+    if run_status != "running" {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            "运行已结束，不能再执行任务工具",
+        ));
+    }
+    let expected_task_version = input_versions
+        .get("task_version")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| Error::new(StatusCode::CONFLICT, "conflict", "运行缺少固定任务版本"))?
+        as i32;
+    let task_id: Uuid = sqlx::query_scalar(
+        "SELECT th.origin_id FROM agent_runtime_threads th
+         JOIN agent_runtime_runs r ON r.thread_id=th.id
+         WHERE r.id=$1 AND th.origin_kind='workflow_task'",
+    )
+    .bind(run_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let task: TaskRow = sqlx::query_as("SELECT * FROM tasks WHERE id=$1 FOR UPDATE")
+        .bind(task_id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not_found", "任务不存在"))?;
+    if task.status != "pending"
+        || task.assignee_membership_id.is_some()
+        || task.version != expected_task_version
+    {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            "任务状态、负责人或固定版本已变化",
+        ));
+    }
+    let project_id = task.project_id;
+    let admin = super::knowledge::member_is_admin(tx, member).await?;
+    let loaded = load(tx, member, admin, project_id)
+        .await?
+        .ok_or_else(|| Error::new(StatusCode::FORBIDDEN, "forbidden", "发起人已无项目权限"))?;
+    if loaded.row.archived {
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "项目已归档，只读",
+        ));
+    }
+    let instance: InstanceRow = sqlx::query_as(
+        "SELECT id,project_id,flow_key,flow_name,range_key,range_name,definition,inputs,status,current_node,
+           current_round,started_by,trigger_key,trigger_type,exit_reached,blocked_reason,created_at,updated_at,completed_at
+         FROM flow_instances WHERE id=$1 AND project_id=$2",
+    )
+    .bind(task.instance_id)
+    .bind(project_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not_found", "流程实例不存在"))?;
+    if instance.status != "running" || instance.started_by != member {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "permission_revoked",
+            "流程状态或发起身份已变化",
+        ));
+    }
+    if input_versions_changed(tx, project_id, &json!({"input_versions":input_versions})).await? {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            "输入记录版本已变化，请重新运行智能体",
+        ));
+    }
+    let flow = flow_from_instance(&instance)?;
+    let node = node_of(&flow, &task.node_key)
+        .cloned()
+        .ok_or_else(|| Error::invalid("任务节点不存在"))?;
+    let agent_id = agent_id_of(&node).ok_or_else(|| Error::invalid("节点未配置智能体"))?;
+    let fixed_version = node
+        .executor
+        .as_ref()
+        .and_then(|executor| executor.agent_version);
+    let agent: Option<(String, Value, i32, bool)> = if let Some(version) = fixed_version {
+        sqlx::query_as(
+            "SELECT a.name,av.snapshot,av.version,a.active FROM agents a
+             JOIN agent_versions av ON av.agent_id=a.id AND av.version=$2 WHERE a.id=$1",
+        )
+        .bind(agent_id)
+        .bind(version)
+        .fetch_optional(&mut **tx)
+        .await?
+    } else {
+        sqlx::query_as("SELECT name,draft,version,active FROM agents WHERE id=$1")
+            .bind(agent_id)
+            .fetch_optional(&mut **tx)
+            .await?
+    };
+    let Some((agent_name, definition, agent_version, active)) = agent else {
+        return Err(Error::invalid("智能体不存在"));
+    };
+    if !active {
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "permission_revoked",
+            "智能体已停用",
+        ));
+    }
+    let def: AgentDef =
+        serde_json::from_value(definition).map_err(|_| Error::invalid("智能体定义无法解析"))?;
+    if !workflow_tool_enabled(&def, tool_name) {
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "tool_not_allowed",
+            "该智能体未获此工具授权",
+        ));
+    }
+    Ok(WorkflowAgentToolContext {
+        run_id,
+        input_versions,
+        loaded,
+        task,
+        instance,
+        node,
+        agent_id,
+        agent_version,
+        agent_name,
+        def,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3474,14 +5444,525 @@ async fn fail_agent_task(
     Ok(())
 }
 
+async fn audit_agent_tool(
+    tx: &mut Tx,
+    context: &WorkflowAgentToolContext,
+    name: &str,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO audit_logs(tenant_id,membership_id,actor,action,target,result,request_id)
+         SELECT current_tenant(),m.id,u.username,$2,$3,'success',$4
+         FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.id=$1",
+    )
+    .bind(context.instance.started_by)
+    .bind(format!("agent.mcp.{name}"))
+    .bind(format!("{}/{}", context.task.project_id, context.task.id))
+    .bind(context.run_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn agent_create_record(
+    tx: &mut Tx,
+    context: &WorkflowAgentToolContext,
+    args: &Value,
+) -> Result<Value> {
+    let view_key = args
+        .get("view_key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Error::invalid("view_key 不能为空"))?;
+    let title = args
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Error::invalid("记录标题不能为空"))?;
+    if title.chars().count() > 200 {
+        return Err(Error::invalid("记录标题不能超过 200 个字符"));
+    }
+    let view =
+        view_for(&context.loaded.def, view_key).ok_or_else(|| Error::invalid("项目视图不存在"))?;
+    if !context.node.views.iter().any(|grant| {
+        grant.view == view_key && grant.actions.iter().any(|action| action == "create")
+    }) || !has_action(view, &context.loaded.role, "create")
+    {
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "当前节点不允许新增该视图记录",
+        ));
+    }
+    let input = args
+        .get("data")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut data = super::record::validate_data(
+        tx,
+        context.task.project_id,
+        &context.loaded.def,
+        view,
+        &context.loaded.role,
+        &input,
+        None,
+        true,
+    )
+    .await?;
+    let body = args.get("body").and_then(Value::as_str).unwrap_or("");
+    let record_id = super::record_service::Writer {
+        project: context.task.project_id,
+        member: context.instance.started_by,
+        run: Some(context.run_id),
+    }
+    .create(tx, view, title, body, &mut data, None)
+    .await?;
+    sqlx::query(
+        "INSERT INTO instance_records(tenant_id,project_id,instance_id,record_id,record_revision,start_revision,kind,node_key,round)
+         VALUES(current_tenant(),$1,$2,$3,1,1,'output',$4,$5) ON CONFLICT DO NOTHING",
+    )
+    .bind(context.task.project_id)
+    .bind(context.instance.id)
+    .bind(record_id)
+    .bind(&context.task.node_key)
+    .bind(context.instance.current_round)
+    .execute(&mut **tx)
+    .await?;
+    Ok(json!({"record_id":record_id,"revision":1,"view_key":view_key}))
+}
+
+async fn agent_update_record(
+    tx: &mut Tx,
+    context: &WorkflowAgentToolContext,
+    args: &Value,
+) -> Result<Value> {
+    let record_id = args
+        .get("record_id")
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or_else(|| Error::invalid("需要合法的 record_id"))?;
+    let expected_revision =
+        args.get("expected_revision")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| Error::invalid("expected_revision 不能为空"))? as i32;
+    let records = instance_records(tx, context.task.project_id, context.instance.id).await?;
+    let record = records
+        .iter()
+        .find(|record| record.record_id == record_id)
+        .ok_or_else(|| Error::invalid("记录不在当前流程实例中"))?;
+    if !record_grant_allowed(
+        &context.node,
+        &context.loaded.def,
+        &context.loaded.role,
+        &record.view_key,
+        record.created_by,
+        "update",
+        context.instance.started_by,
+    ) {
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "当前节点不允许修改该记录",
+        ));
+    }
+    let current: Option<(String, String, Value, i32)> = sqlx::query_as(
+        "SELECT title,body,data,revision FROM records
+         WHERE id=$1 AND project_id=$2 AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(record_id)
+    .bind(context.task.project_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((old_title, old_body, old_data, revision)) = current else {
+        return Err(Error::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "记录不存在或已删除",
+        ));
+    };
+    if revision != expected_revision {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            "记录版本已变化，拒绝覆盖",
+        ));
+    }
+    let title = args
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or(&old_title);
+    if title.is_empty() || title.chars().count() > 200 {
+        return Err(Error::invalid("记录标题应为 1 到 200 个字符"));
+    }
+    let body = args
+        .get("body")
+        .and_then(Value::as_str)
+        .unwrap_or(&old_body);
+    let view = view_for(&context.loaded.def, &record.view_key)
+        .ok_or_else(|| Error::invalid("记录视图不存在"))?;
+    let input = args
+        .get("data")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut data = super::record::validate_data(
+        tx,
+        context.task.project_id,
+        &context.loaded.def,
+        view,
+        &context.loaded.role,
+        &input,
+        old_data.as_object(),
+        false,
+    )
+    .await?;
+    let next_revision = super::record_service::Writer {
+        project: context.task.project_id,
+        member: context.instance.started_by,
+        run: Some(context.run_id),
+    }
+    .update(
+        tx,
+        record_id,
+        expected_revision,
+        view,
+        &mut data,
+        super::record_service::Edit {
+            title: Some(title),
+            body: Some(body),
+            parent: None,
+        },
+    )
+    .await?;
+    sqlx::query(
+        "UPDATE instance_records SET record_revision=$1 WHERE project_id=$2 AND instance_id=$3 AND record_id=$4",
+    )
+    .bind(next_revision)
+    .bind(context.task.project_id)
+    .bind(context.instance.id)
+    .bind(record_id)
+    .execute(&mut **tx)
+    .await?;
+    let mut inputs = context.input_versions.clone();
+    if let Some(items) = inputs.get_mut("records").and_then(Value::as_array_mut) {
+        for item in items.iter_mut().filter(|item| {
+            item.get("record_id").and_then(Value::as_str) == Some(record_id.to_string().as_str())
+        }) {
+            item["revision"] = json!(next_revision);
+        }
+    }
+    sqlx::query("UPDATE agent_runtime_runs SET input_versions=$2,updated_at=now() WHERE id=$1")
+        .bind(context.run_id)
+        .bind(inputs)
+        .execute(&mut **tx)
+        .await?;
+    Ok(json!({"record_id":record_id,"revision":next_revision}))
+}
+
+async fn agent_start_flow(
+    tx: &mut Tx,
+    context: &WorkflowAgentToolContext,
+    args: &Value,
+) -> Result<Value> {
+    let trigger_key = args
+        .get("trigger_key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Error::invalid("trigger_key 不能为空"))?;
+    let trigger = context
+        .loaded
+        .def
+        .triggers
+        .iter()
+        .find(|trigger| {
+            trigger.key == trigger_key
+                && trigger.kind == "agent"
+                && trigger.enabled
+                && trigger
+                    .agents
+                    .iter()
+                    .any(|agent| agent == &context.agent_id.to_string())
+        })
+        .cloned()
+        .ok_or_else(|| {
+            Error::new(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "智能体无权使用该流程触发器",
+            )
+        })?;
+    if trigger.target_flow == context.instance.flow_key
+        && trigger.range_key == context.instance.range_key
+    {
+        return Err(Error::invalid("不能通过当前触发器递归启动同一流程范围"));
+    }
+    let target_flow = flow_of(&context.loaded.def, &trigger.target_flow)
+        .cloned()
+        .ok_or_else(|| Error::invalid("目标流程不存在"))?;
+    let target_range = effective_range(&target_flow, &trigger.range_key)?;
+    let record_ids: Vec<Uuid> = args
+        .get("record_ids")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|value| {
+            value
+                .as_str()
+                .and_then(|value| Uuid::parse_str(value).ok())
+                .ok_or_else(|| Error::invalid("record_ids 必须包含合法 UUID"))
+        })
+        .collect::<Result<_>>()?;
+    if target_range
+        .input
+        .as_ref()
+        .is_some_and(|input| input.required)
+        && record_ids.is_empty()
+    {
+        return Err(Error::invalid("目标流程需要输入记录"));
+    }
+    let available = instance_records(tx, context.task.project_id, context.instance.id).await?;
+    if record_ids
+        .iter()
+        .any(|id| !available.iter().any(|record| record.record_id == *id))
+    {
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "输入记录不属于当前流程实例",
+        ));
+    }
+    if lineage_contains(
+        tx,
+        context.instance.id,
+        &target_flow.key,
+        &trigger.range_key,
+    )
+    .await?
+    {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            "检测到流程递归，停止发起",
+        ));
+    }
+    let inputs = args
+        .get("inputs")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let (child_id, start_key, task_ids) = begin_instance(
+        tx,
+        &context.loaded.def,
+        &context.loaded,
+        &target_flow,
+        &trigger.range_key,
+        Some(&trigger.key),
+        "agent",
+        &record_ids,
+        &inputs,
+        context.instance.started_by,
+        None,
+    )
+    .await?;
+    sqlx::query(
+        "INSERT INTO flow_subflows(tenant_id,project_id,parent_instance_id,parent_node_key,
+           parent_target_node_key,parent_round,child_instance_id,status,completed_at)
+         VALUES(current_tenant(),$1,$2,$3,$4,$5,$6,'completed',now())
+         ON CONFLICT (child_instance_id) DO NOTHING",
+    )
+    .bind(context.task.project_id)
+    .bind(context.instance.id)
+    .bind(&context.node.key)
+    .bind(format!("agent:{}", trigger.range_key))
+    .bind(context.instance.current_round)
+    .bind(child_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(
+        json!({"instance_id":child_id,"range_key":trigger.range_key,"current_node":start_key,"task_ids":task_ids}),
+    )
+}
+
+pub(crate) async fn complete_agent_from_tool(
+    tx: &mut Tx,
+    runtime_run_id: Uuid,
+    args: &Value,
+    git_root: &FsPath,
+) -> Result<Value> {
+    let context = workflow_agent_tool_context(tx, runtime_run_id, "complete_task").await?;
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::invalid("action 不能为空"))?;
+    let summary = args
+        .get("summary")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Error::invalid("summary 不能为空"))?;
+    if summary.chars().count() > 4000 {
+        return Err(Error::invalid("summary 过长"));
+    }
+    let evidence = args
+        .get("evidence")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if evidence.len() > 20 || evidence.iter().any(|item| !item.is_string()) {
+        return Err(Error::invalid("evidence 必须是字符串数组"));
+    }
+    let expected_action = if context
+        .node
+        .views
+        .iter()
+        .any(|grant| grant.actions.iter().any(|action| action == "approve"))
+    {
+        "approve"
+    } else if context
+        .node
+        .views
+        .iter()
+        .any(|grant| grant.actions.iter().any(|action| action == "submit"))
+    {
+        "submit"
+    } else {
+        "complete"
+    };
+    if action != expected_action {
+        return Err(Error::detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_input",
+            "完成动作与节点要求不一致",
+            json!({"expected_action":expected_action,"actual_action":action}),
+        ));
+    }
+    let repository_results =
+        super::agent::finalize_repository_grants(tx, git_root, runtime_run_id).await?;
+    let input = TaskActionInput {
+        action: if action == "complete" {
+            "agent_complete"
+        } else {
+            action
+        }
+        .to_owned(),
+        expected_task_version: context.task.version,
+        expected_record_revision: None,
+        record_id: None,
+        target_node_key: None,
+        reason: Some(summary.to_owned()),
+        assignee_membership_id: None,
+    };
+    let request_id = Uuid::new_v4();
+    let response = perform_task_completion_inner(
+        tx,
+        context.task.project_id,
+        context.task.id,
+        context.instance.started_by,
+        false,
+        request_id,
+        &input,
+        Some(&format!("agent:{runtime_run_id}")),
+        git_root,
+        Some(runtime_run_id),
+    )
+    .await?;
+    let result = json!({
+        "success":true,
+        "task_status":response.status,
+        "action":action,
+        "instance_status":response.instance_status,
+        "current_node":response.current_node,
+        "next_task_ids":response.next_task_ids,
+        "record_ids":response.record_ids,
+        "request_id":response.request_id,
+        "summary":summary,
+        "evidence":evidence,
+        "repositories":repository_results,
+    });
+    sqlx::query(
+        "INSERT INTO agent_runs(id,tenant_id,project_id,agent_id,agent_version,task_id,status,input,output,model_id,created_by)
+         VALUES($1,current_tenant(),$2,$3,$4,$5,'completed',$6,$7,$8,$9)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(context.task.project_id)
+    .bind(context.agent_id)
+    .bind(context.agent_version)
+    .bind(context.task.id)
+    .bind(json!({"node_key":context.node.key,"runtime_run_id":runtime_run_id}))
+    .bind(json!({"text":summary,"summary":summary,"evidence":evidence,"completion":result}))
+    .bind(context.def.model_id)
+    .bind(context.instance.started_by)
+    .execute(&mut **tx)
+    .await?;
+    audit_agent_tool(tx, &context, "complete_task").await?;
+    Ok(result)
+}
+
+pub(crate) async fn execute_agent_tool(
+    tx: &mut Tx,
+    runtime_run_id: Uuid,
+    name: &str,
+    args: &Value,
+) -> Result<Value> {
+    let context = workflow_agent_tool_context(tx, runtime_run_id, name).await?;
+    let result = match name {
+        "create_record" => agent_create_record(tx, &context, args).await?,
+        "update_record" => agent_update_record(tx, &context, args).await?,
+        "start_flow" => agent_start_flow(tx, &context, args).await?,
+        "write_workspace" | "manage_workspace" => {
+            let operations = args
+                .get("operations")
+                .and_then(Value::as_array)
+                .ok_or_else(|| Error::invalid("operations 必须是数组"))?;
+            let changes = super::workspace::apply_agent_workspace_tool(
+                tx,
+                context.task.project_id,
+                context.task.id,
+                context.task.version,
+                context.agent_id,
+                &context.agent_name,
+                context.run_id,
+                operations,
+            )
+            .await?;
+            json!({"changes":changes})
+        }
+        _ => {
+            return Err(Error::new(
+                StatusCode::NOT_FOUND,
+                "tool_unavailable",
+                "工具不存在",
+            ));
+        }
+    };
+    audit_agent_tool(tx, &context, name).await?;
+    Ok(result)
+}
+
+#[derive(sqlx::FromRow)]
+struct WorkflowRuntimeRunRow {
+    id: Uuid,
+    status: String,
+    result: Option<Value>,
+    error_code: Option<String>,
+    error_message: Option<String>,
+    input_versions: Value,
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn execute_agent_task(
     tx: &mut Tx,
     project_id: Uuid,
-    loaded: &Loaded,
+    _loaded: &Loaded,
     task: &TaskRow,
     instance: &mut InstanceRow,
-    flow: &FlowDef,
+    _flow: &FlowDef,
     node: &NodeDef,
+    git_root: &FsPath,
 ) -> Result<()> {
     let Some(agent_id) = agent_id_of(node) else {
         fail_agent_task(
@@ -3575,24 +6056,14 @@ async fn execute_agent_task(
         .await?;
         return Ok(());
     };
-    let model: Option<(String, String, bool, String, String, String, Value)> = sqlx::query_as(
-        "SELECT m.name,m.identifier,(m.active AND p.active),p.kind,p.base_url,p.credential_ref,
-           m.capabilities
+    let model: Option<(String, bool)> = sqlx::query_as(
+        "SELECT m.name,(m.active AND p.active)
          FROM models m JOIN providers p ON p.id=m.provider_id WHERE m.id=$1",
     )
     .bind(model_id)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((
-        model_name,
-        identifier,
-        model_active,
-        provider_kind,
-        base_url,
-        credential_ref,
-        capabilities,
-    )) = model
-    else {
+    let Some((model_name, model_active)) = model else {
         fail_agent_task(
             tx,
             project_id,
@@ -3620,7 +6091,54 @@ async fn execute_agent_task(
         .await?;
         return Ok(());
     }
-    if !acquire_agent_slot(tx, agent_id, def.limits.max_concurrent).await? {
+    // Pin the agent's effective workspace directory and input versions before
+    // any content is exposed to the model. State/permission changes after this
+    // point are checked again before write-back.
+    let workspace_context = super::workspace::prepare_agent_task(
+        tx,
+        project_id,
+        task.id,
+        task.version,
+        instance.id,
+        instance.started_by,
+        agent_id,
+        agent_version,
+        &agent_name,
+        &def,
+    )
+    .await?;
+
+    let record_rows: Vec<(Uuid, String, String, String, Value, i32, i32)> = sqlx::query_as(
+        "SELECT ir.record_id,r.view_key,
+           COALESCE(rv.title,r.title),COALESCE(rv.body,r.body),COALESCE(rv.data,r.data),
+           ir.record_revision,r.revision
+         FROM instance_records ir
+         JOIN records r ON r.id=ir.record_id AND r.project_id=ir.project_id
+         LEFT JOIN record_revisions rv
+           ON rv.project_id=r.project_id AND rv.record_id=r.id
+          AND rv.revision=ir.record_revision
+         WHERE ir.instance_id=$1 AND r.deleted_at IS NULL
+         ORDER BY ir.created_at,ir.id",
+    )
+    .bind(instance.id)
+    .fetch_all(&mut **tx)
+    .await?;
+    // Agent input only includes records whose view the node grants view access.
+    let readable: Vec<(Uuid, String, String, String, Value, i32, i32)> = record_rows
+        .into_iter()
+        .filter(|(_, view_key, _, _, _, _, _)| {
+            node.views.iter().any(|grant| {
+                grant.view == *view_key && grant.actions.iter().any(|action| action == "view")
+            })
+        })
+        .collect();
+    let titles: Vec<String> = readable.iter().map(|row| row.2.clone()).collect();
+    let record_ids: Vec<Uuid> = readable.iter().map(|row| row.0).collect();
+    let input_versions: Vec<Value> = readable
+        .iter()
+        .map(|row| json!({"record_id":row.0,"revision":row.5}))
+        .collect();
+    if let Some(row) = readable.iter().find(|row| row.5 != row.6) {
         fail_agent_task(
             tx,
             project_id,
@@ -3628,24 +6146,25 @@ async fn execute_agent_task(
             instance,
             node,
             Some((agent_id, agent_version, Some(model_id))),
-            "智能体并发额度已满",
+            &format!("输入记录版本已变化：{}", row.2),
             None,
         )
         .await?;
         return Ok(());
     }
-
-    let titles: Vec<String> = sqlx::query_scalar(
-        "SELECT r.title FROM instance_records ir JOIN records r ON r.id=ir.record_id
-         WHERE ir.instance_id=$1 AND r.deleted_at IS NULL ORDER BY ir.created_at,ir.id",
-    )
-    .bind(instance.id)
-    .fetch_all(&mut **tx)
-    .await?;
     let mut knowledge_refs: Vec<Value> = Vec::new();
     let mut knowledge_snippets: Vec<String> = Vec::new();
     if def.tools.iter().any(|tool| tool == "search_knowledge") && !def.knowledge_base_ids.is_empty()
     {
+        let admin = super::knowledge::member_is_admin(tx, instance.started_by).await?;
+        let mut allowed_bases = Vec::new();
+        for base in &def.knowledge_base_ids {
+            if super::knowledge::can_access_base(tx, instance.started_by, admin, *base, false)
+                .await?
+            {
+                allowed_bases.push(*base);
+            }
+        }
         let chunks: Vec<AgentChunk> = sqlx::query_as(
             "SELECT c.content,d.name,c.document_version,c.position
              FROM chunks c JOIN documents d ON d.id=c.document_id
@@ -3654,7 +6173,7 @@ async fn execute_agent_task(
                AND (kb.project_id IS NULL OR kb.project_id=$2)
              ORDER BY d.name,c.position LIMIT 200",
         )
-        .bind(&def.knowledge_base_ids)
+        .bind(&allowed_bases)
         .bind(project_id)
         .fetch_all(&mut **tx)
         .await?;
@@ -3690,623 +6209,107 @@ async fn execute_agent_task(
             }));
         }
     }
+    let mut record_context: Vec<String> = Vec::new();
+    for (_, view_key, title, body, data, _, _) in &readable {
+        let mut text = format!("《{title}》({view_key})");
+        if !body.trim().is_empty() {
+            text.push_str(&format!(
+                " 正文：{}",
+                body.chars().take(800).collect::<String>()
+            ));
+        }
+        if let Some(map) = data.as_object()
+            && !map.is_empty()
+        {
+            text.push_str(&format!(
+                " 字段：{}",
+                Value::Object(map.clone())
+                    .to_string()
+                    .chars()
+                    .take(800)
+                    .collect::<String>()
+            ));
+        }
+        record_context.push(text);
+    }
+    if !record_ids.is_empty() {
+        let comments: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT r.title,m.name,c.body FROM comments c
+             JOIN records r ON r.id=c.record_id
+             JOIN memberships m ON m.id=c.author_id
+             WHERE c.project_id=$1 AND c.record_id=ANY($2)
+             ORDER BY c.created_at DESC,c.id DESC LIMIT 20",
+        )
+        .bind(project_id)
+        .bind(&record_ids)
+        .fetch_all(&mut **tx)
+        .await?;
+        for (title, author, body) in comments {
+            record_context.push(format!(
+                "意见《{title}》{author}：{}",
+                body.chars().take(300).collect::<String>()
+            ));
+        }
+        let attachments: Vec<(String, String, i32, String, i32, Vec<u8>)> = sqlx::query_as(
+            "SELECT r.title,a.name,a.version,a.content_type,a.size,a.content
+             FROM attachments a JOIN records r ON r.id=a.record_id
+             WHERE a.project_id=$1 AND a.record_id=ANY($2)
+             ORDER BY a.created_at,a.id LIMIT 20",
+        )
+        .bind(project_id)
+        .bind(&record_ids)
+        .fetch_all(&mut **tx)
+        .await?;
+        for (title, name, version, content_type, _size, content) in attachments {
+            let mut text = format!("附件《{title}》{name} v{version}");
+            if content_type.starts_with("text/") || content_type == "application/json" {
+                let body = String::from_utf8_lossy(&content);
+                text.push_str(&format!("：{}", body.chars().take(800).collect::<String>()));
+            }
+            record_context.push(text);
+        }
+    }
+    let admin = super::knowledge::member_is_admin(tx, instance.started_by).await?;
+    let repository_grants = super::agent::freeze_repository_grants(
+        tx,
+        instance.started_by,
+        admin,
+        &def,
+        git_root,
+        &super::agent_runtime::agent_git_http_base(),
+    )
+    .await?;
+    let repository_context: Vec<String> = repository_grants
+        .iter()
+        .map(|grant| {
+            json!({
+                "repository_id": grant.repository_id,
+                "name": grant.name,
+                "clone_url": grant.clone_url,
+                "directory": format!(".nexora/repositories/{}", grant.repository_id),
+                "access": grant.access,
+                "base_ref": grant.base_ref,
+                "base_commit": grant.base_commit,
+                "work_branch": grant.work_branch,
+            })
+            .to_string()
+        })
+        .collect();
     let mut input_text = format!("输入记录：{}", titles.join("、"));
+    if !record_context.is_empty() {
+        input_text.push_str(&format!("；记录详情：{}", record_context.join("；")));
+    }
+    if !repository_context.is_empty() {
+        input_text.push_str(&format!("；代码库：{}", repository_context.join("；")));
+    }
+    if let Some(context) = &workspace_context {
+        if let Some(prompt) = &context.prompt {
+            input_text.push_str(&format!("；工作空间：{prompt}"));
+        }
+    }
     if !def.prompt.trim().is_empty() {
         input_text.push_str(&format!("；提示词：{}", def.prompt));
     }
-    let mut images = Vec::new();
-    let supports_vision = capabilities
-        .as_array()
-        .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("vision")));
-    if supports_vision && provider_kind != "mock" {
-        let rows: Vec<(String, Vec<u8>)> = sqlx::query_as(
-            "SELECT a.content_type,a.content FROM attachments a
-             JOIN instance_records ir ON ir.record_id=a.record_id AND ir.project_id=a.project_id
-             WHERE ir.instance_id=$1 AND a.content_type LIKE 'image/%' AND a.size <= 1000000
-             ORDER BY a.created_at,a.id LIMIT 2",
-        )
-        .bind(instance.id)
-        .fetch_all(&mut **tx)
-        .await?;
-        for (media_type, content) in rows {
-            images.push(json!({
-                "media_type":media_type,
-                "data":STANDARD.encode(content)
-            }));
-        }
-    }
-    let mut output_text = format!("模拟智能体 {agent_name}（{identifier}）处理：{input_text}");
-    if let Some(snippet) = knowledge_snippets.first() {
-        output_text.push_str(&format!(
-            "；参考知识：{}",
-            snippet.chars().take(80).collect::<String>()
-        ));
-    }
-    // Budget and token limits are checked before dispatching an external model
-    // call; failures after the call are too late to avoid spending the budget.
-    let input_tokens_estimate = (input_text.len() / 4 + 1) as i64;
-    if let Some(max_tokens) = def.limits.max_tokens
-        && input_tokens_estimate > i64::from(max_tokens)
-    {
-        fail_agent_task(
-            tx,
-            project_id,
-            task,
-            instance,
-            node,
-            Some((agent_id, agent_version, Some(model_id))),
-            "超出智能体 token 限额",
-            None,
-        )
-        .await?;
-        return Ok(());
-    }
-    if let Some(max_cost) = def.limits.max_cost {
-        let spent: f64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(u.cost),0)::float8 FROM usage_entries u
-             JOIN agent_runs r ON r.id=u.agent_run_id WHERE r.agent_id=$1",
-        )
-        .bind(agent_id)
-        .fetch_one(&mut **tx)
-        .await?;
-        if spent >= max_cost {
-            fail_agent_task(
-                tx,
-                project_id,
-                task,
-                instance,
-                node,
-                Some((agent_id, agent_version, Some(model_id))),
-                "智能体预算不足",
-                None,
-            )
-            .await?;
-            return Ok(());
-        }
-    }
-    if provider_kind != "mock" {
-        let existing: Option<(Uuid, String, Option<Value>, Option<String>)> = sqlx::query_as(
-            "SELECT id,status,result,error FROM jobs
-             WHERE kind='agent_model' AND payload->>'agent_task_id'=$1
-             ORDER BY created_at DESC,id DESC LIMIT 1",
-        )
-        .bind(task.id.to_string())
-        .fetch_optional(&mut **tx)
-        .await?;
-        match existing {
-            Some((job_id, status, result, _)) if status == "completed" => {
-                let text = result
-                    .as_ref()
-                    .and_then(|value| value.get("text"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if text.trim().is_empty() {
-                    fail_agent_task(
-                        tx,
-                        project_id,
-                        task,
-                        instance,
-                        node,
-                        Some((agent_id, agent_version, Some(model_id))),
-                        &format!("模型调用 {job_id} 缺少输出"),
-                        None,
-                    )
-                    .await?;
-                    return Ok(());
-                }
-                output_text = text.to_owned();
-            }
-            Some((job_id, status, _, _))
-                if matches!(status.as_str(), "queued" | "leased" | "running") =>
-            {
-                fail_agent_task(
-                    tx,
-                    project_id,
-                    task,
-                    instance,
-                    node,
-                    Some((agent_id, agent_version, Some(model_id))),
-                    &format!("等待模型调用：{job_id}"),
-                    None,
-                )
-                .await?;
-                return Ok(());
-            }
-            Some((job_id, status, _, error)) => {
-                let message = error.unwrap_or_else(|| format!("模型调用状态为 {status}"));
-                fail_agent_task(
-                    tx,
-                    project_id,
-                    task,
-                    instance,
-                    node,
-                    Some((agent_id, agent_version, Some(model_id))),
-                    &format!("模型调用 {job_id} 失败：{message}"),
-                    None,
-                )
-                .await?;
-                return Ok(());
-            }
-            None => {
-                let job_id: Uuid = sqlx::query_scalar(
-                    "INSERT INTO jobs(tenant_id,project_id,pool_id,kind,payload)
-                     VALUES(current_tenant(),$1,NULL,'agent_model',$2) RETURNING id",
-                )
-                .bind(project_id)
-                .bind(json!({
-                    "agent_task_id":task.id,
-                    "agent_id":agent_id,
-                    "agent_version":agent_version,
-                    "node_key":node.key,
-                    "model_id":model_id,
-                    "provider_kind":provider_kind,
-                    "base_url":base_url,
-                    "credential_ref":credential_ref,
-                    "model":identifier,
-                    "prompt":def.prompt,
-                    "input":input_text,
-                    "images":images,
-                    "max_tokens":def.limits.max_tokens
-                }))
-                .fetch_one(&mut **tx)
-                .await?;
-                sqlx::query(
-                    "INSERT INTO job_logs(tenant_id,job_id,message)
-                     VALUES(current_tenant(),$1,'模型调用进入队列')",
-                )
-                .bind(job_id)
-                .execute(&mut **tx)
-                .await?;
-                fail_agent_task(
-                    tx,
-                    project_id,
-                    task,
-                    instance,
-                    node,
-                    Some((agent_id, agent_version, Some(model_id))),
-                    &format!("等待模型调用：{job_id}"),
-                    None,
-                )
-                .await?;
-                return Ok(());
-            }
-        }
-    }
-    let input_tokens = (input_text.len() / 4 + 1) as i64;
-    let output_tokens = (output_text.len() / 4 + 1) as i64;
-    if let Some(max_tokens) = def.limits.max_tokens
-        && input_tokens + output_tokens > i64::from(max_tokens)
-    {
-        fail_agent_task(
-            tx,
-            project_id,
-            task,
-            instance,
-            node,
-            Some((agent_id, agent_version, Some(model_id))),
-            "超出智能体 token 限额",
-            None,
-        )
-        .await?;
-        return Ok(());
-    }
-    if let Some(max_cost) = def.limits.max_cost {
-        let spent: f64 = sqlx::query_scalar(
-            "SELECT COALESCE(SUM(u.cost),0)::float8 FROM usage_entries u
-             JOIN agent_runs r ON r.id=u.agent_run_id WHERE r.agent_id=$1",
-        )
-        .bind(agent_id)
-        .fetch_one(&mut **tx)
-        .await?;
-        if spent >= max_cost {
-            fail_agent_task(
-                tx,
-                project_id,
-                task,
-                instance,
-                node,
-                Some((agent_id, agent_version, Some(model_id))),
-                "智能体预算不足",
-                None,
-            )
-            .await?;
-            return Ok(());
-        }
-    }
-    let structured = match def.output_schema.as_ref() {
-        Some(schema) if provider_kind == "mock" => {
-            match mock_structured_draft(schema, &format!("{agent_name} {input_text}")) {
-                Ok(value) => Some(value),
-                Err((error, draft)) => {
-                    fail_agent_task(
-                        tx,
-                        project_id,
-                        task,
-                        instance,
-                        node,
-                        Some((agent_id, agent_version, Some(model_id))),
-                        &format!("结构化输出无效：{error}"),
-                        draft,
-                    )
-                    .await?;
-                    return Ok(());
-                }
-            }
-        }
-        Some(schema) => {
-            let Some(value) = parse_model_json(&output_text) else {
-                fail_agent_task(
-                    tx,
-                    project_id,
-                    task,
-                    instance,
-                    node,
-                    Some((agent_id, agent_version, Some(model_id))),
-                    "结构化输出无效：模型响应不是合法 JSON",
-                    Some(Value::String(output_text.clone())),
-                )
-                .await?;
-                return Ok(());
-            };
-            if let Err(error) = validate_structured(schema, &value) {
-                fail_agent_task(
-                    tx,
-                    project_id,
-                    task,
-                    instance,
-                    node,
-                    Some((agent_id, agent_version, Some(model_id))),
-                    &format!("结构化输出无效：{error}"),
-                    Some(Value::String(output_text.clone())),
-                )
-                .await?;
-                return Ok(());
-            }
-            Some(value)
-        }
-        None => None,
-    };
-    let output_tokens = ((output_text.len()
-        + structured
-            .as_ref()
-            .map(|value| value.to_string().len())
-            .unwrap_or(0))
-        / 4
-        + 1) as i64;
-    let price: Option<(f64, f64, String)> = sqlx::query_as(
-        "SELECT input_price::float8,output_price::float8,currency FROM model_prices
-         WHERE model_id=$1 AND effective_from<=now()
-         ORDER BY effective_from DESC,created_at DESC LIMIT 1",
-    )
-    .bind(model_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let (cost, currency) = match price {
-        Some((input_price, output_price, currency)) => (
-            (input_tokens as f64 / 1000.0) * input_price
-                + (output_tokens as f64 / 1000.0) * output_price,
-            currency,
-        ),
-        None => (0.0, "CNY".to_owned()),
-    };
-
-    let reads_records = def.tools.iter().any(|tool| tool == "read_record");
-    let read_records: Vec<Value> = if reads_records {
-        let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(
-            "SELECT r.id,r.title,r.view_key,r.status FROM instance_records ir
-             JOIN records r ON r.id=ir.record_id
-             WHERE ir.instance_id=$1 AND r.deleted_at IS NULL ORDER BY ir.created_at,ir.id",
-        )
-        .bind(instance.id)
-        .fetch_all(&mut **tx)
-        .await?;
-        rows.into_iter()
-            .map(|(id, title, view_key, status)| {
-                json!({"record_id":id,"title":title,"view_key":view_key,"status":status})
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let mut actions: Vec<String> = Vec::new();
-    if reads_records {
-        actions.push("read_record".to_owned());
-    }
-    let mut job_results: Vec<Value> = Vec::new();
-    if def.tools.iter().any(|tool| tool == "run_job") {
-        let existing: Option<(Uuid, String, Option<Value>, Option<String>)> = sqlx::query_as(
-            "SELECT id,status,result,error FROM jobs
-             WHERE kind='agent_tool' AND payload->>'agent_task_id'=$1
-             ORDER BY created_at DESC,id DESC LIMIT 1",
-        )
-        .bind(task.id.to_string())
-        .fetch_optional(&mut **tx)
-        .await?;
-        match existing {
-            Some((job_id, status, result, _)) if status == "completed" => {
-                actions.push(format!("run_job:{job_id}"));
-                job_results.push(json!({"job_id":job_id,"result":result}));
-            }
-            Some((job_id, status, _, _))
-                if matches!(status.as_str(), "queued" | "leased" | "running") =>
-            {
-                fail_agent_task(
-                    tx,
-                    project_id,
-                    task,
-                    instance,
-                    node,
-                    Some((agent_id, agent_version, Some(model_id))),
-                    &format!("等待执行任务：{job_id}"),
-                    None,
-                )
-                .await?;
-                return Ok(());
-            }
-            Some((job_id, status, _, error)) => {
-                let message = error.unwrap_or_else(|| format!("执行任务状态为 {status}"));
-                fail_agent_task(
-                    tx,
-                    project_id,
-                    task,
-                    instance,
-                    node,
-                    Some((agent_id, agent_version, Some(model_id))),
-                    &format!("执行任务 {job_id} 失败：{message}"),
-                    None,
-                )
-                .await?;
-                return Ok(());
-            }
-            None => {
-                let Some(pool_id) = def.resource_pool_id else {
-                    fail_agent_task(
-                        tx,
-                        project_id,
-                        task,
-                        instance,
-                        node,
-                        Some((agent_id, agent_version, Some(model_id))),
-                        "智能体未配置执行资源池",
-                        None,
-                    )
-                    .await?;
-                    return Ok(());
-                };
-                let active: Option<bool> =
-                    sqlx::query_scalar("SELECT active FROM resource_pools WHERE id=$1")
-                        .bind(pool_id)
-                        .fetch_optional(&mut **tx)
-                        .await?;
-                if active != Some(true) {
-                    fail_agent_task(
-                        tx,
-                        project_id,
-                        task,
-                        instance,
-                        node,
-                        Some((agent_id, agent_version, Some(model_id))),
-                        "执行资源池不存在或已停用",
-                        None,
-                    )
-                    .await?;
-                    return Ok(());
-                }
-                let mut job_payload = def
-                    .job_payload
-                    .as_ref()
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
-                job_payload.insert("agent_task_id".into(), json!(task.id));
-                job_payload.insert("agent_id".into(), json!(agent_id));
-                job_payload.insert("agent_version".into(), json!(agent_version));
-                job_payload.insert("node_key".into(), json!(node.key));
-                job_payload.insert("prompt".into(), json!(def.prompt));
-                job_payload.insert("records".into(), json!(titles));
-                let job_id: Uuid = sqlx::query_scalar(
-                    "INSERT INTO jobs(tenant_id,project_id,pool_id,kind,payload)
-                     VALUES(current_tenant(),$1,$2,'agent_tool',$3) RETURNING id",
-                )
-                .bind(project_id)
-                .bind(pool_id)
-                .bind(Value::Object(job_payload))
-                .fetch_one(&mut **tx)
-                .await?;
-                sqlx::query(
-                    "INSERT INTO job_logs(tenant_id,job_id,message)
-                     VALUES(current_tenant(),$1,'智能体工具任务进入执行队列')",
-                )
-                .bind(job_id)
-                .execute(&mut **tx)
-                .await?;
-                actions.push(format!("run_job_queued:{job_id}"));
-                fail_agent_task(
-                    tx,
-                    project_id,
-                    task,
-                    instance,
-                    node,
-                    Some((agent_id, agent_version, Some(model_id))),
-                    &format!("等待执行任务：{job_id}"),
-                    None,
-                )
-                .await?;
-                return Ok(());
-            }
-        }
-    }
-    let mut created_records: Vec<Uuid> = Vec::new();
-    if def.tools.iter().any(|tool| tool == "create_record") {
-        let mut seen = HashSet::new();
-        for grant in &node.views {
-            if !grant.actions.iter().any(|action| action == "create")
-                || !seen.insert(grant.view.clone())
-            {
-                continue;
-            }
-            let Some(view) = view_for(&loaded.def, &grant.view) else {
-                continue;
-            };
-            let title_source = titles
-                .first()
-                .cloned()
-                .unwrap_or_else(|| agent_name.clone());
-            let title = format!("{}清单", title_source.chars().take(150).collect::<String>());
-            let mut data = Map::new();
-            for field in view.fields.iter().filter(|field| !field.system) {
-                if let Some(default) = &field.default {
-                    data.insert(field.key.clone(), default.clone());
-                }
-            }
-            let record_id: Uuid = sqlx::query_scalar(
-                "INSERT INTO records(tenant_id,project_id,view_key,title,body,data,status,revision,created_by,updated_by)
-                 VALUES(current_tenant(),$1,$2,$3,$4,$5,'draft',1,$6,$6) RETURNING id",
-            )
-            .bind(project_id)
-            .bind(&view.key)
-            .bind(&title)
-            .bind(&output_text)
-            .bind(Value::Object(data))
-            .bind(instance.started_by)
-            .fetch_one(&mut **tx)
-            .await?;
-            sqlx::query(
-                "INSERT INTO record_revisions(tenant_id,project_id,record_id,revision,view_key,title,body,data,parent_id,status,created_by)
-                 SELECT tenant_id,project_id,id,revision,view_key,title,body,data,parent_id,status,created_by FROM records WHERE id=$1",
-            )
-            .bind(record_id)
-            .execute(&mut **tx)
-            .await?;
-            sqlx::query(
-                "INSERT INTO instance_records(tenant_id,project_id,instance_id,record_id,record_revision,kind,node_key,round)
-                 VALUES(current_tenant(),$1,$2,$3,1,'output',$4,$5)
-                 ON CONFLICT DO NOTHING",
-            )
-            .bind(project_id)
-            .bind(instance.id)
-            .bind(record_id)
-            .bind(&task.node_key)
-            .bind(instance.current_round)
-            .execute(&mut **tx)
-            .await?;
-            created_records.push(record_id);
-            actions.push(format!("create_record:{}", view.key));
-        }
-    }
-    let mut updated_records: Vec<Uuid> = Vec::new();
-    if def.tools.iter().any(|tool| tool == "update_record") {
-        let output_excerpt: String = output_text.chars().take(1000).collect();
-        let records = instance_records(tx, project_id, instance.id).await?;
-        let mut seen = HashSet::new();
-        for grant in &node.views {
-            if !grant.actions.iter().any(|action| action == "update")
-                || !seen.insert(grant.view.clone())
-                || view_for(&loaded.def, &grant.view).is_none()
-            {
-                continue;
-            }
-            for record in records
-                .iter()
-                .filter(|record| record.view_key == grant.view)
-            {
-                if grant.scope == "own" && record.created_by != instance.started_by {
-                    continue;
-                }
-                let revision: Option<i32> = sqlx::query_scalar(
-                    "UPDATE records SET body=CASE WHEN body='' THEN $1 ELSE body || E'\\n\\n' || $1 END,
-                       revision=revision+1,updated_by=$2,updated_at=now()
-                     WHERE id=$3 AND project_id=$4 AND deleted_at IS NULL RETURNING revision",
-                )
-                .bind(&output_excerpt)
-                .bind(instance.started_by)
-                .bind(record.record_id)
-                .bind(project_id)
-                .fetch_optional(&mut **tx)
-                .await?;
-                let Some(revision) = revision else {
-                    continue;
-                };
-                sqlx::query(
-                    "INSERT INTO record_revisions(tenant_id,project_id,record_id,revision,view_key,title,body,data,parent_id,status,created_by)
-                     SELECT tenant_id,project_id,id,revision,view_key,title,body,data,parent_id,status,created_by FROM records WHERE id=$1",
-                )
-                .bind(record.record_id)
-                .execute(&mut **tx)
-                .await?;
-                sqlx::query(
-                    "UPDATE instance_records SET record_revision=$1
-                     WHERE project_id=$2 AND instance_id=$3 AND record_id=$4",
-                )
-                .bind(revision)
-                .bind(project_id)
-                .bind(instance.id)
-                .bind(record.record_id)
-                .execute(&mut **tx)
-                .await?;
-                updated_records.push(record.record_id);
-                actions.push(format!("update_record:{}", grant.view));
-            }
-        }
-    }
-    if def.tools.iter().any(|tool| tool == "start_flow") {
-        let source_record = {
-            let records = instance_records(tx, project_id, instance.id).await?;
-            created_records
-                .last()
-                .copied()
-                .or_else(|| records.first().map(|record| record.record_id))
-        };
-        let triggers = loaded.def.triggers.clone();
-        for trigger in triggers {
-            if trigger.kind != "agent"
-                || !trigger.enabled
-                || !trigger
-                    .agents
-                    .iter()
-                    .any(|agent| agent == &agent_id.to_string())
-                || trigger.target_flow == instance.flow_key
-            {
-                continue;
-            }
-            let Some(target_flow) = flow_of(&loaded.def, &trigger.target_flow).cloned() else {
-                continue;
-            };
-            let record_ids =
-                trigger_record_ids(&trigger, source_record.unwrap_or(Uuid::nil()), &target_flow);
-            if target_flow
-                .input
-                .as_ref()
-                .is_some_and(|input| input.required)
-                && record_ids.is_empty()
-            {
-                continue;
-            }
-            let inputs = trigger
-                .inputs
-                .as_ref()
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
-            if begin_instance(
-                tx,
-                &loaded.def,
-                loaded,
-                &target_flow,
-                Some(&trigger.key),
-                "agent",
-                &record_ids,
-                &inputs,
-                instance.started_by,
-            )
-            .await
-            .is_ok()
-            {
-                actions.push(format!("start_flow:{}", trigger.target_flow));
-            }
-        }
-    }
-
     let completion_action = if node
         .views
         .iter()
@@ -4320,140 +6323,195 @@ async fn execute_agent_task(
     {
         "submit"
     } else {
-        ""
+        "complete"
     };
-    let mut affected_records = Vec::new();
-    if !completion_action.is_empty() {
-        let records = instance_records(tx, project_id, instance.id).await?;
-        for record in &records {
-            let allowed = node.views.iter().any(|grant| {
-                grant.view == record.view_key
-                    && grant
-                        .actions
-                        .iter()
-                        .any(|action| action == completion_action)
-                    && match grant.scope.as_str() {
-                        "own" => record.created_by == instance.started_by,
-                        _ => true,
-                    }
-            });
-            if allowed {
-                let status = if completion_action == "approve" {
-                    "approved"
-                } else {
-                    "submitted"
-                };
-                set_record_status(
+    input_text.push_str(&format!(
+        "；办理要求：直接完成实际工作，不要把 JSON 或普通文本当作执行指令。业务副作用使用已授权的 MCP 工具；代码仓库使用 bash 和 Git，按给定 clone_url 克隆到指定 directory，基于 base_commit 工作。可写仓库只提交并推送给定 work_branch，禁止改写或推送其他引用；运行时已配置凭据和提交审计钩子。完成成果后必须调用 mcp__nexora__complete_task，action={completion_action}，summary 说明实际结果；只有工具返回 success=true 才表示成果核验、草稿 PR 和流程推进均已成功"
+    ));
+    // Budget and token limits are checked before dispatching an external model
+    // call; failures after the call are too late to avoid spending the budget.
+    let input_tokens_estimate = (input_text.len() / 4 + 1) as i64;
+    if let Some(max_tokens) = def.limits.max_tokens
+        && input_tokens_estimate > i64::from(max_tokens)
+    {
+        fail_agent_task(
+            tx,
+            project_id,
+            task,
+            instance,
+            node,
+            Some((agent_id, agent_version, Some(model_id))),
+            "超出智能体运行总 Token 预算",
+            None,
+        )
+        .await?;
+        return Ok(());
+    }
+    if let Some(max_cost) = def.limits.max_cost {
+        let spent: f64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(u.cost),0)::float8 FROM usage_entries u
+             JOIN agent_runs r ON r.id=u.agent_run_id WHERE r.agent_id=$1",
+        )
+        .bind(agent_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if spent >= max_cost {
+            fail_agent_task(
+                tx,
+                project_id,
+                task,
+                instance,
+                node,
+                Some((agent_id, agent_version, Some(model_id))),
+                "智能体预算不足",
+                None,
+            )
+            .await?;
+            return Ok(());
+        }
+    }
+    {
+        let runtime_run: Option<WorkflowRuntimeRunRow> = sqlx::query_as(
+            "SELECT r.id,r.status,r.result,r.error_code,r.error_message,r.input_versions
+             FROM agent_runtime_runs r
+             JOIN agent_runtime_threads t ON t.id=r.thread_id
+             WHERE t.origin_kind='workflow_task' AND t.origin_id=$1
+             ORDER BY r.created_at DESC,r.id DESC LIMIT 1",
+        )
+        .bind(task.id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        match runtime_run {
+            Some(run) if run.status == "completed" => {
+                let text = run
+                    .result
+                    .as_ref()
+                    .and_then(|value| value.get("output_text"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                if input_versions_changed(
                     tx,
                     project_id,
-                    instance.id,
-                    record.record_id,
-                    status,
-                    instance.started_by,
+                    &json!({"input_versions": run.input_versions}),
+                )
+                .await?
+                {
+                    fail_agent_task(
+                        tx,
+                        project_id,
+                        task,
+                        instance,
+                        node,
+                        Some((agent_id, agent_version, Some(model_id))),
+                        "输入记录版本已变化",
+                        Some(Value::String(text)),
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                fail_agent_task(
+                    tx,
+                    project_id,
+                    task,
+                    instance,
+                    node,
+                    Some((agent_id, agent_version, Some(model_id))),
+                    "模型运行已结束，但未调用 MCP complete_task，流程未推进",
+                    Some(Value::String(text)),
                 )
                 .await?;
-                affected_records.push(record.record_id);
+                return Ok(());
+            }
+            Some(run) if matches!(run.status.as_str(), "queued" | "starting" | "running") => {
+                // Keep the task pending and its frozen version valid while the
+                // runtime executes MCP tools. A terminal run without an explicit
+                // complete_task call is failed by the branch above.
+                return Ok(());
+            }
+            Some(run) => {
+                let message = run
+                    .error_message
+                    .or(run.error_code)
+                    .unwrap_or_else(|| format!("模型调用状态为 {}", run.status));
+                fail_agent_task(
+                    tx,
+                    project_id,
+                    task,
+                    instance,
+                    node,
+                    Some((agent_id, agent_version, Some(model_id))),
+                    &format!("模型调用 {} 失败：{message}", run.id),
+                    None,
+                )
+                .await?;
+                return Ok(());
+            }
+            None => {
+                let mut mcp = super::agent_runtime::manager_mcp_server();
+                mcp.required = true;
+                mcp.enabled_tools = super::agent::workflow_mcp_tools(&def);
+                let spec = nexora_agent_protocol::RunSpec {
+                    system_prompt: format!(
+                        "你是流程节点的执行智能体。直接完成实际工作，不要只提供建议。业务副作用通过显式 MCP 工具执行；代码读取、修改、提交和推送使用 bash + Git，严格遵守任务包中的逐仓库基线与工作分支。完成后必须调用 mcp__nexora__complete_task，普通文本或 JSON 输出不会推进流程。\n\n{}",
+                        def.prompt
+                    ),
+                    model: nexora_agent_protocol::ModelBinding {
+                        model_id,
+                        display_name: model_name.clone(),
+                    },
+                    environment: nexora_agent_protocol::EnvironmentBinding::Empty,
+                    toolbox: if repository_grants.is_empty() {
+                        vec![]
+                    } else {
+                        super::agent::repository_toolbox()
+                    },
+                    mcp_servers: vec![mcp],
+                    context: nexora_agent_protocol::ContextPolicy {
+                        max_context_chars: (input_text.chars().count() as u32 + 20_000)
+                            .clamp(60_000, 1_000_000),
+                        output_reserve_chars: 8_192,
+                    },
+                    limits: nexora_agent_protocol::RunLimits {
+                        max_tokens: def.limits.max_tokens.map(i64::from),
+                        max_cost: def.limits.max_cost,
+                    },
+                    output: nexora_agent_protocol::OutputSpec {
+                        json_schema: def.output_schema.clone(),
+                    },
+                };
+                super::agent_runtime::create_workflow_run(
+                    tx,
+                    task.id,
+                    &node.name,
+                    instance.started_by,
+                    &input_text,
+                    &spec,
+                    &json!({
+                        "task_version":task.version,
+                        "task_id":task.id,
+                        "agent_id":agent_id,
+                        "agent_version":agent_version.to_string(),
+                        "agent_name":agent_name,
+                        "records":input_versions,
+                        "repository_grants":repository_grants,
+                    }),
+                )
+                .await?;
+                // The runtime now owns the pending task until it either calls
+                // complete_task or reaches a terminal state.
+                return Ok(());
             }
         }
     }
-    let run_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO agent_runs(tenant_id,project_id,agent_id,agent_version,task_id,status,input,output,model_id,created_by)
-         VALUES(current_tenant(),$1,$2,$3,$4,'completed',$5,$6,$7,$8) RETURNING id",
-    )
-    .bind(project_id)
-    .bind(agent_id)
-    .bind(agent_version)
-    .bind(task.id)
-    .bind(json!({"prompt":def.prompt,"records":titles,"node_key":node.key}))
-    .bind(json!({
-        "text":output_text,
-        "model":model_name,
-        "agent":agent_name,
-        "knowledge":knowledge_refs,
-        "structured":structured,
-        "actions":actions,
-        "read_records":read_records,
-        "job_results":job_results,
-        "created_records":created_records,
-        "updated_records":updated_records,
-        "affected_records":affected_records
-    }))
-    .bind(model_id)
-    .bind(instance.started_by)
-    .fetch_one(&mut **tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO usage_entries(tenant_id,project_id,agent_run_id,model_id,input_tokens,output_tokens,cost,currency,receipt_key)
-         VALUES(current_tenant(),$1,$2,$3,$4,$5,$6::numeric,$7,$8)
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(project_id)
-    .bind(run_id)
-    .bind(model_id)
-    .bind(input_tokens as i32)
-    .bind(output_tokens as i32)
-    .bind(format!("{cost:.6}"))
-    .bind(&currency)
-    .bind(format!("task:{}:{}", task.id, task.version))
-    .execute(&mut **tx)
-    .await?;
-    let updated: Option<i32> = sqlx::query_scalar(
-        "UPDATE tasks SET status='completed',version=version+1,updated_at=now(),
-           completed_at=now(),completed_by=$1,action=$2
-         WHERE id=$3 AND version=$4 AND status='pending' RETURNING version",
-    )
-    .bind(instance.started_by)
-    .bind(if completion_action.is_empty() {
-        "agent_complete"
-    } else {
-        completion_action
-    })
-    .bind(task.id)
-    .bind(task.version)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some(_version) = updated else {
-        return Err(Error::new(
-            StatusCode::CONFLICT,
-            "conflict",
-            "智能体任务状态已变化",
-        ));
-    };
-    let action_name = if completion_action.is_empty() {
-        "agent_complete".to_owned()
-    } else {
-        format!("agent_{completion_action}")
-    };
-    sqlx::query(
-        "INSERT INTO task_actions(tenant_id,project_id,instance_id,task_id,actor_membership_id,action,response)
-         VALUES(current_tenant(),$1,$2,$3,$4,$5,$6)",
-    )
-    .bind(project_id)
-    .bind(instance.id)
-    .bind(task.id)
-    .bind(instance.started_by)
-    .bind(&action_name)
-    .bind(json!({"agent_run_id":run_id,"records":created_records,"affected_records":affected_records}))
-    .execute(&mut **tx)
-    .await?;
-    let _ = advance_node(
-        tx,
-        project_id,
-        loaded,
-        instance,
-        flow,
-        task.node_run_id,
-        node,
-        instance.started_by,
-    )
-    .await?;
-    if instance.status == "completed" {
-        notify_instance_completed(tx, project_id, instance.id).await?;
-    }
-    Ok(())
 }
 
-pub(super) async fn run_agent_tasks(tx: &mut Tx, project_id: Uuid, loaded: &Loaded) -> Result<()> {
+pub(super) async fn run_agent_tasks(
+    tx: &mut Tx,
+    project_id: Uuid,
+    loaded: &Loaded,
+    git_root: &FsPath,
+) -> Result<()> {
     for _ in 0..50 {
         let pending: Vec<(Uuid, Uuid)> = sqlx::query_as(
             "SELECT t.id,t.instance_id FROM tasks t
@@ -4478,8 +6536,8 @@ pub(super) async fn run_agent_tasks(tx: &mut Tx, project_id: Uuid, loaded: &Load
                 continue;
             };
             let instance: Option<InstanceRow> = sqlx::query_as(
-                "SELECT id,project_id,flow_key,flow_name,definition,inputs,status,current_node,
-                   current_round,started_by,trigger_key,trigger_type,created_at,updated_at,completed_at
+                "SELECT id,project_id,flow_key,flow_name,range_key,range_name,definition,inputs,status,current_node,
+                   current_round,started_by,trigger_key,trigger_type,exit_reached,blocked_reason,created_at,updated_at,completed_at
                  FROM flow_instances WHERE id=$1 AND project_id=$2 AND status='running'",
             )
             .bind(instance_id)
@@ -4502,8 +6560,26 @@ pub(super) async fn run_agent_tasks(tx: &mut Tx, project_id: Uuid, loaded: &Load
             {
                 continue;
             }
-            execute_agent_task(tx, project_id, loaded, &task, &mut instance, &flow, &node).await?;
-            processed = true;
+            execute_agent_task(
+                tx,
+                project_id,
+                loaded,
+                &task,
+                &mut instance,
+                &flow,
+                &node,
+                git_root,
+            )
+            .await?;
+            let changed: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1
+                               AND (status<>'pending' OR version<>$2))",
+            )
+            .bind(task_id)
+            .bind(task.version)
+            .fetch_one(&mut **tx)
+            .await?;
+            processed |= changed;
         }
         if !processed {
             break;
@@ -4521,6 +6597,7 @@ async fn advance_node(
     flow: &FlowDef,
     node_run_id: Uuid,
     node: &NodeDef,
+    action: &str,
     actor: Uuid,
 ) -> Result<Vec<Uuid>> {
     let updated = sqlx::query(
@@ -4533,40 +6610,71 @@ async fn advance_node(
     if updated == 0 {
         return Ok(vec![]);
     }
+    let range = effective_range(flow, &instance.range_key)?;
     let mut task_ids = Vec::new();
-    let outgoing: Vec<&EdgeDef> = flow
-        .edges
-        .iter()
-        .filter(|edge| edge.from == node.key && edge.kind != "return")
-        .collect();
-    if outgoing.iter().any(|edge| edge.kind == "parallel") {
-        for edge in outgoing.iter().filter(|edge| edge.kind == "parallel") {
-            start_branch(
-                tx,
-                project_id,
-                instance,
-                flow,
-                &edge.to,
-                instance.current_round,
-                &mut task_ids,
-            )
+    if range.is_exit(node, action) {
+        // A range exit ends only this branch; parallel siblings keep running.
+        sqlx::query("UPDATE flow_instances SET exit_reached=true,updated_at=now() WHERE id=$1")
+            .bind(instance.id)
+            .execute(&mut **tx)
             .await?;
-        }
-    } else if let Some(edge) = flow_next_with_context(tx, &loaded.def, instance, flow, node).await?
-    {
-        if edge.kind == "wait" {
-            create_wait(tx, project_id, instance, node, &edge, actor).await?;
-        } else if edge.kind == "subflow" {
-            start_subflow(tx, project_id, loaded, instance, node, &edge, actor).await?;
-        } else {
-            start_branch(
+        instance.exit_reached = true;
+        apply_range_result(tx, project_id, loaded, flow, instance, &range, action).await?;
+    } else {
+        let outgoing: Vec<&EdgeDef> = flow
+            .edges
+            .iter()
+            .filter(|edge| edge.from == node.key && edge.kind != "return")
+            .collect();
+        if outgoing.iter().any(|edge| edge.kind == "parallel") {
+            for edge in outgoing.iter().filter(|edge| edge.kind == "parallel") {
+                if !range.allows_node(&edge.to) {
+                    mark_blocked(tx, instance, &format!("并行分支越过运行范围：{}", edge.to))
+                        .await?;
+                    continue;
+                }
+                start_branch(
+                    tx,
+                    project_id,
+                    instance,
+                    flow,
+                    &edge.to,
+                    instance.current_round,
+                    &mut task_ids,
+                )
+                .await?;
+            }
+        } else if let Some(edge) =
+            flow_next_with_context(tx, &loaded.def, instance, flow, node, &range).await?
+        {
+            if !range.allows_node(&edge.to) {
+                mark_blocked(
+                    tx,
+                    instance,
+                    &format!("节点 {} 的下一节点 {} 不在运行范围内", node.key, edge.to),
+                )
+                .await?;
+            } else if edge.kind == "wait" {
+                create_wait(tx, project_id, instance, node, &edge, actor).await?;
+            } else if edge.kind == "subflow" {
+                start_subflow(tx, project_id, loaded, instance, node, &edge, actor).await?;
+            } else {
+                start_branch(
+                    tx,
+                    project_id,
+                    instance,
+                    flow,
+                    &edge.to,
+                    instance.current_round,
+                    &mut task_ids,
+                )
+                .await?;
+            }
+        } else if !node.terminal {
+            mark_blocked(
                 tx,
-                project_id,
                 instance,
-                flow,
-                &edge.to,
-                instance.current_round,
-                &mut task_ids,
+                &format!("节点 {} 没有可用的后继路径", node.key),
             )
             .await?;
         }
@@ -4576,6 +6684,147 @@ async fn advance_node(
         notify_instance_completed(tx, project_id, instance.id).await?;
     }
     Ok(task_ids)
+}
+
+async fn mark_blocked(tx: &mut Tx, instance: &mut InstanceRow, reason: &str) -> Result<()> {
+    sqlx::query("UPDATE flow_instances SET blocked_reason=$1,updated_at=now() WHERE id=$2")
+        .bind(reason)
+        .bind(instance.id)
+        .execute(&mut **tx)
+        .await?;
+    instance.blocked_reason = Some(reason.to_owned());
+    Ok(())
+}
+
+/// Applies the declared result mapping of a local range after its exit action
+/// succeeds. A mapping is either one object or an array of objects with
+/// `view`, `field` and `value` (an optional `record_id` narrows the target).
+async fn apply_range_result(
+    tx: &mut Tx,
+    project_id: Uuid,
+    loaded: &Loaded,
+    flow: &FlowDef,
+    instance: &InstanceRow,
+    range: &EffectiveRange,
+    action: &str,
+) -> Result<()> {
+    let Some(result) = range.result.as_ref() else {
+        return Ok(());
+    };
+    if result.is_null() {
+        return Ok(());
+    }
+    let updates: Vec<Value> = match result {
+        Value::Array(items) => items.clone(),
+        Value::Object(map) => match map.get("updates") {
+            Some(Value::Array(items)) => items.clone(),
+            Some(_) => return Err(Error::invalid("结果写回映射的 updates 必须是数组")),
+            None => vec![result.clone()],
+        },
+        _ => return Err(Error::invalid("结果写回映射必须是对象或数组")),
+    };
+    for update in updates {
+        let Some(map) = update.as_object() else {
+            return Err(Error::invalid("结果写回项必须是对象"));
+        };
+        if let Some(expected) = map.get("action").and_then(Value::as_str)
+            && expected != action
+        {
+            continue;
+        }
+        let Some(view_key) = map.get("view").and_then(Value::as_str) else {
+            return Err(Error::invalid("结果写回项缺少视图"));
+        };
+        let Some(field_key) = map.get("field").and_then(Value::as_str) else {
+            return Err(Error::invalid("结果写回项缺少字段"));
+        };
+        let Some(value) = map.get("value") else {
+            return Err(Error::invalid("结果写回项缺少值"));
+        };
+        let Some(view) = loaded.def.views.iter().find(|view| view.key == view_key) else {
+            return Err(Error::invalid("结果写回视图不存在"));
+        };
+        if !flow
+            .nodes
+            .iter()
+            .filter(|node| range.nodes.contains(&node.key))
+            .any(|node| {
+                node.views.iter().any(|grant| {
+                    grant.view == view_key && grant.actions.iter().any(|a| a == "update")
+                })
+            })
+        {
+            return Err(Error::invalid("结果写回视图未被范围内节点授权修改"));
+        }
+        let Some(field) = view
+            .fields
+            .iter()
+            .find(|field| field.key == field_key && !field.system)
+        else {
+            return Err(Error::invalid("结果写回只能写入自定义字段"));
+        };
+        if let Some(message) = field_value_error(field, value) {
+            return Err(Error::detail(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_input",
+                "结果写回字段校验失败",
+                json!({ "field_errors": [{ "path": field_key, "message": message }] }),
+            ));
+        }
+        let target_id = match map.get("record_id").and_then(Value::as_str) {
+            Some(text) => {
+                Some(Uuid::parse_str(text).map_err(|_| Error::invalid("结果写回记录标识无效"))?)
+            }
+            None => None,
+        };
+        let rows: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT ir.record_id FROM instance_records ir
+             JOIN records r ON r.id=ir.record_id
+             WHERE ir.instance_id=$1 AND ir.project_id=$2 AND r.view_key=$3
+               AND r.deleted_at IS NULL
+               AND ($4::uuid IS NULL OR ir.record_id=$4)
+             ORDER BY ir.created_at,ir.id",
+        )
+        .bind(instance.id)
+        .bind(project_id)
+        .bind(view_key)
+        .bind(target_id)
+        .fetch_all(&mut **tx)
+        .await?;
+        for record_id in rows {
+            let current: Option<(Value, i32)> = sqlx::query_as(
+                "SELECT data,revision FROM records
+                 WHERE id=$1 AND project_id=$2 AND deleted_at IS NULL FOR UPDATE",
+            )
+            .bind(record_id)
+            .bind(project_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+            let Some((current, expected)) = current else {
+                continue;
+            };
+            let mut data = current.as_object().cloned().unwrap_or_default();
+            data.insert(field_key.to_owned(), value.clone());
+            let revision = super::record_service::Writer {
+                project: project_id,
+                member: instance.started_by,
+                run: None,
+            }
+            .update(tx, record_id, expected, view, &mut data, Default::default())
+            .await?;
+            sqlx::query(
+                "UPDATE instance_records SET record_revision=$1
+                 WHERE project_id=$2 AND instance_id=$3 AND record_id=$4",
+            )
+            .bind(revision)
+            .bind(project_id)
+            .bind(instance.id)
+            .bind(record_id)
+            .execute(&mut **tx)
+            .await?;
+        }
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4609,9 +6858,358 @@ async fn record_action(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn perform_task_completion(
+    tx: &mut Tx,
+    project_id: Uuid,
+    task_id: Uuid,
+    member: Uuid,
+    admin: bool,
+    request_id: Uuid,
+    input: &TaskActionInput,
+    idempotency_key: Option<&str>,
+    git_root: &FsPath,
+) -> Result<TaskActionResult> {
+    perform_task_completion_inner(
+        tx,
+        project_id,
+        task_id,
+        member,
+        admin,
+        request_id,
+        input,
+        idempotency_key,
+        git_root,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn perform_task_completion_inner(
+    tx: &mut Tx,
+    project_id: Uuid,
+    task_id: Uuid,
+    member: Uuid,
+    admin: bool,
+    request_id: Uuid,
+    input: &TaskActionInput,
+    idempotency_key: Option<&str>,
+    git_root: &FsPath,
+    agent_run_id: Option<Uuid>,
+) -> Result<TaskActionResult> {
+    let loaded = load(tx, member, admin, project_id)
+        .await?
+        .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not_found", "项目不存在"))?;
+    if loaded.row.archived {
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "项目已归档，只读",
+        ));
+    }
+    let Some((task, mut instance)) = load_task(tx, project_id, task_id).await? else {
+        return Err(Error::new(StatusCode::NOT_FOUND, "not_found", "任务不存在"));
+    };
+    if instance.status != "running" {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            "流程实例已结束",
+        ));
+    }
+    if task.version != input.expected_task_version {
+        return Err(Error::detail(
+            StatusCode::CONFLICT,
+            "conflict",
+            "任务已被处理或版本已变化",
+            json!({ "current_task_version": task.version, "task_status": task.status }),
+        ));
+    }
+    let flow = flow_from_instance(&instance)?;
+    let node = node_of(&flow, &task.node_key)
+        .cloned()
+        .ok_or_else(|| Error::invalid("任务节点不存在"))?;
+    let role = loaded.role.clone();
+    let action = input.action.as_str();
+    if !matches!(action, "submit" | "return" | "approve")
+        && !(action == "agent_complete" && agent_run_id.is_some())
+    {
+        return Err(Error::invalid("不是任务完成动作"));
+    }
+    let input_json = serde_json::to_string(input).unwrap_or_default();
+    let mut response = TaskActionResult {
+        request_id,
+        task_id,
+        task_version: task.version,
+        status: task.status.clone(),
+        instance_id: instance.id,
+        instance_status: instance.status.clone(),
+        current_node: instance.current_node.clone(),
+        next_task_ids: vec![],
+        record_ids: vec![],
+    };
+
+    let agent_allowed = agent_run_id.is_some()
+        && task.assignee_membership_id.is_none()
+        && node
+            .executor
+            .as_ref()
+            .is_some_and(|executor| executor.kind == "agent");
+    if !agent_allowed && !can_operate(&task, &node, &role, member, admin) {
+        if task.mode == "claim" && task.assignee_membership_id.is_none() {
+            return Err(Error::new(StatusCode::CONFLICT, "conflict", "请先认领任务"));
+        }
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "当前账号没有此权限",
+        ));
+    }
+    let records = instance_records(tx, project_id, instance.id).await?;
+    let mut targets: Vec<InstanceRecordRow> = Vec::new();
+    if let Some(record_id) = input.record_id {
+        let Some(record) = records.iter().find(|r| r.record_id == record_id) else {
+            return Err(Error::invalid("记录不在此流程实例中"));
+        };
+        if !record_target_allowed(&node, &loaded.def, &role, record, action, member) {
+            return Err(Error::new(
+                StatusCode::FORBIDDEN,
+                "forbidden",
+                "当前账号没有此权限",
+            ));
+        }
+        targets.push(record.clone());
+    } else {
+        for record in &records {
+            if record_target_allowed(&node, &loaded.def, &role, record, action, member) {
+                targets.push(record.clone());
+            }
+        }
+    }
+    if targets.is_empty() && action != "agent_complete" {
+        return Err(Error::detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_input",
+            "当前任务没有可操作的记录",
+            json!({ "blockers": [{"message":"当前节点或视图权限不允许该操作"}] }),
+        ));
+    }
+    if let Some(expected) = input.expected_record_revision {
+        if targets.len() != 1 {
+            return Err(Error::invalid("存在多条记录时请指定记录标识"));
+        }
+        if targets[0].revision != expected {
+            return Err(Error::detail(
+                StatusCode::CONFLICT,
+                "conflict",
+                "记录版本已变化，请对比后重试",
+                json!({ "current_revision": targets[0].revision }),
+            ));
+        }
+    }
+    if action == "approve" {
+        for record in &targets {
+            let blockers = super::policy::approval_blockers(
+                tx,
+                &instance.definition,
+                project_id,
+                record.record_id,
+                &task.node_key,
+            )
+            .await?;
+            if !blockers.is_empty() {
+                return Err(Error::detail(
+                    StatusCode::CONFLICT,
+                    "conflict",
+                    "阶段审批条件未满足",
+                    json!({"record_id":record.record_id,"blockers":blockers}),
+                ));
+            }
+        }
+    }
+    let blockers =
+        super::policy::evidence_blockers(tx, &node, action, project_id, instance.id).await?;
+    if !blockers.is_empty() {
+        return Err(Error::detail(
+            StatusCode::CONFLICT,
+            "hosted_evidence_blocked",
+            "托管代码证据未满足，未创建下游任务",
+            json!({"instance_id":instance.id,"node_key":task.node_key,"blockers":blockers}),
+        ));
+    }
+    if action == "return" {
+        let target_key = input
+            .target_node_key
+            .clone()
+            .ok_or_else(|| Error::invalid("退回需要选择目标节点"))?;
+        let range = effective_range(&flow, &instance.range_key)?;
+        if node_of(&flow, &target_key).is_none() {
+            return Err(Error::invalid("退回目标节点不存在"));
+        }
+        if !range.allows_node(&target_key) {
+            return Err(Error::detail(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "out_of_range",
+                "退回目标不在当前运行范围内",
+                json!({ "target_node_key": target_key, "range_key": range.key }),
+            ));
+        }
+        if !flow
+            .edges
+            .iter()
+            .any(|e| e.from == node.key && e.to == target_key && e.kind == "return")
+        {
+            return Err(Error::invalid("当前节点不能退回到该目标"));
+        }
+        if input.reason.as_deref().unwrap_or("").trim().is_empty() {
+            return Err(Error::invalid("退回需要填写原因"));
+        }
+        response.current_node = Some(target_key.clone());
+    }
+    let new_status = match action {
+        "approve" => "approved",
+        "return" => "returned",
+        _ => "submitted",
+    };
+    let mut record_ids = Vec::new();
+    for record in &targets {
+        set_record_status(
+            tx,
+            project_id,
+            instance.id,
+            record.record_id,
+            new_status,
+            member,
+        )
+        .await?;
+        record_ids.push(record.record_id);
+    }
+    response.record_ids = record_ids;
+    let version: Option<i32> = sqlx::query_scalar(
+        "UPDATE tasks SET status='completed',version=version+1,updated_at=now(),
+           completed_at=now(),completed_by=$1,action=$2
+         WHERE id=$3 AND version=$4 AND status IN ('pending','claimed')
+         RETURNING version",
+    )
+    .bind(member)
+    .bind(action)
+    .bind(task_id)
+    .bind(task.version)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(version) = version else {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            "任务已被处理或版本已变化",
+        ));
+    };
+    response.task_version = version;
+    response.status = "completed".into();
+    if action == "return" {
+        let target_key = input.target_node_key.clone().unwrap();
+        sqlx::query(
+            "UPDATE tasks SET status='cancelled',version=version+1,updated_at=now()
+             WHERE node_run_id=$1 AND id<>$2 AND status IN ('pending','claimed')",
+        )
+        .bind(task.node_run_id)
+        .bind(task_id)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "UPDATE node_runs SET status='returned',completed_at=now() WHERE id=$1 AND status='active'",
+        )
+        .bind(task.node_run_id)
+        .execute(&mut **tx)
+        .await?;
+        let range = effective_range(&flow, &instance.range_key)?;
+        let path = path_between(&flow, &target_key, &node.key, &range);
+        sqlx::query(
+            "UPDATE node_runs SET status='superseded'
+             WHERE instance_id=$1 AND node_key=ANY($2) AND status='completed'",
+        )
+        .bind(instance.id)
+        .bind(&path)
+        .execute(&mut **tx)
+        .await?;
+        let next_round = instance.current_round + 1;
+        let target_node = node_of(&flow, &target_key).unwrap();
+        let (_, next_ids) =
+            start_node(tx, project_id, instance.id, target_node, next_round).await?;
+        let active: Option<String> = sqlx::query_scalar(
+            "SELECT node_key FROM node_runs WHERE instance_id=$1 AND status='active'
+             ORDER BY created_at,id LIMIT 1",
+        )
+        .bind(instance.id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let current = active.unwrap_or_else(|| target_key.clone());
+        sqlx::query(
+            "UPDATE flow_instances SET current_node=$1,current_round=$2,updated_at=now() WHERE id=$3",
+        )
+        .bind(&current)
+        .bind(next_round)
+        .bind(instance.id)
+        .execute(&mut **tx)
+        .await?;
+        instance.current_node = Some(current.clone());
+        instance.current_round = next_round;
+        response.current_node = Some(current);
+        response.next_task_ids = next_ids;
+        response.instance_status = "running".into();
+    } else {
+        let should_advance = if task.mode == "countersign" {
+            let remaining: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM tasks WHERE node_run_id=$1 AND status IN ('pending','claimed')",
+            )
+            .bind(task.node_run_id)
+            .fetch_one(&mut **tx)
+            .await?;
+            remaining == 0
+        } else {
+            true
+        };
+        if should_advance {
+            let next_ids = advance_node(
+                tx,
+                project_id,
+                &loaded,
+                &mut instance,
+                &flow,
+                task.node_run_id,
+                &node,
+                action,
+                member,
+            )
+            .await?;
+            response.next_task_ids = next_ids;
+        }
+        response.current_node = instance.current_node.clone();
+        response.instance_status = instance.status.clone();
+    }
+    run_agent_tasks(tx, project_id, &loaded, git_root).await?;
+    reload_instance(tx, &mut instance).await?;
+    response.current_node = instance.current_node.clone();
+    response.instance_status = instance.status.clone();
+    record_action(
+        tx,
+        &instance,
+        task_id,
+        member,
+        input,
+        &input_json,
+        idempotency_key,
+        &response,
+    )
+    .await?;
+    Ok(response)
+}
+
 #[utoipa::path(post,path="/projects/{id}/tasks/{task}/actions",request_body=TaskActionInput,responses((status=200,body=TaskActionResult),(status=403),(status=409),(status=422)))]
 async fn task_action(
     mut a: Auth,
+    State(app): State<App>,
     Path((project_id, task_id)): Path<(Uuid, Uuid)>,
     headers: HeaderMap,
     Json(input): Json<TaskActionInput>,
@@ -4817,284 +7415,17 @@ async fn task_action(
             Ok(Json(response))
         }
         action @ ("submit" | "return" | "approve") => {
-            if !can_operate(&task, &node, &role, a.member, a.admin) {
-                if task.mode == "claim" && task.assignee_membership_id.is_none() {
-                    return Err(Error::new(StatusCode::CONFLICT, "conflict", "请先认领任务"));
-                }
-                return a.deny("tasks.action", &task_id.to_string()).await;
-            }
-            let records = instance_records(&mut a.tx, project_id, instance.id).await?;
-            let mut targets: Vec<InstanceRecordRow> = Vec::new();
-            if let Some(record_id) = input.record_id {
-                let Some(record) = records.iter().find(|r| r.record_id == record_id) else {
-                    return Err(Error::invalid("记录不在此流程实例中"));
-                };
-                if !record_target_allowed(&node, &loaded.def, &role, record, action, a.member) {
-                    return a.deny("tasks.action", &record_id.to_string()).await;
-                }
-                targets.push(record.clone());
-            } else {
-                for record in &records {
-                    if record_target_allowed(&node, &loaded.def, &role, record, action, a.member) {
-                        targets.push(record.clone());
-                    }
-                }
-            }
-            if targets.is_empty() {
-                return Err(Error::detail(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "invalid_input",
-                    "当前任务没有可操作的记录",
-                    json!({ "blockers": [{"message":"当前节点或视图权限不允许该操作"}] }),
-                ));
-            }
-            if let Some(expected) = input.expected_record_revision {
-                if targets.len() != 1 {
-                    return Err(Error::invalid("存在多条记录时请指定记录标识"));
-                }
-                if targets[0].revision != expected {
-                    return Err(Error::detail(
-                        StatusCode::CONFLICT,
-                        "conflict",
-                        "记录版本已变化，请对比后重试",
-                        json!({ "current_revision": targets[0].revision }),
-                    ));
-                }
-            }
-            if action == "approve" {
-                for record in &targets {
-                    let blockers =
-                        release_approval_blockers(&mut a.tx, &loaded, project_id, record.record_id)
-                            .await?;
-                    if !blockers.is_empty() {
-                        return Err(Error::detail(
-                            StatusCode::CONFLICT,
-                            "conflict",
-                            "验证与发布放行条件未满足",
-                            json!({"record_id":record.record_id,"blockers":blockers}),
-                        ));
-                    }
-                    let blockers =
-                        change_approval_blockers(&mut a.tx, &loaded, project_id, record.record_id)
-                            .await?;
-                    if !blockers.is_empty() {
-                        return Err(Error::detail(
-                            StatusCode::CONFLICT,
-                            "conflict",
-                            "变更审批条件未满足",
-                            json!({"record_id":record.record_id,"blockers":blockers}),
-                        ));
-                    }
-                    let blockers = requirement_approval_blockers(
-                        &mut a.tx,
-                        &loaded,
-                        project_id,
-                        record.record_id,
-                    )
-                    .await?;
-                    if !blockers.is_empty() {
-                        return Err(Error::detail(
-                            StatusCode::CONFLICT,
-                            "conflict",
-                            "需求审批条件未满足",
-                            json!({"record_id":record.record_id,"blockers":blockers}),
-                        ));
-                    }
-                    let blockers = acceptance_approval_blockers(
-                        &mut a.tx,
-                        &loaded,
-                        project_id,
-                        record.record_id,
-                    )
-                    .await?;
-                    if !blockers.is_empty() {
-                        return Err(Error::detail(
-                            StatusCode::CONFLICT,
-                            "conflict",
-                            "验收审批条件未满足",
-                            json!({"record_id":record.record_id,"blockers":blockers}),
-                        ));
-                    }
-                    let blockers = stage_approval_blockers(
-                        &mut a.tx,
-                        &loaded,
-                        project_id,
-                        record.record_id,
-                        &task.node_key,
-                    )
-                    .await?;
-                    if !blockers.is_empty() {
-                        return Err(Error::detail(
-                            StatusCode::CONFLICT,
-                            "conflict",
-                            "阶段审批条件未满足",
-                            json!({"record_id":record.record_id,"blockers":blockers}),
-                        ));
-                    }
-                    sign_acceptance_record(&mut a.tx, &loaded, project_id, record.record_id)
-                        .await?;
-                    trigger_payment_nodes(
-                        &mut a.tx,
-                        &loaded,
-                        project_id,
-                        record.record_id,
-                        a.member,
-                    )
-                    .await?;
-                }
-            }
-            if action == "return" {
-                let target_key = input
-                    .target_node_key
-                    .clone()
-                    .ok_or_else(|| Error::invalid("退回需要选择目标节点"))?;
-                if node_of(&flow, &target_key).is_none() {
-                    return Err(Error::invalid("退回目标节点不存在"));
-                }
-                if !flow
-                    .edges
-                    .iter()
-                    .any(|e| e.from == node.key && e.to == target_key && e.kind == "return")
-                {
-                    return Err(Error::invalid("当前节点不能退回到该目标"));
-                }
-                if input.reason.as_deref().unwrap_or("").trim().is_empty() {
-                    return Err(Error::invalid("退回需要填写原因"));
-                }
-                response.current_node = Some(target_key.clone());
-            }
-            let new_status = match action {
-                "approve" => "approved",
-                "return" => "returned",
-                _ => "submitted",
-            };
-            let mut record_ids = Vec::new();
-            for record in &targets {
-                set_record_status(
-                    &mut a.tx,
-                    project_id,
-                    instance.id,
-                    record.record_id,
-                    new_status,
-                    a.member,
-                )
-                .await?;
-                record_ids.push(record.record_id);
-            }
-            response.record_ids = record_ids;
-            let version: Option<i32> = sqlx::query_scalar(
-                "UPDATE tasks SET status='completed',version=version+1,updated_at=now(),
-                   completed_at=now(),completed_by=$1,action=$2
-                 WHERE id=$3 AND version=$4 AND status IN ('pending','claimed')
-                 RETURNING version",
-            )
-            .bind(a.member)
-            .bind(action)
-            .bind(task_id)
-            .bind(task.version)
-            .fetch_optional(&mut *a.tx)
-            .await?;
-            let Some(version) = version else {
-                return Err(Error::new(
-                    StatusCode::CONFLICT,
-                    "conflict",
-                    "任务已被处理或版本已变化",
-                ));
-            };
-            response.task_version = version;
-            response.status = "completed".into();
-            if action == "return" {
-                let target_key = input.target_node_key.clone().unwrap();
-                sqlx::query(
-                    "UPDATE tasks SET status='cancelled',version=version+1,updated_at=now()
-                     WHERE node_run_id=$1 AND id<>$2 AND status IN ('pending','claimed')",
-                )
-                .bind(task.node_run_id)
-                .bind(task_id)
-                .execute(&mut *a.tx)
-                .await?;
-                sqlx::query(
-                    "UPDATE node_runs SET status='returned',completed_at=now() WHERE id=$1 AND status='active'",
-                )
-                .bind(task.node_run_id)
-                .execute(&mut *a.tx)
-                .await?;
-                let path = path_between(&flow, &target_key, &node.key);
-                sqlx::query(
-                    "UPDATE node_runs SET status='superseded'
-                     WHERE instance_id=$1 AND node_key=ANY($2) AND status='completed'",
-                )
-                .bind(instance.id)
-                .bind(&path)
-                .execute(&mut *a.tx)
-                .await?;
-                let next_round = instance.current_round + 1;
-                let target_node = node_of(&flow, &target_key).unwrap();
-                let (_, next_ids) =
-                    start_node(&mut a.tx, project_id, instance.id, target_node, next_round).await?;
-                let active: Option<String> = sqlx::query_scalar(
-                    "SELECT node_key FROM node_runs WHERE instance_id=$1 AND status='active'
-                     ORDER BY created_at,id LIMIT 1",
-                )
-                .bind(instance.id)
-                .fetch_optional(&mut *a.tx)
-                .await?;
-                let current = active.unwrap_or_else(|| target_key.clone());
-                sqlx::query(
-                    "UPDATE flow_instances SET current_node=$1,current_round=$2,updated_at=now() WHERE id=$3",
-                )
-                .bind(&current)
-                .bind(next_round)
-                .bind(instance.id)
-                .execute(&mut *a.tx)
-                .await?;
-                instance.current_node = Some(current.clone());
-                instance.current_round = next_round;
-                response.current_node = Some(current);
-                response.next_task_ids = next_ids;
-                response.instance_status = "running".into();
-            } else {
-                let should_advance = if task.mode == "countersign" {
-                    let remaining: i64 = sqlx::query_scalar(
-                        "SELECT count(*) FROM tasks WHERE node_run_id=$1 AND status IN ('pending','claimed')",
-                    )
-                    .bind(task.node_run_id)
-                    .fetch_one(&mut *a.tx)
-                    .await?;
-                    remaining == 0
-                } else {
-                    true
-                };
-                if should_advance {
-                    let next_ids = advance_node(
-                        &mut a.tx,
-                        project_id,
-                        &loaded,
-                        &mut instance,
-                        &flow,
-                        task.node_run_id,
-                        &node,
-                        a.member,
-                    )
-                    .await?;
-                    response.next_task_ids = next_ids;
-                }
-                response.current_node = instance.current_node.clone();
-                response.instance_status = instance.status.clone();
-            }
-            run_agent_tasks(&mut a.tx, project_id, &loaded).await?;
-            reload_instance(&mut a.tx, &mut instance).await?;
-            response.current_node = instance.current_node.clone();
-            response.instance_status = instance.status.clone();
-            record_action(
+            let request_id = a.request_id();
+            let response = perform_task_completion(
                 &mut a.tx,
-                &instance,
+                project_id,
                 task_id,
                 a.member,
+                a.admin,
+                request_id,
                 &input,
-                &input_json,
                 idempotency_key.as_deref(),
-                &response,
+                app.git_root(),
             )
             .await?;
             a.finish_id("tasks.action", format!("{project_id}/{task_id} {action}"))
@@ -5176,28 +7507,14 @@ async fn task_action(
                     "任务已被处理或版本已变化",
                 ));
             };
-            let requeued: Option<Uuid> = sqlx::query_scalar(
-                "UPDATE jobs SET status='queued',attempts=0,error=NULL,lease_token=NULL,
-                   lease_expires_at=NULL,started_at=NULL,completed_at=NULL,updated_at=now()
-                 WHERE id=(
-                   SELECT id FROM jobs
-                   WHERE kind='agent_model' AND payload->>'agent_task_id'=$1 AND status='failed'
-                   ORDER BY created_at DESC,id DESC LIMIT 1
-                 ) AND status='failed' RETURNING id",
-            )
-            .bind(task_id.to_string())
-            .fetch_optional(&mut *a.tx)
-            .await?;
-            if let Some(job_id) = requeued {
-                sqlx::query(
-                    "INSERT INTO job_logs(tenant_id,job_id,message)
-                     VALUES(current_tenant(),$1,'任务重试：模型调用重新入队')",
-                )
-                .bind(job_id)
+            // An explicit retry starts a new workspace attempt with a fresh
+            // authorization and input snapshot. Automatic model-call resume
+            // does not come through this branch and keeps its frozen snapshot.
+            sqlx::query("DELETE FROM workspace_task_bindings WHERE task_id=$1")
+                .bind(task_id)
                 .execute(&mut *a.tx)
                 .await?;
-            }
-            run_agent_tasks(&mut a.tx, project_id, &loaded).await?;
+            run_agent_tasks(&mut a.tx, project_id, &loaded, app.git_root()).await?;
             let final_task: Option<(String, i32)> =
                 sqlx::query_as("SELECT status,version FROM tasks WHERE id=$1")
                     .bind(task_id)
@@ -5281,8 +7598,18 @@ async fn flow_check(
     let loaded = load(&mut a.tx, a.member, a.admin, project_id)
         .await?
         .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not_found", "项目不存在"))?;
-    let Some(flow) = flow_of(&loaded.def, &key) else {
-        return Err(Error::new(StatusCode::NOT_FOUND, "not_found", "流程不存在"));
+    let Some(flow) = flow_of(&loaded.def, &key).or_else(|| {
+        loaded
+            .def
+            .flows
+            .iter()
+            .find(|flow| flow.ranges.iter().any(|range| range.key == key))
+    }) else {
+        return Err(Error::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "流程或运行范围不存在",
+        ));
     };
     let def = TemplateDef {
         views: loaded.def.views.clone(),
@@ -5385,7 +7712,7 @@ async fn dashboard(mut a: Auth) -> Result<Json<Dashboard>> {
         node: None,
         due_before: None,
     };
-    let inbox = inbox_data(&mut a.tx, a.member, a.admin, &filters).await?;
+    let inbox = inbox_data(&mut a.tx, a.member, a.admin, &filters, None).await?;
     let now = Utc::now();
     let overdue = inbox
         .pending
@@ -5480,6 +7807,147 @@ mod tests {
     use super::*;
     use crate::modules::template::FieldDef;
 
+    #[test]
+    fn builtin_templates_use_one_valid_main_graph() {
+        for (name, json) in [
+            (
+                "通用协作",
+                include_str!("../../../contracts/templates/collab.json"),
+            ),
+            (
+                "活动筹备",
+                include_str!("../../../contracts/templates/activity.json"),
+            ),
+            (
+                "软件研发",
+                include_str!("../../../contracts/templates/development.json"),
+            ),
+        ] {
+            let def: TemplateDef = serde_json::from_str(json).unwrap();
+            assert_eq!(def.flows.len(), 1, "{name} 应只有一个主流程");
+            let errors = crate::modules::template::validate_template(&def);
+            assert!(errors.is_empty(), "{name} 模板校验失败：{errors:?}");
+        }
+    }
+
+    #[test]
+    fn agent_trigger_cycle_is_rejected_across_ranges() {
+        let def = TemplateDef {
+            views: vec![test_view()],
+            flows: vec![FlowDef {
+                reusable: false,
+                key: "agent_loop".into(),
+                name: "智能体循环".into(),
+                description: String::new(),
+                start: Some("agent_node".into()),
+                input: Some(FlowInput {
+                    view: "activity".into(),
+                    multiple: false,
+                    required: true,
+                }),
+                nodes: vec![NodeDef {
+                    evidence: None,
+                    key: "agent_node".into(),
+                    name: "智能体节点".into(),
+                    description: String::new(),
+                    x: 0.0,
+                    y: 0.0,
+                    views: vec![NodeViewGrant {
+                        view: "activity".into(),
+                        actions: vec!["view".into(), "submit".into()],
+                        scope: "input".into(),
+                    }],
+                    executor: Some(Executor {
+                        kind: "agent".into(),
+                        role: None,
+                        membership_id: None,
+                        agent: Some("a1".into()),
+                        agent_version: None,
+                    }),
+                    mode: "direct".into(),
+                    terminal: true,
+                    join: false,
+                    due_hours: None,
+                    plan_days: None,
+                    plan_role: None,
+                    instructions: String::new(),
+                    maps: vec![],
+                }],
+                edges: vec![],
+                ranges: vec![],
+            }],
+            triggers: vec![TriggerDef {
+                key: "agent_again".into(),
+                name: "智能体再次触发".into(),
+                kind: "agent".into(),
+                target_flow: "agent_loop".into(),
+                range_key: "full".into(),
+                enabled: true,
+                roles: vec![],
+                members: vec![],
+                views: vec![],
+                agents: vec!["a1".into()],
+                source_view: None,
+                event: None,
+                conditions: None,
+                inputs: None,
+            }],
+        };
+        let errors = validate_workflow(&def);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("智能体触发不能形成循环")),
+            "expected agent trigger recursion to be rejected: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn new_template_starts_with_one_valid_main_flow() {
+        let view = crate::modules::template::default_view();
+        let def = TemplateDef {
+            views: vec![view.clone()],
+            flows: vec![crate::modules::template::default_flow(&view.key)],
+            triggers: vec![],
+        };
+        assert_eq!(def.flows.len(), 1);
+        assert_eq!(def.flows[0].key, "main");
+        let errors = crate::modules::template::validate_template(&def);
+        assert!(errors.is_empty(), "新模板默认主图校验失败：{errors:?}");
+    }
+
+    #[test]
+    fn development_ranges_share_the_main_graph() {
+        let def: TemplateDef = serde_json::from_str(include_str!(
+            "../../../contracts/templates/development.json"
+        ))
+        .unwrap();
+        let flow = &def.flows[0];
+        let iteration = match effective_range(flow, "requirement_iteration") {
+            Ok(range) => range,
+            Err(_) => panic!("需求迭代范围应存在"),
+        };
+        assert_eq!(iteration.start, "requirement_draft");
+        assert!(iteration.is_exit(node_of(flow, "requirement_approve").unwrap(), "approve"));
+        assert!(iteration.allows_node("requirement_draft"));
+        assert!(!iteration.allows_node("design_draft"));
+        let delivery = match effective_range(flow, "requirement_delivery") {
+            Ok(range) => range,
+            Err(_) => panic!("需求开发测试闭环范围应存在"),
+        };
+        let approve = node_of(flow, "requirement_approve").unwrap();
+        assert!(!delivery.is_exit(approve, "approve"));
+        assert!(delivery.allows_node("design_draft"));
+        assert!(delivery.is_exit(node_of(flow, "requirement_verify").unwrap(), "approve"));
+        assert_eq!(
+            flow.ranges
+                .iter()
+                .filter(|range| range.key == "requirement_iteration")
+                .count(),
+            1
+        );
+    }
+
     fn field(key: &str, kind: &str, default: Option<Value>) -> FieldDef {
         FieldDef {
             key: key.into(),
@@ -5495,11 +7963,14 @@ mod tests {
             },
             ref_view: None,
             validation: None,
+            html_preview: None,
         }
     }
 
     fn test_view() -> ViewDef {
         ViewDef {
+            layouts: vec![],
+            approval_rules: None,
             key: "activity".into(),
             name: "活动".into(),
             description: String::new(),
@@ -5508,13 +7979,13 @@ mod tests {
             delete_scope: Default::default(),
             columns: vec![],
             default_columns: vec![],
+            form: Vec::new(),
             fields: vec![
                 field("prepare_materials", "boolean", Some(Value::Bool(false))),
                 field("budget", "number", None),
                 field("note", "text", None),
                 field("tags", "multiselect", None),
             ],
-            extensions: Vec::new(),
         }
     }
 
@@ -5591,6 +8062,7 @@ mod tests {
             name: "start".into(),
             kind: "event".into(),
             target_flow: "prepare_materials".into(),
+            range_key: "full".into(),
             enabled: true,
             roles: vec![],
             members: vec![],
@@ -5629,11 +8101,38 @@ mod tests {
             &old,
             &new
         ));
+        let mut field_change = trigger.clone();
+        field_change.event = Some("field_change".into());
+        assert!(trigger_matches_event(
+            &field_change,
+            &view,
+            "update",
+            &old,
+            &new
+        ));
+        field_change.conditions =
+            Some(json!({"field":"prepare_materials","op":"equals","value":true}));
+        assert!(!trigger_matches_event(
+            &field_change,
+            &view,
+            "update",
+            &old,
+            &new
+        ));
+        field_change.conditions = None;
+        assert!(!trigger_matches_event(
+            &field_change,
+            &view,
+            "update",
+            &old,
+            &new
+        ));
     }
 
     #[test]
     fn event_input_mapping_collects_record_ids() {
         let flow = FlowDef {
+            reusable: false,
             key: "f".into(),
             name: "f".into(),
             description: String::new(),
@@ -5645,6 +8144,7 @@ mod tests {
             }),
             nodes: vec![],
             edges: vec![],
+            ranges: vec![],
         };
         let record = Uuid::new_v4();
         let trigger = TriggerDef {
@@ -5652,6 +8152,7 @@ mod tests {
             name: String::new(),
             kind: "event".into(),
             target_flow: "f".into(),
+            range_key: "full".into(),
             enabled: true,
             roles: vec![],
             members: vec![],
@@ -5662,13 +8163,19 @@ mod tests {
             conditions: None,
             inputs: Some(json!({"activities":["$event.record_id"]})),
         };
-        assert_eq!(trigger_record_ids(&trigger, record, &flow), vec![record]);
+        assert_eq!(
+            trigger_record_ids(&trigger, record, &flow, "full"),
+            vec![record]
+        );
         let mut no_inputs = trigger.clone();
         no_inputs.inputs = None;
-        assert_eq!(trigger_record_ids(&no_inputs, record, &flow), vec![record]);
+        assert_eq!(
+            trigger_record_ids(&no_inputs, record, &flow, "full"),
+            vec![record]
+        );
         let mut no_flow_input = flow.clone();
         no_flow_input.input = None;
-        assert!(trigger_record_ids(&no_inputs, record, &no_flow_input).is_empty());
+        assert!(trigger_record_ids(&no_inputs, record, &no_flow_input, "full").is_empty());
     }
 
     #[tokio::test]
@@ -5776,14 +8283,28 @@ mod tests {
             new: Map::new(),
         };
         assert!(
-            process_record_event(&runtime, tenant, member, false, event.clone())
-                .await
-                .is_ok()
+            process_record_event(
+                &runtime,
+                tenant,
+                member,
+                false,
+                event.clone(),
+                &std::env::temp_dir(),
+            )
+            .await
+            .is_ok()
         );
         assert!(
-            process_record_event(&runtime, tenant, member, false, event)
-                .await
-                .is_ok()
+            process_record_event(
+                &runtime,
+                tenant,
+                member,
+                false,
+                event,
+                &std::env::temp_dir(),
+            )
+            .await
+            .is_ok()
         );
         let instances: i64 =
             sqlx::query_scalar("SELECT count(*) FROM flow_instances WHERE project_id=$1")
@@ -5805,5 +8326,190 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(tasks, 1);
+    }
+
+    #[test]
+    fn simulation_previews_sample_condition_path_and_actions() {
+        let node = |key: &str, name: &str, terminal: bool, actions: Vec<&str>| NodeDef {
+            evidence: None,
+            key: key.into(),
+            name: name.into(),
+            description: String::new(),
+            x: 0.0,
+            y: 0.0,
+            views: vec![NodeViewGrant {
+                view: "activity".into(),
+                actions: actions.into_iter().map(str::to_owned).collect(),
+                scope: "input".into(),
+            }],
+            executor: Some(Executor {
+                kind: "role".into(),
+                role: Some("owner".into()),
+                membership_id: None,
+                agent: None,
+                agent_version: None,
+            }),
+            mode: "direct".into(),
+            terminal,
+            join: false,
+            due_hours: None,
+            plan_days: None,
+            plan_role: None,
+            instructions: String::new(),
+            maps: vec![],
+        };
+        let def = TemplateDef {
+            views: vec![test_view()],
+            flows: vec![FlowDef {
+                reusable: false,
+                key: "sample_flow".into(),
+                name: "样例流程".into(),
+                description: String::new(),
+                start: Some("start".into()),
+                input: Some(FlowInput {
+                    view: "activity".into(),
+                    multiple: false,
+                    required: true,
+                }),
+                nodes: vec![
+                    node("start", "开始", false, vec!["view", "submit"]),
+                    node("yes", "通过", true, vec!["view", "approve"]),
+                    node("no", "默认", true, vec!["view"]),
+                ],
+                ranges: vec![],
+                edges: vec![
+                    EdgeDef {
+                        from: "start".into(),
+                        to: "yes".into(),
+                        kind: "condition".into(),
+                        condition: Some(json!({
+                            "field": "prepare_materials",
+                            "op": "equals",
+                            "value": true
+                        })),
+                        label: String::new(),
+                        wait: None,
+                        subflow: None,
+                        subflow_range: None,
+                        on_cancel: None,
+                    },
+                    EdgeDef {
+                        from: "start".into(),
+                        to: "no".into(),
+                        kind: "default".into(),
+                        condition: None,
+                        label: String::new(),
+                        wait: None,
+                        subflow: None,
+                        subflow_range: None,
+                        on_cancel: None,
+                    },
+                ],
+            }],
+            triggers: vec![],
+        };
+        let steps = simulate_steps(
+            &def,
+            None,
+            None,
+            Some(&json!({"title":"样例","data":{"prepare_materials":true}})),
+        )
+        .unwrap();
+        let keys: Vec<&str> = steps
+            .iter()
+            .map(|step| step["node_key"].as_str().unwrap())
+            .collect();
+        assert_eq!(keys, vec!["start", "yes"]);
+        assert!(
+            steps[0]["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|action| action == "submit")
+        );
+        let steps = simulate_steps(
+            &def,
+            None,
+            None,
+            Some(&json!({"data":{"prepare_materials":false}})),
+        )
+        .unwrap();
+        let keys: Vec<&str> = steps
+            .iter()
+            .map(|step| step["node_key"].as_str().unwrap())
+            .collect();
+        assert_eq!(keys, vec!["start", "no"]);
+    }
+
+    #[test]
+    fn event_trigger_recursion_is_rejected() {
+        let def = TemplateDef {
+            views: vec![test_view()],
+            flows: vec![FlowDef {
+                reusable: false,
+                key: "recursive_flow".into(),
+                name: "递归流程".into(),
+                description: String::new(),
+                start: Some("write".into()),
+                input: Some(FlowInput {
+                    view: "activity".into(),
+                    multiple: false,
+                    required: true,
+                }),
+                nodes: vec![NodeDef {
+                    evidence: None,
+                    key: "write".into(),
+                    name: "写回活动".into(),
+                    description: String::new(),
+                    x: 0.0,
+                    y: 0.0,
+                    views: vec![NodeViewGrant {
+                        view: "activity".into(),
+                        actions: vec!["view".into(), "update".into()],
+                        scope: "all".into(),
+                    }],
+                    executor: Some(Executor {
+                        kind: "role".into(),
+                        role: Some("owner".into()),
+                        membership_id: None,
+                        agent: None,
+                        agent_version: None,
+                    }),
+                    mode: "direct".into(),
+                    terminal: true,
+                    join: false,
+                    due_hours: None,
+                    plan_days: None,
+                    plan_role: None,
+                    instructions: String::new(),
+                    maps: vec![],
+                }],
+                edges: vec![],
+                ranges: vec![],
+            }],
+            triggers: vec![TriggerDef {
+                key: "recursive_event".into(),
+                name: "递归事件".into(),
+                kind: "event".into(),
+                target_flow: "recursive_flow".into(),
+                range_key: "full".into(),
+                enabled: true,
+                roles: vec![],
+                members: vec![],
+                views: vec![],
+                agents: vec![],
+                source_view: Some("activity".into()),
+                event: Some("save".into()),
+                conditions: None,
+                inputs: None,
+            }],
+        };
+        let errors = validate_workflow(&def);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("递归风险")),
+            "expected recursion check to reject the event trigger"
+        );
     }
 }

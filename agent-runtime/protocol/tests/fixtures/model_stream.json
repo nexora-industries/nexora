@@ -1,0 +1,33 @@
+[
+  {
+    "type": "started",
+    "data": {
+      "model_call_id": "0a000000-0000-0000-0000-000000000015"
+    }
+  },
+  {
+    "type": "tool_call_delta",
+    "data": {
+      "index": 0,
+      "id": "call_1",
+      "name": "read",
+      "arguments_delta": "{\"path\":\"README.md\"}"
+    }
+  },
+  {
+    "type": "usage",
+    "data": {
+      "usage": {
+        "input_tokens": 120,
+        "cache_hit_input_tokens": 0,
+        "output_tokens": 8
+      }
+    }
+  },
+  {
+    "type": "finished",
+    "data": {
+      "finish_reason": "tool_calls"
+    }
+  }
+]

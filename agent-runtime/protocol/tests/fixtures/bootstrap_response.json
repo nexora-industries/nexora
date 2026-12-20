@@ -1,0 +1,149 @@
+{
+  "protocol_version": 1,
+  "server_time": "2026-12-18T00:00:01Z",
+  "run": {
+    "id": "0a000000-0000-0000-0000-000000000001",
+    "thread_id": "0a000000-0000-0000-0000-000000000002",
+    "attempt": 1,
+    "state": "running",
+    "error_code": null,
+    "error_message": null,
+    "cancel_requested": false,
+    "created_at": "2026-12-18T00:00:00Z",
+    "started_at": "2026-12-18T00:00:01Z",
+    "finished_at": null,
+    "usage": {
+      "input_tokens": 0,
+      "cache_hit_input_tokens": 0,
+      "output_tokens": 0
+    }
+  },
+  "spec": {
+    "system_prompt": "你是测试智能体。",
+    "model": {
+      "model_id": "0a000000-0000-0000-0000-00000000000a",
+      "display_name": "mock-model"
+    },
+    "environment": {
+      "kind": "workspace_snapshot",
+      "snapshot_id": "snapshot-1",
+      "workspace_name": "mock-workspace"
+    },
+    "toolbox": [
+      {
+        "name": "read",
+        "location": "container",
+        "policy": {
+          "read_only": true,
+          "requires_approval": false,
+          "max_calls": null
+        },
+        "config": null
+      }
+    ],
+    "mcp_servers": [
+      {
+        "name": "demo",
+        "transport": {
+          "kind": "stdio",
+          "command": "npx",
+          "args": [
+            "-y",
+            "@modelcontextprotocol/server-everything"
+          ],
+          "env": {},
+          "env_vars": [],
+          "cwd": null
+        },
+        "enabled": true,
+        "required": false,
+        "startup_timeout_ms": 10000,
+        "tool_timeout_ms": 60000,
+        "enabled_tools": [],
+        "disabled_tools": []
+      },
+      {
+        "name": "gateway",
+        "transport": {
+          "kind": "streamable_http",
+          "url": "https://mcp.example.test/mcp",
+          "bearer_token_env_var": "NEXORA_MCP_TOKEN",
+          "http_headers": {},
+          "env_http_headers": {}
+        },
+        "enabled": true,
+        "required": false,
+        "startup_timeout_ms": null,
+        "tool_timeout_ms": null,
+        "enabled_tools": [
+          "search"
+        ],
+        "disabled_tools": []
+      }
+    ],
+    "context": {
+      "max_context_chars": 60000,
+      "output_reserve_chars": 8192
+    },
+    "limits": {
+      "max_tokens": null,
+      "max_cost": null
+    },
+    "output": {
+      "json_schema": null
+    }
+  },
+  "thread": {
+    "id": "0a000000-0000-0000-0000-000000000002",
+    "summary": null,
+    "summary_before_seq": 0,
+    "event_seq": 2,
+    "messages": [
+      {
+        "id": "0a000000-0000-0000-0000-000000000003",
+        "seq": 1,
+        "role": "user",
+        "content": "请检查当前工作空间。",
+        "status": "complete",
+        "tool_calls": [],
+        "tool_call_id": null,
+        "name": null,
+        "created_at": "2026-12-18T00:00:00Z"
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "read",
+      "description": "按行范围读取 UTF-8 文本并返回文件版本。",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "end_line": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "start_line": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      }
+    }
+  ],
+  "workspace": {
+    "snapshot_id": "snapshot-1",
+    "workspace_name": "mock-workspace"
+  },
+  "lease": {
+    "lease_expires_at": "2026-12-18T00:00:30Z",
+    "heartbeat_interval_ms": 10000
+  }
+}

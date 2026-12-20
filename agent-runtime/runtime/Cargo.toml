@@ -1,0 +1,31 @@
+[package]
+name = "nexora-agent-runtime"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Standalone, containerised NEXORA agent runtime (protocol v1 client)"
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+futures-util = "0.3"
+libc = "0.2"
+nexora-agent-protocol = { path = "../protocol" }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "fs", "io-util", "sync", "process", "signal"] }
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+uuid = { version = "1", features = ["serde", "v4"] }
+
+[dev-dependencies]
+axum = "0.8"
+
+# Tiny stdio MCP server used by tests/mcp.rs and tests/mcp_runtime.rs.
+[[bin]]
+name = "nexora-mcp-test-server"
+path = "tests/support/mcp_test_server.rs"
+test = false

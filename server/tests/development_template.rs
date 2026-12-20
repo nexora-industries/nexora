@@ -57,6 +57,34 @@ async fn get(app: &Router, cookie: &str, path: &str) -> Value {
     call(app, cookie, "GET", path, Value::Null, 200).await.1
 }
 
+async fn task_by_node(
+    app: &Router,
+    cookie: &str,
+    project: &str,
+    instance: &str,
+    node: &str,
+) -> Option<(String, i32)> {
+    let detail = get(
+        app,
+        cookie,
+        &format!("projects/{project}/instances/{instance}"),
+    )
+    .await;
+    detail["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| {
+            task["node_key"] == node && (task["status"] == "pending" || task["status"] == "claimed")
+        })
+        .map(|task| {
+            (
+                task["id"].as_str().unwrap().to_string(),
+                task["version"].as_i64().unwrap() as i32,
+            )
+        })
+}
+
 #[tokio::test]
 async fn development_template_flow_is_present_and_runs() {
     let url = std::env::var("NEXORA_TEST_DATABASE_URL")
@@ -96,20 +124,37 @@ async fn development_template_flow_is_present_and_runs() {
         .unwrap()
         .to_string();
     let template_detail = get(&app, &admin, &format!("templates/{template_id}")).await;
+    assert_eq!(
+        template_detail["draft"]["flows"].as_array().unwrap().len(),
+        1,
+        "development template should have one main graph"
+    );
+    let main_flow = &template_detail["draft"]["flows"][0];
+    for key in [
+        "requirement_review",
+        "change_approval",
+        "rectification",
+        "production_incident",
+        "requirement_iteration",
+        "requirement_delivery",
+    ] {
+        assert!(
+            main_flow["ranges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|range| range["key"] == key),
+            "{key} should be a local range on the main graph"
+        );
+    }
     for key in [
         "requirement_review",
         "change_approval",
         "rectification",
         "production_incident",
     ] {
-        let flow = template_detail["draft"]["flows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|flow| flow["key"] == key)
-            .unwrap();
         assert!(
-            flow["edges"]
+            main_flow["edges"]
                 .as_array()
                 .unwrap()
                 .iter()
@@ -209,214 +254,51 @@ async fn development_template_flow_is_present_and_runs() {
         );
     }
     let views = get(&app, &admin, &format!("projects/{project_id}/views")).await;
-    let milestones = views
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|view| view["key"] == "milestones")
-        .expect("development template should include milestones");
+    assert_eq!(views.as_array().unwrap().len(), 22);
     assert!(
-        milestones["extensions"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("project_overview"))
-    );
-    let overview = get(
-        &app,
-        &admin,
-        &format!("projects/{project_id}/extensions/project_overview?view=milestones"),
-    )
-    .await;
-    assert_eq!(overview["view_key"], "milestones");
-    assert!(
-        overview["views"]
+        views
             .as_array()
             .unwrap()
             .iter()
-            .any(|view| view["key"] == "milestones")
+            .all(|view| view.get("extensions").is_none())
     );
-    call(
+    let requirements_view = get(
         &app,
         &admin,
-        "POST",
-        &format!("projects/{project_id}/views/tasks/records"),
-        json!({"title":"迭代任务","data":{"iteration":"S1"}}),
-        200,
+        &format!("projects/{project_id}/views/requirements"),
     )
     .await;
-    let board = get(
-        &app,
-        &admin,
-        &format!("projects/{project_id}/extensions/iteration_board?view=tasks"),
-    )
-    .await;
-    assert_eq!(board["view_key"], "tasks");
-    assert_eq!(board["can_update"], true);
-    assert!(board["columns"].as_array().unwrap().iter().any(|column| {
-        column["name"] == "S1"
-            && column["records"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|record| record["title"] == "迭代任务")
-    }));
-    let cycle_a = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/views/tasks/records"),
-        json!({"title":"循环任务A","data":{"iteration":"S2"}}),
-        200,
-    )
-    .await
-    .1;
-    let cycle_b = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/views/tasks/records"),
-        json!({"title":"循环任务B","data":{"iteration":"S2"}}),
-        200,
-    )
-    .await
-    .1;
-    let cycle_a_id = cycle_a["record_id"].as_str().unwrap().to_string();
-    let cycle_b_id = cycle_b["record_id"].as_str().unwrap().to_string();
-    call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/records/{cycle_a_id}/links"),
-        json!({"to_record_id":cycle_b_id,"kind":"depends"}),
-        200,
-    )
-    .await;
-    call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/records/{cycle_b_id}/links"),
-        json!({"to_record_id":cycle_a_id,"kind":"depends"}),
-        200,
-    )
-    .await;
-    let board = get(
-        &app,
-        &admin,
-        &format!("projects/{project_id}/extensions/iteration_board?view=tasks"),
-    )
-    .await;
-    assert!(
-        board["cycles"]
-            .as_array()
-            .unwrap()
-            .contains(&json!(["循环任务A", "循环任务B"]))
-    );
-    let unreviewed = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/views/requirements/records"),
-        json!({"title":"未评审需求","data":{"source":"客户"}}),
-        200,
-    )
-    .await
-    .1;
-    let unreviewed_id = unreviewed["record_id"].as_str().unwrap().to_string();
-    let early = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/views/tasks/records"),
-        json!({"title":"提前派发任务","data":{"requirement":unreviewed_id,"iteration":"S3"}}),
-        422,
-    )
-    .await
-    .1;
-    assert!(
-        early["field_errors"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|error| error["message"] == "对应需求引用的需求尚未通过评审")
-    );
-    sqlx::query("UPDATE records SET status='approved' WHERE id=$1")
-        .bind(Uuid::parse_str(&unreviewed_id).unwrap())
-        .execute(&owner)
-        .await
-        .unwrap();
-    call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/views/tasks/records"),
-        json!({"title":"提前派发任务","data":{"requirement":unreviewed_id,"iteration":"S3"}}),
-        200,
-    )
-    .await;
-    for (view, title, data) in [
-        (
-            "tests",
-            "回归用例",
-            json!({"build":"100","environment":"测试","result":"通过"}),
-        ),
-        (
-            "defects",
-            "阻塞缺陷",
-            json!({"build":"100","severity":"阻塞"}),
-        ),
-        (
-            "releases",
-            "发布申请",
-            json!({"build":"100","environment":"生产","approved":true}),
-        ),
+    assert!(requirements_view.get("extensions").is_none());
+    for path in [
+        format!("projects/{project_id}/extensions/project_overview?view=milestones"),
+        format!("projects/{project_id}/extensions/iteration_board?view=tasks"),
+        format!("projects/{project_id}/extensions/verification_release?view=tests"),
+        format!("projects/{project_id}/extensions/requirement_change?view=requirements"),
+        format!("projects/{project_id}/extensions/batch_acceptance?view=acceptances"),
+        format!("projects/{project_id}/extensions/contract_performance?view=contracts"),
     ] {
-        call(
-            &app,
-            &admin,
-            "POST",
-            &format!("projects/{project_id}/views/{view}/records"),
-            json!({"title":title,"data":data}),
-            200,
-        )
-        .await;
+        call(&app, &admin, "GET", &path, Value::Null, 404).await;
     }
-    let verification = get(
-        &app,
-        &admin,
-        &format!("projects/{project_id}/extensions/verification_release?view=tests"),
-    )
-    .await;
-    let build = verification["builds"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|build| build["build"] == "100")
-        .expect("build 100 should be summarized");
-    assert_eq!(build["total_tests"], 1);
-    assert_eq!(build["passed"], 1);
-    assert_eq!(build["blocking_defects"], 1);
-    assert_eq!(build["release_count"], 1);
-    assert_eq!(build["approved_release"], true);
-    assert_eq!(build["allowed"], false);
-    assert!(
-        build["blockers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|blocker| blocker == "阻塞缺陷 1")
-    );
     let (_, requirement) = call(
         &app,
         &admin,
         "POST",
         &format!("projects/{project_id}/views/requirements/records"),
-        json!({"title":"支持批量导出","data":{"source":"客户","effort_days":2,"cost":100,
-            "confirmed":true,"confirmation":"合同附件A"}}),
+        json!({"title":"支持批量导出","data":{"source":"客户"}}),
         200,
     )
     .await;
     let record_id = requirement["record_id"].as_str().unwrap().to_string();
+    let stale = call(
+        &app,
+        &admin,
+        "POST",
+        &format!("projects/{project_id}/checks"),
+        json!({"target":"release_approval","record_id":record_id}),
+        422,
+    )
+    .await;
+    assert_eq!(stale.1["message"], "未知的检查目标");
     let started = call(
         &app,
         &admin,
@@ -458,33 +340,7 @@ async fn development_template_flow_is_present_and_runs() {
     .await["revision"]
         .as_i64()
         .unwrap();
-    sqlx::query("UPDATE records SET data = data - 'cost' WHERE id=$1")
-        .bind(Uuid::parse_str(&record_id).unwrap())
-        .execute(&owner)
-        .await
-        .unwrap();
-    let blocked = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/tasks/{approve_task}/actions"),
-        json!({"action":"approve","expected_task_version":1,"record_id":record_id,"expected_record_revision":revision}),
-        409,
-    )
-    .await
-    .1;
-    assert!(
-        blocked["blockers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|blocker| blocker == "需求未登记费用")
-    );
-    sqlx::query("UPDATE records SET data = data || '{\"cost\":100}'::jsonb WHERE id=$1")
-        .bind(Uuid::parse_str(&record_id).unwrap())
-        .execute(&owner)
-        .await
-        .unwrap();
+    // 去掉扩展校验后，需求审批不再要求提前登记费用、工期和确认凭证。
     let approved = call(
         &app,
         &admin,
@@ -503,112 +359,42 @@ async fn development_template_flow_is_present_and_runs() {
     )
     .await;
     assert_eq!(instance["status"], "completed");
-    let created = call(
+    let (_, unreviewed) = call(
         &app,
         &admin,
         "POST",
         &format!("projects/{project_id}/views/requirements/records"),
-        json!({"title":"扩展需求","data":{"effort_days":2,"cost":100,"confirmed":true,"confirmation":"附件A"}}),
+        json!({"title":"未评审需求","data":{"source":"客户"}}),
         200,
     )
-    .await
-    .1;
-    let extension_record = created["record_id"].as_str().unwrap().to_string();
+    .await;
+    let unreviewed_id = unreviewed["record_id"].as_str().unwrap().to_string();
+    // 需求引用不再以需求是否通过评审作为前置校验。
+    call(
+        &app,
+        &admin,
+        "POST",
+        &format!("projects/{project_id}/views/tasks/records"),
+        json!({"title":"提前派发任务","data":{"requirement":unreviewed_id,"iteration":"S3"}}),
+        200,
+    )
+    .await;
+    // 交付不再要求批次和已签收验收单，取消也不再要求确认字段。
     call(
         &app,
         &admin,
         "PATCH",
-        &format!("projects/{project_id}/records/{extension_record}"),
-        json!({"expected_revision":1,"data":{"effort_days":3,"cost":100,"confirmed":true,"confirmation":"附件A"}}),
+        &format!("projects/{project_id}/records/{unreviewed_id}"),
+        json!({"expected_revision":1,"data":{"disposition":"已交付"}}),
         200,
     )
     .await;
-    let report = get(
-        &app,
-        &admin,
-        &format!("projects/{project_id}/extensions/requirement_change?view=requirements"),
-    )
-    .await;
-    let item = report["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["title"] == "扩展需求")
-        .expect("requirement should be listed");
-    assert_eq!(item["confirmed"], true);
-    assert_eq!(item["confirmation"], "附件A");
-    assert_eq!(item["cost"].as_f64(), Some(100.0));
-    assert!(
-        item["changed_fields"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("effort_days"))
-    );
-    let release_rows = get(
-        &app,
-        &admin,
-        &format!("projects/{project_id}/views/releases/records"),
-    )
-    .await;
-    let release_id = release_rows["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|record| record["title"] == "发布申请")
-        .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let first_acceptance = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/views/acceptances/records"),
-        json!({"title":"首批验收","data":{"batch":"B1","signed":false,"release":release_id,
-            "items":"月报汇总","leftovers":"无","recheck_date":"2026-01-01","remark":"客户确认"}}),
-        200,
-    )
-    .await
-    .1;
-    // Signed is system-maintained: simulate a previously completed approval.
-    sqlx::query("UPDATE records SET data=data||'{\"signed\":true}'::jsonb WHERE id=$1")
-        .bind(Uuid::parse_str(first_acceptance["record_id"].as_str().unwrap()).unwrap())
-        .execute(&owner)
-        .await
-        .unwrap();
-    // Generic record creation must not forge the workflow-maintained sign-off.
-    call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/views/acceptances/records"),
-        json!({"title":"伪造签收","data":{"batch":"B9","signed":true}}),
-        422,
-    )
-    .await;
-    let batches = get(
-        &app,
-        &admin,
-        &format!("projects/{project_id}/extensions/batch_acceptance?view=acceptances"),
-    )
-    .await;
-    let batch = batches["batches"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|batch| batch["batch"] == "B1")
-        .expect("batch B1 should be summarized");
-    assert_eq!(batch["total"], 1);
-    assert_eq!(batch["signed"], 1);
-    assert_eq!(batch["items"][0]["release_title"], "发布申请");
-    assert_eq!(batch["items"][0]["items"], "月报汇总");
     let acceptance = call(
         &app,
         &admin,
         "POST",
         &format!("projects/{project_id}/views/acceptances/records"),
-        json!({"title":"第二批验收","data":{"batch":"B2","signed":false,
-            "items":"部门导出","leftovers":"无","recheck_date":"2026-02-01"}}),
+        json!({"title":"可写签收","data":{"batch":"B1","signed":true,"items":"验收项","remark":"客户确认"}}),
         200,
     )
     .await
@@ -619,11 +405,11 @@ async fn development_template_flow_is_present_and_runs() {
         &admin,
         "PATCH",
         &format!("projects/{project_id}/records/{acceptance_id}"),
-        json!({"expected_revision":1,"data":{"signed":true}}),
-        422,
+        json!({"expected_revision":1,"data":{"remark":"改写"}}),
+        200,
     )
     .await;
-    // Payment triggering is likewise server-maintained.
+    // 与扩展无关的付款触发字段仍由服务端维护。
     call(
         &app,
         &admin,
@@ -634,610 +420,6 @@ async fn development_template_flow_is_present_and_runs() {
         422,
     )
     .await;
-    let plan = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/views/payments/records"),
-        json!({"title":"B2 验收付款","data":{"batch":"B2","node":"验收款","amount":100,
-            "condition":"全批签收","triggered":false}}),
-        200,
-    )
-    .await
-    .1;
-    let plan_id = plan["record_id"].as_str().unwrap().to_string();
-    call(
-        &app,
-        &admin,
-        "PATCH",
-        &format!("projects/{project_id}/records/{plan_id}"),
-        json!({"expected_revision":1,"data":{"triggered":true}}),
-        422,
-    )
-    .await;
-    let pending_acceptance = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/views/acceptances/records"),
-        json!({"title":"第二批待签","data":{"batch":"B2","signed":false,"items":"部门导出回执",
-            "leftovers":"","recheck_date":"","remark":"客户确认"}}),
-        200,
-    )
-    .await
-    .1;
-    let pending_acceptance_id = pending_acceptance["record_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let started = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/flows/acceptance_sign/instances"),
-        json!({"record_ids":[acceptance_id]}),
-        200,
-    )
-    .await
-    .1;
-    let acceptance_task = started["task_ids"][0].as_str().unwrap().to_string();
-    sqlx::query(
-        "UPDATE records
-         SET data = (data || '{\"leftovers\":\"部门导出文件名缺月份\"}'::jsonb) - 'recheck_date' - 'remark'
-         WHERE id=$1",
-    )
-    .bind(Uuid::parse_str(&acceptance_id).unwrap())
-    .execute(&owner)
-    .await
-    .unwrap();
-    let blocked = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/tasks/{acceptance_task}/actions"),
-        json!({"action":"approve","expected_task_version":1,"record_id":acceptance_id,"expected_record_revision":1}),
-        409,
-    )
-    .await
-    .1;
-    assert!(
-        blocked["blockers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|blocker| blocker == "附条件签收缺少复验日期")
-    );
-    assert!(
-        blocked["blockers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|blocker| blocker == "附条件签收缺少书面依据")
-    );
-    sqlx::query(
-        "UPDATE records
-         SET data = data || '{\"leftovers\":\"\",\"recheck_date\":\"2026-02-01\",\"remark\":\"客户确认\"}'::jsonb
-         WHERE id=$1",
-    )
-    .bind(Uuid::parse_str(&acceptance_id).unwrap())
-    .execute(&owner)
-    .await
-    .unwrap();
-    call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/tasks/{acceptance_task}/actions"),
-        json!({"action":"approve","expected_task_version":1,"record_id":acceptance_id,"expected_record_revision":1}),
-        200,
-    )
-    .await;
-    let signed = get(
-        &app,
-        &admin,
-        &format!("projects/{project_id}/records/{acceptance_id}"),
-    )
-    .await;
-    assert_eq!(signed["data"]["signed"], true);
-    let signed_revision = signed["revision"].as_i64().unwrap();
-    let blocked = call(
-        &app,
-        &admin,
-        "PATCH",
-        &format!("projects/{project_id}/records/{acceptance_id}"),
-        json!({"expected_revision":signed_revision,"data":{"remark":"改写"}}),
-        409,
-    )
-    .await
-    .1;
-    assert_eq!(blocked["message"], "已签收验收单不可修改，请新建增补批次");
-    let blocked = call(
-        &app,
-        &admin,
-        "DELETE",
-        &format!("projects/{project_id}/records/{acceptance_id}"),
-        Value::Null,
-        409,
-    )
-    .await
-    .1;
-    assert_eq!(blocked["message"], "已签收验收单不可删除");
-    let plans = get(
-        &app,
-        &admin,
-        &format!("projects/{project_id}/views/payments/records"),
-    )
-    .await;
-    let plan = plans["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["id"] == plan_id.as_str())
-        .unwrap();
-    assert_eq!(plan["data"]["triggered"], false);
-    let started = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/flows/acceptance_sign/instances"),
-        json!({"record_ids":[pending_acceptance_id]}),
-        200,
-    )
-    .await
-    .1;
-    let pending_task = started["task_ids"][0].as_str().unwrap().to_string();
-    call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/tasks/{pending_task}/actions"),
-        json!({"action":"approve","expected_task_version":1,"record_id":pending_acceptance_id,"expected_record_revision":1}),
-        200,
-    )
-    .await;
-    let plans = get(
-        &app,
-        &admin,
-        &format!("projects/{project_id}/views/payments/records"),
-    )
-    .await;
-    let plan = plans["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["id"] == plan_id.as_str())
-        .unwrap();
-    assert_eq!(plan["data"]["triggered"], true);
-    call(
-        &app,
-        &admin,
-        "PATCH",
-        &format!("projects/{project_id}/records/{plan_id}"),
-        json!({"expected_revision":2,"data":{"settled":true}}),
-        200,
-    )
-    .await;
-    let cancel_attempt = call(
-        &app,
-        &admin,
-        "PATCH",
-        &format!("projects/{project_id}/records/{unreviewed_id}"),
-        json!({"expected_revision":1,"data":{"disposition":"已取消"}}),
-        422,
-    )
-    .await
-    .1;
-    assert!(
-        cancel_attempt["field_errors"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|error| error["message"] == "取消需求必须登记批准凭证")
-    );
-    assert!(
-        cancel_attempt["field_errors"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|error| error["message"] == "取消需求必须确认")
-    );
-    assert!(
-        cancel_attempt["field_errors"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|error| error["message"] == "取消需求必须核对已合并代码")
-    );
-    assert!(
-        cancel_attempt["field_errors"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|error| error["message"] == "取消需求必须登记共用接口回归结果")
-    );
-    call(
-        &app,
-        &admin,
-        "PATCH",
-        &format!("projects/{project_id}/records/{unreviewed_id}"),
-        json!({"expected_revision":1,"data":{"disposition":"已取消",
-            "cancel_approval":"审批邮件","cancel_confirmed":true,
-            "cancel_code_checked":true,"cancel_switch_checked":true,
-            "cancel_shared_retained":true,"cancel_regression":"R2 回归通过"}}),
-        200,
-    )
-    .await;
-    let early_delivery = call(
-        &app,
-        &admin,
-        "PATCH",
-        &format!("projects/{project_id}/records/{unreviewed_id}"),
-        json!({"expected_revision":2,"data":{"disposition":"已交付"}}),
-        422,
-    )
-    .await
-    .1;
-    assert!(
-        early_delivery["field_errors"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|error| error["message"] == "已交付需求必须绑定批次")
-    );
-    call(
-        &app,
-        &admin,
-        "PATCH",
-        &format!("projects/{project_id}/records/{unreviewed_id}"),
-        json!({"expected_revision":2,"data":{"batch":"B2","disposition":"已交付",
-            "effort_days":2,"cost":100,"confirmed":true,"confirmation":"客户确认"}}),
-        200,
-    )
-    .await;
-    let release = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/views/releases/records"),
-        json!({"title":"待审批发布","data":{"build":"100","environment":"生产","approved":false}}),
-        200,
-    )
-    .await
-    .1;
-    let release_record_id = release["record_id"].as_str().unwrap().to_string();
-    let started = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/flows/release_approval/instances"),
-        json!({"record_ids":[release_record_id]}),
-        200,
-    )
-    .await
-    .1;
-    let check_task = started["task_ids"][0].as_str().unwrap().to_string();
-    let submitted = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/tasks/{check_task}/actions"),
-        json!({"action":"submit","expected_task_version":1,"record_id":release_record_id,"expected_record_revision":1}),
-        200,
-    )
-    .await
-    .1;
-    let approve_task = submitted["next_task_ids"][0].as_str().unwrap().to_string();
-    let revision = get(
-        &app,
-        &admin,
-        &format!("projects/{project_id}/records/{release_record_id}"),
-    )
-    .await["revision"]
-        .as_i64()
-        .unwrap();
-    let blocked = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/tasks/{approve_task}/actions"),
-        json!({"action":"approve","expected_task_version":1,"record_id":release_record_id,"expected_record_revision":revision}),
-        409,
-    )
-    .await
-    .1;
-    assert!(
-        blocked["blockers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|blocker| blocker == "阻塞缺陷 1")
-    );
-    let first_change = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/views/changes/records"),
-        json!({"title":"首个变更","data":{"baseline":"R2 第1版","requirement":record_id,"confirmed":true,"confirmation":"合同附件A"}}),
-        200,
-    )
-    .await
-    .1;
-    let first_change_id = first_change["record_id"].as_str().unwrap().to_string();
-    let started = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/flows/change_approval/instances"),
-        json!({"record_ids":[first_change_id]}),
-        200,
-    )
-    .await
-    .1;
-    let draft_task = started["task_ids"][0].as_str().unwrap().to_string();
-    let submitted = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/tasks/{draft_task}/actions"),
-        json!({"action":"submit","expected_task_version":1,"record_id":first_change_id,"expected_record_revision":1}),
-        200,
-    )
-    .await
-    .1;
-    let approve_task = submitted["next_task_ids"][0].as_str().unwrap().to_string();
-    let revision = get(
-        &app,
-        &admin,
-        &format!("projects/{project_id}/records/{first_change_id}"),
-    )
-    .await["revision"]
-        .as_i64()
-        .unwrap();
-    call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/tasks/{approve_task}/actions"),
-        json!({"action":"approve","expected_task_version":1,"record_id":first_change_id,"expected_record_revision":revision}),
-        200,
-    )
-    .await;
-    let second_change = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/views/changes/records"),
-        json!({"title":"同版并发变更","data":{"baseline":"R2 第1版","requirement":record_id,"confirmed":true,"confirmation":"合同附件A"}}),
-        200,
-    )
-    .await
-    .1;
-    let second_change_id = second_change["record_id"].as_str().unwrap().to_string();
-    let started = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/flows/change_approval/instances"),
-        json!({"record_ids":[second_change_id]}),
-        200,
-    )
-    .await
-    .1;
-    let draft_task = started["task_ids"][0].as_str().unwrap().to_string();
-    let submitted = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/tasks/{draft_task}/actions"),
-        json!({"action":"submit","expected_task_version":1,"record_id":second_change_id,"expected_record_revision":1}),
-        200,
-    )
-    .await
-    .1;
-    let approve_task = submitted["next_task_ids"][0].as_str().unwrap().to_string();
-    let revision = get(
-        &app,
-        &admin,
-        &format!("projects/{project_id}/records/{second_change_id}"),
-    )
-    .await["revision"]
-        .as_i64()
-        .unwrap();
-    let blocked = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/tasks/{approve_task}/actions"),
-        json!({"action":"approve","expected_task_version":1,"record_id":second_change_id,"expected_record_revision":revision}),
-        409,
-    )
-    .await
-    .1;
-    assert!(
-        blocked["blockers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|blocker| blocker == "同一基线与需求已有 1 个已批准变更")
-    );
-    sqlx::query("UPDATE records SET data = data - 'confirmed' - 'confirmation' WHERE id=$1")
-        .bind(Uuid::parse_str(&second_change_id).unwrap())
-        .execute(&owner)
-        .await
-        .unwrap();
-    let blocked = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/tasks/{approve_task}/actions"),
-        json!({"action":"approve","expected_task_version":1,"record_id":second_change_id,"expected_record_revision":revision}),
-        409,
-    )
-    .await
-    .1;
-    assert!(
-        blocked["blockers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|blocker| blocker == "变更未经双方确认")
-    );
-    assert!(
-        blocked["blockers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|blocker| blocker == "变更缺少确认凭证")
-    );
-    sqlx::query("UPDATE records SET status='approved' WHERE id=$1")
-        .bind(Uuid::parse_str(&release_id).unwrap())
-        .execute(&owner)
-        .await
-        .unwrap();
-    call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/views/tests/records"),
-        json!({"title":"构建 50 测试","data":{"build":"50","environment":"测试","result":"通过"}}),
-        200,
-    )
-    .await;
-    let old_release = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/views/releases/records"),
-        json!({"title":"旧构建发布","data":{"build":"50","environment":"生产","approved":false}}),
-        200,
-    )
-    .await
-    .1;
-    let old_release_id = old_release["record_id"].as_str().unwrap().to_string();
-    let started = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/flows/release_approval/instances"),
-        json!({"record_ids":[old_release_id]}),
-        200,
-    )
-    .await
-    .1;
-    let check_task = started["task_ids"][0].as_str().unwrap().to_string();
-    let submitted = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/tasks/{check_task}/actions"),
-        json!({"action":"submit","expected_task_version":1,"record_id":old_release_id,"expected_record_revision":1}),
-        200,
-    )
-    .await
-    .1;
-    let approve_task = submitted["next_task_ids"][0].as_str().unwrap().to_string();
-    let revision = get(
-        &app,
-        &admin,
-        &format!("projects/{project_id}/records/{old_release_id}"),
-    )
-    .await["revision"]
-        .as_i64()
-        .unwrap();
-    let blocked = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/tasks/{approve_task}/actions"),
-        json!({"action":"approve","expected_task_version":1,"record_id":old_release_id,"expected_record_revision":revision}),
-        409,
-    )
-    .await
-    .1;
-    assert!(
-        blocked["blockers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|blocker| blocker == "目标环境 生产 已有更新构建 100 获批")
-    );
-    let accepted_release = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/views/releases/records"),
-        json!({"title":"客户确认发布","data":{"build":"200","environment":"生产","approved":false}}),
-        200,
-    )
-    .await
-    .1;
-    let accepted_release_id = accepted_release["record_id"].as_str().unwrap().to_string();
-    call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/views/tests/records"),
-        json!({"title":"构建 200 测试","data":{"build":"200","environment":"测试","result":"通过"}}),
-        200,
-    )
-    .await;
-    let customer_acceptance = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/views/acceptances/records"),
-        json!({"title":"客户验收","data":{"batch":"B3","signed":false,"items":"回归",
-            "leftovers":"","recheck_date":"","remark":"客户签字","release":accepted_release_id}}),
-        200,
-    )
-    .await
-    .1;
-    sqlx::query("UPDATE records SET data=data||'{\"signed\":true}'::jsonb WHERE id=$1")
-        .bind(Uuid::parse_str(customer_acceptance["record_id"].as_str().unwrap()).unwrap())
-        .execute(&owner)
-        .await
-        .unwrap();
-    let started = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/flows/release_approval/instances"),
-        json!({"record_ids":[accepted_release_id]}),
-        200,
-    )
-    .await
-    .1;
-    let check_task = started["task_ids"][0].as_str().unwrap().to_string();
-    let submitted = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/tasks/{check_task}/actions"),
-        json!({"action":"submit","expected_task_version":1,"record_id":accepted_release_id,"expected_record_revision":1}),
-        200,
-    )
-    .await
-    .1;
-    let approve_task = submitted["next_task_ids"][0].as_str().unwrap().to_string();
-    let revision = get(
-        &app,
-        &admin,
-        &format!("projects/{project_id}/records/{accepted_release_id}"),
-    )
-    .await["revision"]
-        .as_i64()
-        .unwrap();
-    let approved = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/tasks/{approve_task}/actions"),
-        json!({"action":"approve","expected_task_version":1,"record_id":accepted_release_id,"expected_record_revision":revision}),
-        200,
-    )
-    .await
-    .1;
-    assert_eq!(approved["instance_status"], "completed");
     let defect = call(
         &app,
         &admin,
@@ -1259,8 +441,9 @@ async fn development_template_flow_is_present_and_runs() {
     )
     .await
     .1;
+    let defect_instance = started["instance_id"].as_str().unwrap().to_string();
     let fix_task = started["task_ids"][0].as_str().unwrap().to_string();
-    let submitted = call(
+    call(
         &app,
         &admin,
         "POST",
@@ -1268,10 +451,143 @@ async fn development_template_flow_is_present_and_runs() {
         json!({"action":"submit","expected_task_version":1,"record_id":defect_id,"expected_record_revision":1}),
         200,
     )
+    .await;
+    let detail = get(
+        &app,
+        &admin,
+        &format!("projects/{project_id}/instances/{defect_instance}"),
+    )
+    .await;
+    let code_review_id = detail["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["view_key"] == "code_reviews")
+        .expect("defect code review should be mapped")["record_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let test_id = detail["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["view_key"] == "tests")
+        .expect("defect test case should be mapped")["record_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (code_draft_task, code_draft_version) =
+        task_by_node(&app, &admin, &project_id, &defect_instance, "code_draft")
+            .await
+            .expect("code review task should start after fixing");
+    call(
+        &app,
+        &admin,
+        "POST",
+        &format!("projects/{project_id}/tasks/{code_draft_task}/actions"),
+        json!({"action":"submit","expected_task_version":code_draft_version,
+            "record_id":code_review_id,"expected_record_revision":1}),
+        200,
+    )
+    .await;
+    let (test_case_task, test_case_version) = task_by_node(
+        &app,
+        &admin,
+        &project_id,
+        &defect_instance,
+        "test_case_prepare",
+    )
     .await
-    .1;
-    let verify_task = submitted["next_task_ids"][0].as_str().unwrap().to_string();
-    let revision = get(
+    .expect("test case task should start after fixing");
+    call(
+        &app,
+        &admin,
+        "POST",
+        &format!("projects/{project_id}/tasks/{test_case_task}/actions"),
+        json!({"action":"submit","expected_task_version":test_case_version,
+            "record_id":test_id,"expected_record_revision":1}),
+        200,
+    )
+    .await;
+    sqlx::query("UPDATE records SET data=data||'{\"result\":\"通过\"}'::jsonb, revision=revision+1 WHERE id=$1")
+        .bind(Uuid::parse_str(&code_review_id).unwrap())
+        .execute(&owner)
+        .await
+        .unwrap();
+    let code_review_revision = get(
+        &app,
+        &admin,
+        &format!("projects/{project_id}/records/{code_review_id}"),
+    )
+    .await["revision"]
+        .as_i64()
+        .unwrap();
+    let (code_approve_task, code_approve_version) =
+        task_by_node(&app, &admin, &project_id, &defect_instance, "code_approve")
+            .await
+            .expect("code approval task should start");
+    call(
+        &app,
+        &admin,
+        "POST",
+        &format!("projects/{project_id}/tasks/{code_approve_task}/actions"),
+        json!({"action":"approve","expected_task_version":code_approve_version,
+            "record_id":code_review_id,"expected_record_revision":code_review_revision}),
+        200,
+    )
+    .await;
+    let detail = get(
+        &app,
+        &admin,
+        &format!("projects/{project_id}/instances/{defect_instance}"),
+    )
+    .await;
+    let build_id = detail["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["view_key"] == "builds")
+        .expect("defect build should be mapped")["record_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (build_task, build_version) =
+        task_by_node(&app, &admin, &project_id, &defect_instance, "build_ready")
+            .await
+            .expect("build task should start after code approval and cases");
+    call(
+        &app,
+        &admin,
+        "POST",
+        &format!("projects/{project_id}/tasks/{build_task}/actions"),
+        json!({"action":"submit","expected_task_version":build_version,
+            "record_id":build_id,"expected_record_revision":1}),
+        200,
+    )
+    .await;
+    let test_revision = get(
+        &app,
+        &admin,
+        &format!("projects/{project_id}/records/{test_id}"),
+    )
+    .await["revision"]
+        .as_i64()
+        .unwrap();
+    let (retest_task, retest_version) =
+        task_by_node(&app, &admin, &project_id, &defect_instance, "test_retest")
+            .await
+            .expect("retest task should start");
+    call(
+        &app,
+        &admin,
+        "POST",
+        &format!("projects/{project_id}/tasks/{retest_task}/actions"),
+        json!({"action":"submit","expected_task_version":retest_version,
+            "record_id":test_id,"expected_record_revision":test_revision}),
+        200,
+    )
+    .await;
+    let defect_revision = get(
         &app,
         &admin,
         &format!("projects/{project_id}/records/{defect_id}"),
@@ -1279,12 +595,17 @@ async fn development_template_flow_is_present_and_runs() {
     .await["revision"]
         .as_i64()
         .unwrap();
+    let (verify_task, verify_version) =
+        task_by_node(&app, &admin, &project_id, &defect_instance, "verify_defect")
+            .await
+            .expect("defect verification task should start");
     call(
         &app,
         &admin,
         "POST",
         &format!("projects/{project_id}/tasks/{verify_task}/actions"),
-        json!({"action":"approve","expected_task_version":1,"record_id":defect_id,"expected_record_revision":revision}),
+        json!({"action":"approve","expected_task_version":verify_version,
+            "record_id":defect_id,"expected_record_revision":defect_revision}),
         200,
     )
     .await;
@@ -1299,109 +620,6 @@ async fn development_template_flow_is_present_and_runs() {
     .await
     .1;
     assert_eq!(blocked["message"], "已关闭缺陷不能重新派发");
-    let contract_record = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/views/contracts/records"),
-        json!({"title":"主合同","data":{"amount":1000,"receivable":800,"received":500,
-            "stage":"履行中","obligations":"尾款未收","due_date":"2026-12-31","voucher":"发票1",
-            "handover":"客户已接收","warranty_until":"2099-12-31"}}),
-        200,
-    )
-    .await
-    .1;
-    let contract_record_id = contract_record["record_id"].as_str().unwrap().to_string();
-    let contracts = get(
-        &app,
-        &admin,
-        &format!("projects/{project_id}/extensions/contract_performance?view=contracts"),
-    )
-    .await;
-    assert_eq!(contracts["total_amount"].as_f64(), Some(1000.0));
-    assert_eq!(contracts["total_receivable"].as_f64(), Some(800.0));
-    assert_eq!(contracts["total_received"].as_f64(), Some(500.0));
-    assert_eq!(contracts["total_outstanding"].as_f64(), Some(300.0));
-    let contract = contracts["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["title"] == "主合同")
-        .expect("contract should be listed");
-    assert_eq!(contract["outstanding"].as_f64(), Some(300.0));
-    assert_eq!(contract["obligations"], "尾款未收");
-    assert_eq!(contract["voucher"], "发票1");
-    let preview = call(
-        &app,
-        &admin,
-        "POST",
-        &format!("projects/{project_id}/checks"),
-        json!({"target":"archive"}),
-        200,
-    )
-    .await
-    .1;
-    assert_eq!(preview["allowed"], false);
-    assert!(
-        preview["blockers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|blocker| blocker["message"] == "合同「主合同」尚未完成履约")
-    );
-    let blocked = call(
-        &app,
-        &admin,
-        "PATCH",
-        &format!("projects/{project_id}"),
-        json!({"archived":true}),
-        409,
-    )
-    .await
-    .1;
-    assert!(
-        blocked["blockers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|blocker| blocker == "合同「主合同」尚未完成履约")
-    );
-    call(
-        &app,
-        &admin,
-        "PATCH",
-        &format!("projects/{project_id}/records/{contract_record_id}"),
-        json!({"expected_revision":1,"data":{"amount":1000,"receivable":800,"received":800,
-            "stage":"完成","obligations":"","due_date":"2026-12-31","voucher":"发票1"}}),
-        200,
-    )
-    .await;
-    let blocked = call(
-        &app,
-        &admin,
-        "PATCH",
-        &format!("projects/{project_id}"),
-        json!({"archived":true}),
-        409,
-    )
-    .await
-    .1;
-    assert!(
-        blocked["blockers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|blocker| blocker == "合同「主合同」质保未到期")
-    );
-    call(
-        &app,
-        &admin,
-        "PATCH",
-        &format!("projects/{project_id}/records/{contract_record_id}"),
-        json!({"expected_revision":2,"data":{"warranty_until":null}}),
-        200,
-    )
-    .await;
     let work_order = call(
         &app,
         &admin,

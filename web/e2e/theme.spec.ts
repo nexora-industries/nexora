@@ -56,7 +56,6 @@ test("明暗模式、主题色和跟随系统可跨页面保存", async ({ page 
   await expect(root).toHaveAttribute("data-mode", "dark");
   await expect(root).toHaveAttribute("data-accent", "violet");
   await expect.poll(panelColor).not.toBe(light);
-  await page.getByPlaceholder("请输入租户标识").fill("atlas");
   await page.getByPlaceholder("请输入账号").fill("lin");
   await page.getByPlaceholder("请输入密码").fill("Nexora-demo-42");
   await page.getByRole("button", { name: "登录", exact: true }).click();

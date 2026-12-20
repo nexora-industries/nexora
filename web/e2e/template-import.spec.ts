@@ -2,7 +2,6 @@ import { expect, type Page, test } from "@playwright/test";
 
 async function login(page: Page) {
   await page.goto("/");
-  await page.getByPlaceholder("请输入租户标识").fill("atlas");
   await page.getByPlaceholder("请输入账号").fill("lin");
   await page.getByPlaceholder("请输入密码").fill("Nexora-demo-42");
   await page.getByRole("button", { name: "登录", exact: true }).click();
@@ -23,5 +22,6 @@ test("导入模板 JSON 并校验系统字段", async ({ page }) => {
   await dialog.getByLabel("模板定义（JSON）").fill(JSON.stringify(detail.draft));
   await dialog.getByRole("button", { name: "保存" }).click();
   await expect(dialog).toBeHidden();
+  await page.getByLabel("搜索模板").fill(name);
   await expect(page.getByRole("row").filter({ hasText: name })).toBeVisible();
 });

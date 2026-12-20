@@ -39,6 +39,7 @@ esac
             "timeout_seconds":10
         }),
         lease_token: Uuid::new_v4(),
+        attempt: 1,
         pool_kind: "kubernetes".into(),
         quota_cpu: 0.5,
         quota_memory_mb: 128,

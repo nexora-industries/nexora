@@ -24,6 +24,7 @@ export function RecordFilters({
   count,
   scope = false,
   options,
+  extra,
 }: {
   subject: string;
   placeholder: string;
@@ -34,6 +35,7 @@ export function RecordFilters({
   count?: number;
   scope?: boolean;
   options?: { value: string; label: string }[];
+  extra?: ReactNode;
 }) {
   return (
     <>
@@ -47,6 +49,7 @@ export function RecordFilters({
           onChange={(e) => onSearch(e.target.value)}
         />
       </div>
+      {extra}
       <select
         aria-label={`筛选${subject}${scope ? "作用域" : "状态"}`}
         value={filter}
@@ -86,6 +89,7 @@ export function Table({
   heads,
   children,
   empty,
+  emptyText = "暂无数据",
 }: {
   kind:
     | "members"
@@ -94,6 +98,11 @@ export function Table({
     | "audit"
     | "templates"
     | "projects"
+    | "repositories"
+    | "repository-tokens"
+    | "repository-templates"
+    | "repository-trash"
+    | "ssh-keys"
     | "providers"
     | "models"
     | "prices"
@@ -106,6 +115,7 @@ export function Table({
   heads: string[];
   children: ReactNode;
   empty?: boolean;
+  emptyText?: ReactNode;
 }) {
   return (
     <div className="records" data-kind={kind}>
@@ -119,8 +129,39 @@ export function Table({
         </thead>
         <tbody>{children}</tbody>
       </table>
-      {empty && <p className="text-center p-10 muted">暂无数据</p>}
+      {empty && <div className="text-center p-10 muted">{emptyText}</div>}
     </div>
+  );
+}
+export function Pagination({
+  page,
+  totalPages,
+  onChange,
+  label = "分页",
+  className,
+}: {
+  page: number;
+  totalPages: number;
+  onChange: (page: number) => void;
+  label?: string;
+  className?: string;
+}) {
+  return (
+    <nav
+      aria-label={label}
+      className={`pagination flex justify-end items-center gap-3${className ? ` ${className}` : ""}`}
+    >
+      <span className="muted text-sm mr-auto">
+        第 {page} / {totalPages} 页
+      </span>
+      <Button variant="outline" disabled={page <= 1} onClick={() => onChange(page - 1)}>
+        上一页
+      </Button>
+      <span aria-current="page">{page}</span>
+      <Button variant="outline" disabled={page >= totalPages} onClick={() => onChange(page + 1)}>
+        下一页
+      </Button>
+    </nav>
   );
 }
 export function Modal({

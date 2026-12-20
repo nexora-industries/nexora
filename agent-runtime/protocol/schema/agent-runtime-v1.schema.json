@@ -1,0 +1,2485 @@
+{
+  "$defs": {
+    "AcceptInputsRequest": {
+      "properties": {
+        "attempt": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "input_ids": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "protocol_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "attempt",
+        "input_ids"
+      ],
+      "type": "object"
+    },
+    "AcceptInputsResponse": {
+      "properties": {
+        "messages": {
+          "description": "Manager-persisted user messages in input position order. Retrying an\naccepted id returns the same message and never allocates another seq.",
+          "items": {
+            "$ref": "#/$defs/Message"
+          },
+          "type": "array"
+        },
+        "protocol_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "messages"
+      ],
+      "type": "object"
+    },
+    "AgentEvent": {
+      "description": "A single event container -> manager upload. The container picks\n`client_seq` (contiguous per attempt, starting at 1); the manager maps it\nto a thread event seq and never trusts it as a global cursor.",
+      "properties": {
+        "client_seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "event": {
+          "$ref": "#/$defs/RuntimeEvent"
+        }
+      },
+      "required": [
+        "client_seq",
+        "event"
+      ],
+      "type": "object"
+    },
+    "BootstrapRequest": {
+      "properties": {
+        "attempt": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protocol_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "attempt"
+      ],
+      "type": "object"
+    },
+    "BootstrapResponse": {
+      "properties": {
+        "checkpoint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunCheckpoint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Present when resuming or when progress has been recorded."
+        },
+        "lease": {
+          "$ref": "#/$defs/LeaseInfo"
+        },
+        "protocol_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "run": {
+          "$ref": "#/$defs/RunView"
+        },
+        "server_time": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "spec": {
+          "$ref": "#/$defs/RunSpec"
+        },
+        "thread": {
+          "$ref": "#/$defs/ThreadSnapshot"
+        },
+        "tools": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ToolDescriptor"
+          },
+          "type": "array"
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "protocol_version",
+        "server_time",
+        "run",
+        "spec",
+        "thread",
+        "lease"
+      ],
+      "type": "object"
+    },
+    "ChangeAction": {
+      "enum": [
+        "upsert",
+        "delete"
+      ],
+      "type": "string"
+    },
+    "ChangeStatus": {
+      "enum": [
+        "applied",
+        "conflict",
+        "rejected"
+      ],
+      "type": "string"
+    },
+    "ContextCompactedPayload": {
+      "properties": {
+        "covered_messages": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "through_seq": {
+          "description": "New summary covers messages through this message seq.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "summary",
+        "through_seq",
+        "covered_messages"
+      ],
+      "type": "object"
+    },
+    "ContextManifest": {
+      "properties": {
+        "budget_chars": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "context_end_seq": {
+          "default": null,
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "context_start_seq": {
+          "default": null,
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "included_messages": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "summary_before_seq": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "used_chars": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "summary_before_seq",
+        "included_messages",
+        "used_chars",
+        "budget_chars"
+      ],
+      "type": "object"
+    },
+    "ContextPolicy": {
+      "properties": {
+        "max_context_chars": {
+          "description": "Character budget used by the runtime's context estimator. The\nprotocol deliberately says chars, not tokens: the first estimator is\nthe same length/4 heuristic the current runner uses.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "output_reserve_chars": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_context_chars",
+        "output_reserve_chars"
+      ],
+      "type": "object"
+    },
+    "ContractEnvelope": {
+      "description": "Canonical JSON bodies used by contract fixtures. This is only a schema\naid: it does not add a route.",
+      "properties": {
+        "accept_inputs_request": {
+          "$ref": "#/$defs/AcceptInputsRequest"
+        },
+        "accept_inputs_response": {
+          "$ref": "#/$defs/AcceptInputsResponse"
+        },
+        "bootstrap_request": {
+          "$ref": "#/$defs/BootstrapRequest"
+        },
+        "bootstrap_response": {
+          "$ref": "#/$defs/BootstrapResponse"
+        },
+        "error_response": {
+          "$ref": "#/$defs/ErrorResponse"
+        },
+        "event_batch_request": {
+          "$ref": "#/$defs/EventBatchRequest"
+        },
+        "event_batch_response": {
+          "$ref": "#/$defs/EventBatchResponse"
+        },
+        "finish_request": {
+          "$ref": "#/$defs/FinishRequest"
+        },
+        "finish_response": {
+          "$ref": "#/$defs/FinishResponse"
+        },
+        "heartbeat_request": {
+          "$ref": "#/$defs/HeartbeatRequest"
+        },
+        "heartbeat_response": {
+          "$ref": "#/$defs/HeartbeatResponse"
+        },
+        "message": {
+          "$ref": "#/$defs/Message"
+        },
+        "model_request": {
+          "$ref": "#/$defs/ModelRequest"
+        },
+        "model_stream_event": {
+          "$ref": "#/$defs/ModelStreamEvent"
+        },
+        "run_view": {
+          "$ref": "#/$defs/RunView"
+        },
+        "runtime_event": {
+          "$ref": "#/$defs/RuntimeEvent"
+        },
+        "stream_event": {
+          "$ref": "#/$defs/StreamEvent"
+        },
+        "token_usage": {
+          "$ref": "#/$defs/TokenUsage"
+        },
+        "tool_call_request": {
+          "$ref": "#/$defs/ToolCallRequest"
+        },
+        "tool_call_response": {
+          "$ref": "#/$defs/ToolCallResponse"
+        },
+        "workspace_commit_request": {
+          "$ref": "#/$defs/WorkspaceCommitRequest"
+        },
+        "workspace_commit_response": {
+          "$ref": "#/$defs/WorkspaceCommitResponse"
+        }
+      },
+      "required": [
+        "bootstrap_request",
+        "bootstrap_response",
+        "event_batch_request",
+        "event_batch_response",
+        "heartbeat_request",
+        "heartbeat_response",
+        "accept_inputs_request",
+        "accept_inputs_response",
+        "tool_call_request",
+        "tool_call_response",
+        "workspace_commit_request",
+        "workspace_commit_response",
+        "finish_request",
+        "finish_response",
+        "error_response",
+        "model_request",
+        "model_stream_event",
+        "runtime_event",
+        "stream_event",
+        "run_view",
+        "message",
+        "token_usage"
+      ],
+      "type": "object"
+    },
+    "EnvironmentBinding": {
+      "description": "The workspace is always a run-local copy, never a host directory bind.",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "workspace_snapshot",
+              "type": "string"
+            },
+            "snapshot_id": {
+              "type": "string"
+            },
+            "workspace_name": {
+              "default": null,
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "snapshot_id"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "empty",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ErrorResponse": {
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ProtocolError"
+        },
+        "protocol_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "request_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "protocol_version",
+        "error"
+      ],
+      "type": "object"
+    },
+    "EventBatchRequest": {
+      "properties": {
+        "attempt": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "events": {
+          "items": {
+            "$ref": "#/$defs/AgentEvent"
+          },
+          "type": "array"
+        },
+        "protocol_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "attempt",
+        "events"
+      ],
+      "type": "object"
+    },
+    "EventBatchResponse": {
+      "properties": {
+        "ack_seq": {
+          "description": "Highest contiguous client_seq persisted (0 when none).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "assignments": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/MessageSeqAssignment"
+          },
+          "type": "array"
+        },
+        "control": {
+          "$ref": "#/$defs/RuntimeControl"
+        },
+        "protocol_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "thread_event_seq": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "ack_seq",
+        "thread_event_seq",
+        "control"
+      ],
+      "type": "object"
+    },
+    "FinishOutcome": {
+      "enum": [
+        "completed",
+        "failed",
+        "cancelled"
+      ],
+      "type": "string"
+    },
+    "FinishReason": {
+      "enum": [
+        "stop",
+        "tool_calls",
+        "length",
+        "content_filter",
+        "other"
+      ],
+      "type": "string"
+    },
+    "FinishRequest": {
+      "properties": {
+        "attempt": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunFailure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "outcome": {
+          "$ref": "#/$defs/FinishOutcome"
+        },
+        "protocol_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FinishResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "protocol_version",
+        "attempt",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "FinishResponse": {
+      "properties": {
+        "protocol_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/RunState"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "state"
+      ],
+      "type": "object"
+    },
+    "FinishResult": {
+      "properties": {
+        "output_text": {
+          "type": "string"
+        },
+        "structured": {
+          "default": null
+        }
+      },
+      "required": [
+        "output_text"
+      ],
+      "type": "object"
+    },
+    "HeartbeatRequest": {
+      "properties": {
+        "attempt": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protocol_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "attempt"
+      ],
+      "type": "object"
+    },
+    "HeartbeatResponse": {
+      "properties": {
+        "control": {
+          "$ref": "#/$defs/RuntimeControl"
+        },
+        "protocol_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "server_time": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "server_time",
+        "control"
+      ],
+      "type": "object"
+    },
+    "LeaseInfo": {
+      "properties": {
+        "heartbeat_interval_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lease_expires_at": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "lease_expires_at",
+        "heartbeat_interval_ms"
+      ],
+      "type": "object"
+    },
+    "McpServerConfig": {
+      "description": "One external MCP server made available to a Run. The list is frozen with\nthe RunSpec and is the upper bound of what the runtime may start: no\ndefault, workspace-local or environment-discovered server is used.",
+      "properties": {
+        "disabled_tools": {
+          "default": [],
+          "description": "Deny-list applied after `enabled_tools`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "enabled_tools": {
+          "default": [],
+          "description": "Optional allow-list of raw MCP tool names. Empty means all tools.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Stable server name. It is used to qualify model-visible tool names as\n`mcp__<server>__<tool>` (sanitized to `[A-Za-z0-9_-]`).",
+          "type": "string"
+        },
+        "required": {
+          "default": false,
+          "description": "A required server that fails to start/tools/list fails the Run. A\nnon-required failure is reported as a Notice and the Run continues.",
+          "type": "boolean"
+        },
+        "startup_timeout_ms": {
+          "default": null,
+          "description": "Defaults to 10_000 ms (same default as Codex's startup_timeout_sec).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "tool_timeout_ms": {
+          "default": null,
+          "description": "Defaults to 60_000 ms (same default as Codex's tool_timeout_sec).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "transport": {
+          "$ref": "#/$defs/McpTransport"
+        }
+      },
+      "required": [
+        "name",
+        "transport"
+      ],
+      "type": "object"
+    },
+    "McpTransport": {
+      "description": "How the container reaches an external MCP server. This mirrors Codex's\n`mcp_servers` configuration: either spawn a local process (stdio) or talk\nto a Streamable HTTP endpoint.",
+      "oneOf": [
+        {
+          "properties": {
+            "args": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "command": {
+              "type": "string"
+            },
+            "cwd": {
+              "default": null,
+              "description": "Working directory. Relative paths are resolved against the run's\nworkspace; defaults to the workspace root.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "env": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {},
+              "description": "Literal environment variables for the child process. Do not put\nlong-lived secrets here: RunSpec is persisted by the manager.",
+              "type": "object"
+            },
+            "env_vars": {
+              "default": [],
+              "description": "Names of variables to copy from the container environment. The\nruntime token and manager credentials are never copied.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "stdio",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "bearer_token_env_var": {
+              "default": null,
+              "description": "Name of a container environment variable holding a bearer token.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "env_http_headers": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {},
+              "description": "Header name -> container environment variable name.",
+              "type": "object"
+            },
+            "http_headers": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {},
+              "type": "object"
+            },
+            "kind": {
+              "const": "streamable_http",
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "url"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Message": {
+      "description": "A durable thread message. `seq` is assigned by the manager; it is null\nonly in a container's `message.created` notification, where the ack\nresponse returns the assigned value.",
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "$ref": "#/$defs/MessageRole"
+        },
+        "seq": {
+          "default": null,
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/MessageStatus"
+        },
+        "tool_call_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_calls": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ToolCall"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "content",
+        "status",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "MessageCompletedPayload": {
+      "properties": {
+        "message": {
+          "$ref": "#/$defs/Message",
+          "description": "The final message is authoritative for `content`, `tool_calls` and\n`status`; deltas are incremental view updates before this arrives."
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "type": "object"
+    },
+    "MessageCreatedPayload": {
+      "properties": {
+        "message": {
+          "$ref": "#/$defs/Message"
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "type": "object"
+    },
+    "MessageDeltaPayload": {
+      "properties": {
+        "delta": {
+          "type": "string"
+        },
+        "message_id": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message_id",
+        "delta"
+      ],
+      "type": "object"
+    },
+    "MessageRole": {
+      "enum": [
+        "user",
+        "assistant",
+        "tool",
+        "notice"
+      ],
+      "type": "string"
+    },
+    "MessageSeqAssignment": {
+      "properties": {
+        "message_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "seq": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "message_id",
+        "seq"
+      ],
+      "type": "object"
+    },
+    "MessageStatus": {
+      "enum": [
+        "streaming",
+        "complete",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "ModelBinding": {
+      "properties": {
+        "display_name": {
+          "type": "string"
+        },
+        "model_id": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model_id",
+        "display_name"
+      ],
+      "type": "object"
+    },
+    "ModelFailed": {
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ModelFinished": {
+      "properties": {
+        "finish_reason": {
+          "$ref": "#/$defs/FinishReason"
+        }
+      },
+      "required": [
+        "finish_reason"
+      ],
+      "type": "object"
+    },
+    "ModelMessage": {
+      "properties": {
+        "content": {
+          "default": "",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/ModelRole"
+        },
+        "tool_call_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_calls": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ToolCall"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "type": "object"
+    },
+    "ModelRequest": {
+      "properties": {
+        "attempt": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "client_request_id": {
+          "description": "Idempotency key chosen by the container. A retried completed call\nmust return the same stored stream instead of being billed twice.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "messages": {
+          "items": {
+            "$ref": "#/$defs/ModelMessage"
+          },
+          "type": "array"
+        },
+        "protocol_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "step_no": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tools": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ToolDefinition"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "attempt",
+        "client_request_id",
+        "step_no",
+        "messages"
+      ],
+      "type": "object"
+    },
+    "ModelRole": {
+      "enum": [
+        "system",
+        "user",
+        "assistant",
+        "tool"
+      ],
+      "type": "string"
+    },
+    "ModelStarted": {
+      "properties": {
+        "model_call_id": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model_call_id"
+      ],
+      "type": "object"
+    },
+    "ModelStreamEvent": {
+      "description": "SSE `data:` JSON for the model gateway response. The stream always starts\nwith `started` and ends with exactly one `finished` or `failed`.",
+      "oneOf": [
+        {
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/ModelStarted"
+            },
+            "type": {
+              "const": "started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/ModelTextDelta"
+            },
+            "type": {
+              "const": "text_delta",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/ModelToolCallDelta"
+            },
+            "type": {
+              "const": "tool_call_delta",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/ModelUsage"
+            },
+            "type": {
+              "const": "usage",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/ModelFinished"
+            },
+            "type": {
+              "const": "finished",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/ModelFailed"
+            },
+            "type": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ModelTextDelta": {
+      "properties": {
+        "delta": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "delta"
+      ],
+      "type": "object"
+    },
+    "ModelToolCallDelta": {
+      "properties": {
+        "arguments_delta": {
+          "default": "",
+          "type": "string"
+        },
+        "id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ModelUsage": {
+      "properties": {
+        "usage": {
+          "$ref": "#/$defs/TokenUsage"
+        }
+      },
+      "required": [
+        "usage"
+      ],
+      "type": "object"
+    },
+    "NoticePayload": {
+      "properties": {
+        "kind": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "OutputSpec": {
+      "properties": {
+        "json_schema": {
+          "default": null,
+          "description": "`null` means a plain text final answer. With a schema, the runtime\nparses the final answer as JSON and validates it before finishing."
+        }
+      },
+      "type": "object"
+    },
+    "PendingInput": {
+      "description": "The manager's authoritative controls piggy-backed on every ack/heartbeat.\nA runtime that sees a non-running terminal state or a revoked permission\nmust not start another model or tool step.\nA persisted user input waiting to be accepted by the current Run. It is\ndeliberately not a thread Message yet: the runtime accepts it only at a\nsafe model/tool boundary, and the manager then allocates its message seq.",
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "input_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "position": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "input_id",
+        "position",
+        "content",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "ProtocolError": {
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "details": {
+          "default": null
+        },
+        "message": {
+          "type": "string"
+        },
+        "retryable": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "RunCheckpoint": {
+      "description": "Cumulative execution checkpoint for one Run across attempts. Counters are\nrestored so a resumed attempt cannot reset budgets or reuse step numbers.",
+      "properties": {
+        "elapsed_ms": {
+          "default": 0,
+          "description": "Active execution time consumed by this Run (cumulative, excluding\ntime spent queued or interrupted).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "next_step_no": {
+          "default": 0,
+          "description": "Highest step number already allocated for this Run.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start_seq": {
+          "default": 0,
+          "description": "Messages after this seq belong to the current Run's execution.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "steps_used": {
+          "default": 0,
+          "description": "Main model steps consumed by this Run (cumulative across attempts).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tool_calls": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ToolCallCheckpoint"
+          },
+          "type": "array"
+        },
+        "tool_calls_used": {
+          "default": 0,
+          "description": "Tool calls recorded for this Run (cumulative across attempts).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "RunFailure": {
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "RunLimits": {
+      "properties": {
+        "max_cost": {
+          "default": null,
+          "description": "Optional cost budget explicitly configured by the caller.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "max_tokens": {
+          "default": null,
+          "description": "Optional total token budget explicitly configured by the caller.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RunSpec": {
+      "description": "A frozen, manager-validated description of what this run may do.\nIt is an upper bound, not a grant: manager tools re-authorize the\ninitiator on every call.",
+      "properties": {
+        "context": {
+          "$ref": "#/$defs/ContextPolicy"
+        },
+        "environment": {
+          "$ref": "#/$defs/EnvironmentBinding"
+        },
+        "limits": {
+          "$ref": "#/$defs/RunLimits"
+        },
+        "mcp_servers": {
+          "default": [],
+          "description": "External MCP servers whose tools the runtime may discover and call.\nTools are discovered with `tools/list` at Run start; the manager does\nnot need to enumerate them in `toolbox`.",
+          "items": {
+            "$ref": "#/$defs/McpServerConfig"
+          },
+          "type": "array"
+        },
+        "model": {
+          "$ref": "#/$defs/ModelBinding"
+        },
+        "output": {
+          "$ref": "#/$defs/OutputSpec",
+          "default": {
+            "json_schema": null
+          }
+        },
+        "system_prompt": {
+          "description": "Caller-supplied system instructions. The runtime prepends its fixed\nsafety/tool rules and appends environment instructions separately.",
+          "type": "string"
+        },
+        "toolbox": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ToolBinding"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "system_prompt",
+        "model",
+        "environment",
+        "context",
+        "limits"
+      ],
+      "type": "object"
+    },
+    "RunState": {
+      "enum": [
+        "queued",
+        "starting",
+        "running",
+        "completed",
+        "failed",
+        "cancelled",
+        "interrupted"
+      ],
+      "type": "string"
+    },
+    "RunView": {
+      "description": "State of a run as shown in the public snapshot/event. It intentionally\ncarries no prompt, message text or tool arguments.",
+      "properties": {
+        "attempt": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cancel_requested": {
+          "default": false,
+          "type": "boolean"
+        },
+        "created_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "error_code": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error_message": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "finished_at": {
+          "default": null,
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "started_at": {
+          "default": null,
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/RunState"
+        },
+        "thread_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "usage": {
+          "$ref": "#/$defs/TokenUsage",
+          "default": {
+            "cache_hit_input_tokens": 0,
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        }
+      },
+      "required": [
+        "id",
+        "thread_id",
+        "attempt",
+        "state",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "RuntimeControl": {
+      "properties": {
+        "cancel_requested": {
+          "type": "boolean"
+        },
+        "cancel_task_ids": {
+          "default": [],
+          "description": "Tasks the manager wants stopped. The runtime kills the matching\nprocess group on receipt and reports the usual `task_finished`.",
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "lease_expires_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "pending_inputs": {
+          "description": "Steering inputs offered on every control response until accepted.\nOffers may repeat; the runtime deduplicates by input_id.",
+          "items": {
+            "$ref": "#/$defs/PendingInput"
+          },
+          "type": "array"
+        },
+        "permission_revoked": {
+          "type": "boolean"
+        },
+        "state": {
+          "$ref": "#/$defs/RunState"
+        }
+      },
+      "required": [
+        "cancel_requested",
+        "permission_revoked",
+        "state",
+        "lease_expires_at"
+      ],
+      "type": "object"
+    },
+    "RuntimeEvent": {
+      "description": "Events the manager writes into a thread's event log. The `run_updated`\nvariant is manager-only; a container must not report it.",
+      "oneOf": [
+        {
+          "properties": {
+            "payload": {
+              "$ref": "#/$defs/RunView"
+            },
+            "type": {
+              "const": "run_updated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "payload": {
+              "$ref": "#/$defs/MessageCreatedPayload"
+            },
+            "type": {
+              "const": "message_created",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "payload": {
+              "$ref": "#/$defs/MessageDeltaPayload"
+            },
+            "type": {
+              "const": "message_delta",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "payload": {
+              "$ref": "#/$defs/MessageCompletedPayload"
+            },
+            "type": {
+              "const": "message_completed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "payload": {
+              "$ref": "#/$defs/ToolStartedPayload"
+            },
+            "type": {
+              "const": "tool_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "payload": {
+              "$ref": "#/$defs/ToolCompletedPayload"
+            },
+            "type": {
+              "const": "tool_completed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "payload": {
+              "$ref": "#/$defs/ToolFailedPayload"
+            },
+            "type": {
+              "const": "tool_failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "payload": {
+              "$ref": "#/$defs/ContextCompactedPayload"
+            },
+            "type": {
+              "const": "context_compacted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "payload": {
+              "$ref": "#/$defs/StepCompletedPayload"
+            },
+            "type": {
+              "const": "step_completed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "payload": {
+              "$ref": "#/$defs/NoticePayload"
+            },
+            "type": {
+              "const": "notice",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "payload": {
+              "$ref": "#/$defs/TaskStartedPayload"
+            },
+            "type": {
+              "const": "task_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "payload": {
+              "$ref": "#/$defs/TaskOutputPayload"
+            },
+            "type": {
+              "const": "task_output",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "payload": {
+              "$ref": "#/$defs/TaskFinishedPayload"
+            },
+            "type": {
+              "const": "task_finished",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "payload"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StepCompletedPayload": {
+      "properties": {
+        "assistant_message_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "context": {
+          "$ref": "#/$defs/ContextManifest"
+        },
+        "model_call_id": {
+          "description": "The manager allocated this in the model stream `started` event.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "step_no": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "step_no",
+        "assistant_message_id",
+        "model_call_id",
+        "context"
+      ],
+      "type": "object"
+    },
+    "StreamEvent": {
+      "description": "One frame on the public cursor-based SSE stream:\n`{\"seq\":123,\"run_id\":\"...\",\"event\":{\"type\":\"message_delta\",\"payload\":{...}},\"created_at\":\"...\"}`.\nThe event object is nested on purpose: the schema can then describe both\nthe envelope and the event without serde-flatten ambiguity.",
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "event": {
+          "$ref": "#/$defs/RuntimeEvent"
+        },
+        "run_id": {
+          "default": null,
+          "format": "uuid",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seq": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "event",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "TaskFinishedPayload": {
+      "properties": {
+        "duration_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "exit_code": {
+          "default": null,
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/TaskState"
+        },
+        "task_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "tool_call_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "task_id",
+        "state",
+        "duration_ms"
+      ],
+      "type": "object"
+    },
+    "TaskMode": {
+      "description": "Execution mode of a managed command task. `sync` tasks are awaited by the\ncalling tool; `async` tasks run in the background and are polled/stopped\nthrough the task tools or the public task API.",
+      "enum": [
+        "sync",
+        "async"
+      ],
+      "type": "string"
+    },
+    "TaskOutputPayload": {
+      "description": "Incremental combined stdout/stderr of a running task, throttled by the\nruntime's heartbeat/drain cadence. The manager appends it to the task's\nretained output (right-truncated).",
+      "properties": {
+        "delta": {
+          "type": "string"
+        },
+        "task_id": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "delta"
+      ],
+      "type": "object"
+    },
+    "TaskStartedPayload": {
+      "description": "A bash command started as a managed task. Every bash call (sync or async)\nproduces exactly one `task_started` and one `task_finished` event.",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/TaskMode"
+        },
+        "pid": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "task_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "tool_call_id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workdir": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "command",
+        "mode"
+      ],
+      "type": "object"
+    },
+    "TaskState": {
+      "enum": [
+        "running",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "timed_out",
+        "interrupted"
+      ],
+      "type": "string"
+    },
+    "ThreadSnapshot": {
+      "properties": {
+        "event_seq": {
+          "default": 0,
+          "description": "Current thread event cursor for the public snapshot + SSE contract.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "messages": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Message"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary_before_seq": {
+          "default": 0,
+          "description": "Message seq covered by `summary`; 0 when there is no summary.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "TokenUsage": {
+      "properties": {
+        "cache_hit_input_tokens": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        },
+        "input_tokens": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        },
+        "output_tokens": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ToolBinding": {
+      "properties": {
+        "config": {
+          "default": null,
+          "description": "Tool-specific configuration. Empty for the first-party file tools."
+        },
+        "location": {
+          "$ref": "#/$defs/ToolLocation"
+        },
+        "name": {
+          "type": "string"
+        },
+        "policy": {
+          "$ref": "#/$defs/ToolPolicy",
+          "default": {
+            "max_calls": null,
+            "read_only": false,
+            "requires_approval": false
+          }
+        }
+      },
+      "required": [
+        "name",
+        "location"
+      ],
+      "type": "object"
+    },
+    "ToolCall": {
+      "description": "A tool call proposed by the model. `arguments` is the raw JSON text the\nprovider streamed (the runtime only executes it after parsing succeeds).",
+      "properties": {
+        "arguments": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "arguments"
+      ],
+      "type": "object"
+    },
+    "ToolCallCheckpoint": {
+      "description": "Durable receipt/checkpoint of a tool call for a Run. The manager is the\nsource of truth; the runtime reads this on resume to reconcile missing\ntool messages without executing a side effect twice.",
+      "properties": {
+        "call_id": {
+          "type": "string"
+        },
+        "content": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error_code": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error_message": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ToolCallStatus"
+        },
+        "step_no": {
+          "default": 0,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "workspace_commit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceCommitResponse"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Receipt of the authoritative workspace commit for write tools."
+        }
+      },
+      "required": [
+        "call_id",
+        "name",
+        "status"
+      ],
+      "type": "object"
+    },
+    "ToolCallRequest": {
+      "properties": {
+        "arguments": true,
+        "attempt": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "call_id": {
+          "description": "Provider tool-call id. A retry with the same id is the same call.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "protocol_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "step_no": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "attempt",
+        "call_id",
+        "name",
+        "arguments",
+        "step_no"
+      ],
+      "type": "object"
+    },
+    "ToolCallResponse": {
+      "properties": {
+        "call_id": {
+          "type": "string"
+        },
+        "content": {
+          "description": "Model-visible text result. Errors are represented here with\n`success=false`, not as a transport error, so the model can react.",
+          "type": "string"
+        },
+        "error_code": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error_message": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "protocol_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "success": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "call_id",
+        "success",
+        "content"
+      ],
+      "type": "object"
+    },
+    "ToolCallStatus": {
+      "enum": [
+        "started",
+        "completed",
+        "failed",
+        "uncertain"
+      ],
+      "type": "string"
+    },
+    "ToolCompletedPayload": {
+      "properties": {
+        "content": {
+          "description": "Text handed back to the model (usually a JSON object as a string).",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "success": {
+          "default": false,
+          "type": "boolean"
+        },
+        "tool_call_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_call_id",
+        "name",
+        "content"
+      ],
+      "type": "object"
+    },
+    "ToolDefinition": {
+      "description": "The manager wraps this in the provider's function-tool shape.",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "parameters": true
+      },
+      "required": [
+        "name",
+        "description",
+        "parameters"
+      ],
+      "type": "object"
+    },
+    "ToolDescriptor": {
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "parameters": true
+      },
+      "required": [
+        "name",
+        "description",
+        "parameters"
+      ],
+      "type": "object"
+    },
+    "ToolFailedPayload": {
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "tool_call_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_call_id",
+        "name",
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ToolLocation": {
+      "description": "Where a tool implementation lives. `Container` tools run inside the\nper-run sandbox and touch only `/workspace`; `Manager` tools execute\nbehind the Tool Gateway with the initiator's current permissions.",
+      "enum": [
+        "container",
+        "manager"
+      ],
+      "type": "string"
+    },
+    "ToolPolicy": {
+      "properties": {
+        "max_calls": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "read_only": {
+          "default": false,
+          "type": "boolean"
+        },
+        "requires_approval": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ToolStartedPayload": {
+      "properties": {
+        "location": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "tool_call_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_call_id",
+        "name",
+        "location"
+      ],
+      "type": "object"
+    },
+    "WorkspaceChange": {
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ChangeAction"
+        },
+        "base_version": {
+          "default": null,
+          "description": "The content version (sha256 in the first implementation) the change\nwas based on. `None` means the path must not exist (create).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "content": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "content_type": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "POSIX path relative to the workspace root; no absolute paths, `..`,\n`.git`, or root-escaping symlinks.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "action"
+      ],
+      "type": "object"
+    },
+    "WorkspaceChangeResult": {
+      "properties": {
+        "current_version": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error_code": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error_message": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ChangeStatus"
+        },
+        "version": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "status"
+      ],
+      "type": "object"
+    },
+    "WorkspaceCommitRequest": {
+      "properties": {
+        "attempt": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "changes": {
+          "items": {
+            "$ref": "#/$defs/WorkspaceChange"
+          },
+          "type": "array"
+        },
+        "commit_id": {
+          "description": "Idempotency key for this commit attempt.",
+          "format": "uuid",
+          "type": "string"
+        },
+        "protocol_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tool_call_id": {
+          "description": "Tool call that produced this commit. Lets the manager attach the\ncommit receipt to the tool checkpoint for crash reconciliation.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "protocol_version",
+        "attempt",
+        "commit_id",
+        "changes"
+      ],
+      "type": "object"
+    },
+    "WorkspaceCommitResponse": {
+      "properties": {
+        "applied": {
+          "type": "boolean"
+        },
+        "commit_id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "protocol_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "results": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/WorkspaceChangeResult"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "commit_id",
+        "applied"
+      ],
+      "type": "object"
+    },
+    "WorkspaceSnapshot": {
+      "properties": {
+        "snapshot_id": {
+          "type": "string"
+        },
+        "workspace_name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "snapshot_id"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "envelope": {
+      "$ref": "#/$defs/ContractEnvelope"
+    }
+  },
+  "required": [
+    "envelope"
+  ],
+  "title": "ContractBundle",
+  "type": "object"
+}

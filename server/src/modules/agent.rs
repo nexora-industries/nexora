@@ -1,17 +1,45 @@
 use super::project::load;
 use super::*;
-use chrono::{DateTime, Utc};
+use axum::extract::Query;
+use chrono::{DateTime, NaiveTime, Timelike, Utc};
 use serde_json::{Map, Value, json};
 
-pub const TOOLS: [&str; 7] = [
+pub const TOOLS: [&str; 8] = [
     "search_knowledge",
     "read_record",
     "create_record",
     "update_record",
-    "submit_task",
     "start_flow",
-    "run_job",
+    "read_workspace",
+    "write_workspace",
+    "manage_workspace",
 ];
+
+fn default_repository_access() -> String {
+    "read".to_owned()
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
+pub struct RepositoryGrant {
+    pub repository_id: Uuid,
+    #[serde(default = "default_repository_access")]
+    pub access: String,
+    #[serde(default)]
+    pub base_ref: Option<String>,
+    #[serde(default)]
+    pub work_branch: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
+pub(crate) struct RuntimeRepositoryGrant {
+    pub repository_id: Uuid,
+    pub name: String,
+    pub clone_url: String,
+    pub access: String,
+    pub base_ref: String,
+    pub base_commit: Option<String>,
+    pub work_branch: Option<String>,
+}
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug, Default)]
 pub struct AgentDef {
@@ -24,9 +52,19 @@ pub struct AgentDef {
     #[serde(default)]
     pub knowledge_base_ids: Vec<Uuid>,
     #[serde(default)]
-    pub resource_pool_id: Option<Uuid>,
+    pub repositories: Vec<Uuid>,
+    /// Per-repository runtime access. Legacy repositories/base/work fields are
+    /// still accepted and normalized for existing definitions.
     #[serde(default)]
-    pub job_payload: Option<Value>,
+    pub repository_grants: Vec<RepositoryGrant>,
+    #[serde(default)]
+    pub repository_paths: Vec<String>,
+    #[serde(default)]
+    pub repository_search_queries: Vec<String>,
+    #[serde(default)]
+    pub repository_base_ref: Option<String>,
+    #[serde(default)]
+    pub repository_work_branch: Option<String>,
     #[serde(default)]
     pub limits: AgentLimits,
     #[serde(default)]
@@ -45,6 +83,315 @@ pub struct AgentLimits {
     pub max_concurrent: Option<i32>,
 }
 
+/// Actual MCP tools exposed to a workflow run. Repository access deliberately
+/// stays outside MCP: the runtime receives a scoped Git credential instead.
+pub(super) fn workflow_mcp_tools(def: &AgentDef) -> Vec<String> {
+    let mut tools: Vec<String> = def
+        .tools
+        .iter()
+        .filter(|name| super::tool_service::is_mcp_tool(name))
+        .cloned()
+        .collect();
+    tools.dedup();
+    tools.push("complete_task".into());
+    tools
+}
+
+impl AgentDef {
+    pub(crate) fn effective_repository_grants(&self) -> Vec<RepositoryGrant> {
+        if !self.repository_grants.is_empty() {
+            return self.repository_grants.clone();
+        }
+        let legacy_write = self.tools.iter().any(|tool| tool == "write_repository");
+        self.repositories
+            .iter()
+            .map(|repository_id| RepositoryGrant {
+                repository_id: *repository_id,
+                access: if legacy_write { "write" } else { "read" }.to_owned(),
+                base_ref: self.repository_base_ref.clone(),
+                work_branch: self.repository_work_branch.clone(),
+            })
+            .collect()
+    }
+}
+
+/// Freeze the current authorization, clone addresses and base commits into a
+/// Run. Only public repository metadata is returned; credentials are issued
+/// later, when a concrete runtime attempt is claimed.
+pub(crate) async fn freeze_repository_grants(
+    tx: &mut Tx,
+    member: Uuid,
+    admin: bool,
+    def: &AgentDef,
+    git_root: &std::path::Path,
+    git_base: &str,
+) -> Result<Vec<RuntimeRepositoryGrant>> {
+    let mut frozen = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for grant in def.effective_repository_grants() {
+        if !seen.insert(grant.repository_id) {
+            return Err(Error::invalid("智能体仓库授权不能重复"));
+        }
+        if !matches!(grant.access.as_str(), "read" | "write") {
+            return Err(Error::invalid("仓库访问级别只能是 read 或 write"));
+        }
+        let Some(access) =
+            super::repository::load_repo(tx, member, admin, grant.repository_id, false).await?
+        else {
+            return Err(Error::invalid("智能体仓库不存在或当前用户无权访问"));
+        };
+        access.require_read()?;
+        let work_branch = grant
+            .work_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        if grant.access == "write" {
+            access.require_role("developer")?;
+            access.require_writable()?;
+            let branch = work_branch
+                .as_deref()
+                .ok_or_else(|| Error::invalid("可写仓库必须指定工作分支"))?;
+            if !crate::git::valid_branch_name(branch) {
+                return Err(Error::invalid("智能体工作分支名称不合法"));
+            }
+        }
+        let base_ref = grant
+            .base_ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(&access.row.default_branch)
+            .to_owned();
+        if work_branch.as_deref() == Some(base_ref.as_str()) {
+            return Err(Error::invalid("智能体工作分支不能与基线分支相同"));
+        }
+        let dir = crate::git::repo_git_dir(git_root, access.row.tenant_id, grant.repository_id);
+        let base_commit = match crate::git::resolve_commit(&dir, &base_ref).await {
+            Ok(commit) => Some(commit),
+            Err(_) if grant.access == "read" => None,
+            Err(_) => {
+                return Err(Error::detail(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "invalid_input",
+                    "仓库基线不存在，不能授权写入空仓库",
+                    json!({"repository":access.row.path,"base_ref":base_ref}),
+                ));
+            }
+        };
+        let row = &access.row;
+        frozen.push(RuntimeRepositoryGrant {
+            repository_id: grant.repository_id,
+            name: format!("{}/{}", row.namespace, row.path),
+            clone_url: format!(
+                "{}/{}/{}/{}.git",
+                git_base.trim_end_matches('/'),
+                row.tenant_code,
+                row.namespace,
+                row.path
+            ),
+            access: grant.access,
+            base_ref,
+            base_commit,
+            work_branch,
+        });
+    }
+    Ok(frozen)
+}
+
+pub(crate) fn repository_toolbox() -> Vec<nexora_agent_protocol::ToolBinding> {
+    use nexora_agent_protocol::{ToolBinding, ToolLocation, ToolPolicy};
+    [
+        "bash",
+        "read",
+        "write",
+        "edit",
+        "task_list",
+        "task_output",
+        "task_stop",
+    ]
+    .into_iter()
+    .map(|name| ToolBinding {
+        name: name.into(),
+        location: ToolLocation::Container,
+        policy: ToolPolicy {
+            read_only: matches!(name, "read" | "task_list" | "task_output"),
+            requires_approval: false,
+            max_calls: None,
+        },
+        config: None,
+    })
+    .collect()
+}
+
+fn frozen_string(input: &Value, key: &str) -> Result<String> {
+    input
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            Error::new(
+                StatusCode::CONFLICT,
+                "conflict",
+                "运行缺少固定的仓库审计元数据",
+            )
+        })
+}
+
+/// Verify the server-side work refs and create draft PRs before a task is
+/// allowed to advance. The model cannot select repositories, refs or commits.
+pub(crate) async fn finalize_repository_grants(
+    tx: &mut Tx,
+    git_root: &std::path::Path,
+    run_id: Uuid,
+) -> Result<Vec<Value>> {
+    let run: Option<(Value, Uuid, String, bool)> = sqlx::query_as(
+        "SELECT input_versions,created_by,status,cancel_requested FROM agent_runtime_runs WHERE id=$1 FOR UPDATE",
+    )
+    .bind(run_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((input, member, status, cancelled)) = run else {
+        return Err(Error::new(StatusCode::NOT_FOUND, "not_found", "运行不存在"));
+    };
+    let grants: Vec<RuntimeRepositoryGrant> = input
+        .get("repository_grants")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| Error::invalid("运行中的仓库授权无效"))?
+        .unwrap_or_default();
+    if grants.is_empty() {
+        return Ok(Vec::new());
+    }
+    if status != "running" || cancelled {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            "运行已结束或已取消",
+        ));
+    }
+    let agent_id = Uuid::parse_str(&frozen_string(&input, "agent_id")?)
+        .map_err(|_| Error::invalid("运行中的智能体标识无效"))?;
+    let task_id = Uuid::parse_str(&frozen_string(&input, "task_id")?)
+        .map_err(|_| Error::invalid("运行中的任务标识无效"))?;
+    let agent_version = frozen_string(&input, "agent_version")?;
+    let agent_name = input
+        .get("agent_name")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("智能体");
+    let admin = super::knowledge::member_is_admin(tx, member).await?;
+    let mut results = Vec::new();
+    for grant in grants.into_iter().filter(|grant| grant.access == "write") {
+        let Some(access) =
+            super::repository::load_repo(tx, member, admin, grant.repository_id, false).await?
+        else {
+            return Err(Error::new(
+                StatusCode::FORBIDDEN,
+                "permission_revoked",
+                "仓库权限已收回",
+            ));
+        };
+        access.require_role("developer")?;
+        access.require_writable()?;
+        let work_branch = grant
+            .work_branch
+            .as_deref()
+            .filter(|branch| crate::git::valid_branch_name(branch))
+            .ok_or_else(|| Error::invalid("运行缺少合法工作分支"))?;
+        let base = grant
+            .base_commit
+            .as_deref()
+            .ok_or_else(|| Error::invalid("可写仓库缺少固定基线"))?;
+        let dir = crate::git::repo_git_dir(git_root, access.row.tenant_id, grant.repository_id);
+        if crate::git::resolve_commit(&dir, &grant.base_ref)
+            .await
+            .as_deref()
+            != Ok(base)
+        {
+            return Err(Error::new(
+                StatusCode::CONFLICT,
+                "conflict",
+                "仓库基线已变化，停止完成",
+            ));
+        }
+        let Ok(head) = crate::git::resolve_commit(&dir, work_branch).await else {
+            continue;
+        };
+        if head == base {
+            continue;
+        }
+        if crate::git::git_maybe(&dir, &["merge-base", "--is-ancestor", base, &head])
+            .await
+            .map_err(|_| Error::invalid("无法核验智能体提交历史"))?
+            .is_none()
+        {
+            return Err(Error::new(
+                StatusCode::CONFLICT,
+                "conflict",
+                "工作分支不是固定基线的后代",
+            ));
+        }
+        let range = format!("{base}..{head}");
+        let commits = crate::git::git_text(&dir, &["rev-list", "--reverse", &range])
+            .await
+            .map_err(|_| Error::invalid("无法读取智能体提交"))?;
+        let expected = [
+            format!("Nexora-Agent-Id: {agent_id}"),
+            format!("Nexora-Agent-Version: {agent_version}"),
+            format!("Nexora-Task-Id: {task_id}"),
+            format!("Nexora-Run-Id: {run_id}"),
+        ];
+        for commit in commits.lines().filter(|commit| !commit.is_empty()) {
+            let message = crate::git::git_text(&dir, &["show", "-s", "--format=%B", commit])
+                .await
+                .map_err(|_| Error::invalid("无法读取智能体提交说明"))?;
+            if expected
+                .iter()
+                .any(|line| !message.lines().any(|actual| actual.trim() == line))
+            {
+                return Err(Error::new(
+                    StatusCode::CONFLICT,
+                    "conflict",
+                    "工作分支包含不属于本 Run 的提交",
+                ));
+            }
+        }
+        let title = format!("{agent_name}：智能体代码变更");
+        let body =
+            format!("由智能体完成任务 {task_id} 产生；运行 {run_id}，智能体版本 {agent_version}。");
+        let (pull_request_id, number) = super::pull::create_agent_draft(
+            tx,
+            git_root,
+            access.row.tenant_id,
+            grant.repository_id,
+            member,
+            work_branch,
+            &grant.base_ref,
+            base,
+            &head,
+            &title,
+            &body,
+            agent_id,
+            run_id,
+            task_id,
+        )
+        .await?;
+        results.push(json!({
+            "repository_id": grant.repository_id,
+            "repository": grant.name,
+            "branch": work_branch,
+            "commit_oid": head,
+            "pull_request_id": pull_request_id,
+            "number": number,
+        }));
+    }
+    Ok(results)
+}
+
 fn label<'a>(value: &'a str, message: &'static str) -> Result<&'a str> {
     let value = value.trim();
     if value.is_empty() || value.chars().count() > 80 {
@@ -61,8 +408,13 @@ pub fn router() -> OpenApiRouter<App> {
         .routes(routes!(models, model_create))
         .routes(routes!(model_update))
         .routes(routes!(model_price_create))
+        .routes(routes!(model_price_batch))
         .routes(routes!(agents, agent_create))
         .routes(routes!(agent_detail, agent_update))
+        .routes(routes!(agent_ownership_impact))
+        .routes(routes!(ownership_requests))
+        .routes(routes!(confirm_ownership))
+        .routes(routes!(reject_ownership))
         .routes(routes!(agent_copy))
         .routes(routes!(agent_test))
         .routes(routes!(agent_runs))
@@ -75,7 +427,7 @@ struct Provider {
     name: String,
     kind: String,
     base_url: String,
-    credential_ref: String,
+    api_key: String,
     active: bool,
     model_count: i64,
     created_at: DateTime<Utc>,
@@ -87,7 +439,7 @@ async fn providers(mut a: Auth) -> Result<Json<Vec<Provider>>> {
     a = a.require("models").await?;
     Ok(Json(
         sqlx::query_as(
-            "SELECT p.id,p.name,p.kind,p.base_url,p.credential_ref,p.active,
+            "SELECT p.id,p.name,p.kind,p.base_url,p.api_key,p.active,
                (SELECT count(*) FROM models m WHERE m.provider_id=p.id) model_count,
                p.created_at,p.updated_at
              FROM providers p ORDER BY p.name",
@@ -105,7 +457,7 @@ struct ProviderInput {
     #[serde(default)]
     base_url: Option<String>,
     #[serde(default)]
-    credential_ref: Option<String>,
+    api_key: Option<String>,
 }
 
 fn provider_kind(kind: &str) -> Result<&str> {
@@ -118,19 +470,153 @@ fn provider_kind(kind: &str) -> Result<&str> {
     }
 }
 
+fn price_time(value: Option<&str>, message: &'static str) -> Result<Option<NaiveTime>> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    NaiveTime::parse_from_str(value, "%H:%M")
+        .or_else(|_| NaiveTime::parse_from_str(value, "%H:%M:%S"))
+        .map(Some)
+        .map_err(|_| Error::invalid(message))
+}
+
+fn price_amount(
+    input_price: f64,
+    cache_hit_input_price: Option<f64>,
+    output_price: f64,
+) -> Result<(f64, f64, f64)> {
+    let cache_hit_input_price = cache_hit_input_price.unwrap_or(input_price);
+    if !input_price.is_finite()
+        || !cache_hit_input_price.is_finite()
+        || !output_price.is_finite()
+        || input_price < 0.0
+        || cache_hit_input_price < 0.0
+        || output_price < 0.0
+    {
+        return Err(Error::invalid("价格必须是非负有限数值"));
+    }
+    Ok((cache_hit_input_price, input_price, output_price))
+}
+
+fn price_weekdays(weekdays: Option<Vec<u8>>) -> Result<i16> {
+    let Some(weekdays) = weekdays else {
+        return Ok(127);
+    };
+    if weekdays.is_empty() {
+        return Err(Error::invalid("至少选择一个适用星期"));
+    }
+    let mut mask = 0i16;
+    for day in weekdays {
+        if !(1..=7).contains(&day) {
+            return Err(Error::invalid("适用星期应为 1 到 7（周一至周日）"));
+        }
+        mask |= 1 << (day - 1);
+    }
+    Ok(mask)
+}
+
+fn price_day_types(day_types: Option<Vec<u8>>) -> Result<i16> {
+    let Some(day_types) = day_types else {
+        return Ok(15);
+    };
+    if day_types.is_empty() {
+        return Err(Error::invalid("至少选择一个日期类型"));
+    }
+    let mut mask = 0i16;
+    for day_type in day_types {
+        if !(1..=4).contains(&day_type) {
+            return Err(Error::invalid(
+                "日期类型应为 1 到 4（普通工作日、周末、法定节假日、调休上班日）",
+            ));
+        }
+        mask |= 1 << (day_type - 1);
+    }
+    Ok(mask)
+}
+
+fn price_currency(currency: Option<String>) -> Result<String> {
+    let currency = currency
+        .unwrap_or_else(|| "CNY".into())
+        .trim()
+        .to_uppercase();
+    if currency.is_empty() || currency.len() > 8 {
+        return Err(Error::invalid("币种应为 1 到 8 个字符"));
+    }
+    Ok(currency)
+}
+
+fn price_slots_overlap(first: (NaiveTime, NaiveTime), second: (NaiveTime, NaiveTime)) -> bool {
+    fn segments((start, end): (NaiveTime, NaiveTime)) -> Vec<(u32, u32)> {
+        let start = start.hour() * 60 + start.minute();
+        let end = end.hour() * 60 + end.minute();
+        if start < end {
+            vec![(start, end)]
+        } else {
+            vec![(start, 1440), (0, end)]
+        }
+    }
+    let first = segments(first);
+    let second = segments(second);
+    first
+        .iter()
+        .any(|(a0, a1)| second.iter().any(|(b0, b1)| a0 < b1 && b0 < a1))
+}
+
+struct PriceRowInput {
+    cache_hit_input_price: f64,
+    input_price: f64,
+    output_price: f64,
+    currency: String,
+    effective_from: Option<DateTime<Utc>>,
+    start_time: Option<NaiveTime>,
+    end_time: Option<NaiveTime>,
+    weekdays: i16,
+    day_types: i16,
+}
+
+async fn insert_price(tx: &mut Tx, model_id: Uuid, price: PriceRowInput) -> Result<Uuid> {
+    Ok(sqlx::query_scalar(
+        "INSERT INTO model_prices(tenant_id,model_id,unit,input_price,cache_hit_input_price,
+           output_price,currency,effective_from,start_time,end_time,weekdays,day_types)
+         VALUES(current_tenant(),$1,$2,$3::numeric,$4::numeric,$5::numeric,$6,
+           COALESCE($7,now()),$8::time,$9::time,$10,$11) RETURNING id",
+    )
+    .bind(model_id)
+    .bind(super::model::PRICE_UNIT)
+    .bind(format!("{:.6}", price.input_price))
+    .bind(format!("{:.6}", price.cache_hit_input_price))
+    .bind(format!("{:.6}", price.output_price))
+    .bind(&price.currency)
+    .bind(price.effective_from)
+    .bind(
+        price
+            .start_time
+            .map(|time| time.format("%H:%M:%S").to_string()),
+    )
+    .bind(
+        price
+            .end_time
+            .map(|time| time.format("%H:%M:%S").to_string()),
+    )
+    .bind(price.weekdays)
+    .bind(price.day_types)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
 #[utoipa::path(post,path="/providers",request_body=ProviderInput,responses((status=200,body=Change),(status=403),(status=409),(status=422)))]
 async fn provider_create(mut a: Auth, Json(input): Json<ProviderInput>) -> Result<Json<Change>> {
     a = a.require("models").await?;
     let name = label(&input.name, "供应商名称应为 1 到 80 个字符")?;
     let kind = provider_kind(input.kind.as_deref().unwrap_or("mock"))?;
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO providers(tenant_id,name,kind,base_url,credential_ref)
+        "INSERT INTO providers(tenant_id,name,kind,base_url,api_key)
          VALUES(current_tenant(),$1,$2,$3,$4) RETURNING id",
     )
     .bind(name)
     .bind(kind)
     .bind(input.base_url.as_deref().unwrap_or("").trim())
-    .bind(input.credential_ref.as_deref().unwrap_or("").trim())
+    .bind(input.api_key.as_deref().unwrap_or("").trim())
     .fetch_one(&mut *a.tx)
     .await?;
     a.finish("providers.create", id).await
@@ -141,7 +627,7 @@ struct ProviderPatch {
     name: Option<String>,
     kind: Option<String>,
     base_url: Option<String>,
-    credential_ref: Option<String>,
+    api_key: Option<String>,
     active: Option<bool>,
 }
 
@@ -152,13 +638,12 @@ async fn provider_update(
     Json(input): Json<ProviderPatch>,
 ) -> Result<Json<Change>> {
     a = a.require("models").await?;
-    let row: Option<(String, String, String, String, bool)> = sqlx::query_as(
-        "SELECT name,kind,base_url,credential_ref,active FROM providers WHERE id=$1",
-    )
-    .bind(id)
-    .fetch_optional(&mut *a.tx)
-    .await?;
-    let Some((name, kind, base_url, credential_ref, active)) = row else {
+    let row: Option<(String, String, String, String, bool)> =
+        sqlx::query_as("SELECT name,kind,base_url,api_key,active FROM providers WHERE id=$1")
+            .bind(id)
+            .fetch_optional(&mut *a.tx)
+            .await?;
+    let Some((name, kind, base_url, api_key, active)) = row else {
         return Err(Error::new(
             StatusCode::NOT_FOUND,
             "not_found",
@@ -174,16 +659,16 @@ async fn provider_update(
         None => kind,
     };
     sqlx::query(
-        "UPDATE providers SET name=$1,kind=$2,base_url=$3,credential_ref=$4,active=$5,updated_at=now() WHERE id=$6",
+        "UPDATE providers SET name=$1,kind=$2,base_url=$3,api_key=$4,active=$5,updated_at=now() WHERE id=$6",
     )
     .bind(&name)
     .bind(&kind)
     .bind(input.base_url.map(|v| v.trim().to_owned()).unwrap_or(base_url))
     .bind(
         input
-            .credential_ref
+            .api_key
             .map(|v| v.trim().to_owned())
-            .unwrap_or(credential_ref),
+            .unwrap_or(api_key),
     )
     .bind(input.active.unwrap_or(active))
     .bind(id)
@@ -203,11 +688,11 @@ struct TestResult {
 async fn provider_test(mut a: Auth, Path(id): Path<Uuid>) -> Result<Json<TestResult>> {
     a = a.require("models").await?;
     let row: Option<(String, String, String, bool)> =
-        sqlx::query_as("SELECT kind,base_url,credential_ref,active FROM providers WHERE id=$1")
+        sqlx::query_as("SELECT kind,base_url,api_key,active FROM providers WHERE id=$1")
             .bind(id)
             .fetch_optional(&mut *a.tx)
             .await?;
-    let Some((kind, base_url, credential_ref, active)) = row else {
+    let Some((kind, base_url, api_key, active)) = row else {
         return Err(Error::new(
             StatusCode::NOT_FOUND,
             "not_found",
@@ -218,7 +703,7 @@ async fn provider_test(mut a: Auth, Path(id): Path<Uuid>) -> Result<Json<TestRes
     let (ok, message) = if !active {
         (false, "供应商已停用".to_owned())
     } else {
-        match super::model::test_provider(&kind, &base_url, &credential_ref).await {
+        match super::model::test_provider(&kind, &base_url, &api_key).await {
             Ok(message) => (true, message),
             Err(message) => (false, message),
         }
@@ -245,8 +730,13 @@ struct ModelPriceRow {
     id: Uuid,
     unit: String,
     input_price: f64,
+    cache_hit_input_price: f64,
     output_price: f64,
     currency: String,
+    start_time: Option<String>,
+    end_time: Option<String>,
+    weekdays: i16,
+    day_types: i16,
     effective_from: DateTime<Utc>,
 }
 
@@ -278,8 +768,11 @@ type ModelRowTuple = (
 
 async fn prices_for(tx: &mut Tx, model_id: Uuid) -> Result<Vec<ModelPriceRow>> {
     Ok(sqlx::query_as(
-        "SELECT id,unit,input_price::float8 input_price,output_price::float8 output_price,
-           currency,effective_from
+        "SELECT id,unit,input_price::float8 input_price,
+           cache_hit_input_price::float8 cache_hit_input_price,
+           output_price::float8 output_price,currency,
+           to_char(start_time,'HH24:MI') start_time,
+           to_char(end_time,'HH24:MI') end_time,weekdays,day_types,effective_from
          FROM model_prices WHERE model_id=$1 ORDER BY effective_from DESC,created_at DESC",
     )
     .bind(model_id)
@@ -427,10 +920,25 @@ async fn model_update(
 
 #[derive(Deserialize, ToSchema)]
 struct PriceInput {
-    #[serde(default)]
-    unit: Option<String>,
+    /// 每百万 tokens 的输入单价（缓存未命中）。
     input_price: f64,
+    /// 每百万 tokens 的输入单价（缓存命中）；留空时与缓存未命中价格相同。
+    #[serde(default)]
+    cache_hit_input_price: Option<f64>,
+    /// 每百万 tokens 的输出单价。
     output_price: f64,
+    /// 每日开始时间（HH:MM，北京时间）；与结束时间同时填写，留空表示全天。
+    #[serde(default)]
+    start_time: Option<String>,
+    /// 每日结束时间（HH:MM，北京时间）；支持跨零点。
+    #[serde(default)]
+    end_time: Option<String>,
+    /// 适用星期，1 到 7 分别代表周一至周日；留空表示每天。
+    #[serde(default)]
+    weekdays: Option<Vec<u8>>,
+    /// 适用日期类型，1=普通工作日、2=周末、3=法定节假日、4=调休上班日；留空表示全部。
+    #[serde(default)]
+    day_types: Option<Vec<u8>>,
     #[serde(default)]
     currency: Option<String>,
     #[serde(default)]
@@ -451,39 +959,158 @@ async fn model_price_create(
     if !exists {
         return Err(Error::new(StatusCode::NOT_FOUND, "not_found", "模型不存在"));
     }
-    if !input.input_price.is_finite()
-        || !input.output_price.is_finite()
-        || input.input_price < 0.0
-        || input.output_price < 0.0
-    {
-        return Err(Error::invalid("价格必须是非负有限数值"));
+    let (cache_hit_input_price, input_price, output_price) = price_amount(
+        input.input_price,
+        input.cache_hit_input_price,
+        input.output_price,
+    )?;
+    let start_time = price_time(input.start_time.as_deref(), "开始时间格式应为 HH:MM")?;
+    let end_time = price_time(input.end_time.as_deref(), "结束时间格式应为 HH:MM")?;
+    if start_time.is_some() != end_time.is_some() {
+        return Err(Error::invalid("分时价格需同时填写开始时间和结束时间"));
     }
-    let unit = input.unit.unwrap_or_else(|| "千 tokens".into());
-    let unit = unit.trim();
-    if unit.is_empty() || unit.chars().count() > 40 {
-        return Err(Error::invalid("计价单位应为 1 到 40 个字符"));
+    if start_time.is_some() && start_time == end_time {
+        return Err(Error::invalid("开始时间和结束时间不能相同"));
     }
-    let currency = input
-        .currency
-        .unwrap_or_else(|| "CNY".into())
-        .trim()
-        .to_uppercase();
-    if currency.is_empty() || currency.len() > 8 {
-        return Err(Error::invalid("币种应为 1 到 8 个字符"));
-    }
-    let price_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO model_prices(tenant_id,model_id,unit,input_price,output_price,currency,effective_from)
-         VALUES(current_tenant(),$1,$2,$3::numeric,$4::numeric,$5,COALESCE($6,now())) RETURNING id",
+    let currency = price_currency(input.currency)?;
+    let weekdays = price_weekdays(input.weekdays)?;
+    let day_types = price_day_types(input.day_types)?;
+    let price_id = insert_price(
+        &mut a.tx,
+        id,
+        PriceRowInput {
+            cache_hit_input_price,
+            input_price,
+            output_price,
+            currency,
+            effective_from: input.effective_from,
+            start_time,
+            end_time,
+            weekdays,
+            day_types,
+        },
     )
-    .bind(id)
-    .bind(unit)
-    .bind(format!("{:.6}", input.input_price))
-    .bind(format!("{:.6}", input.output_price))
-    .bind(&currency)
-    .bind(input.effective_from)
-    .fetch_one(&mut *a.tx)
     .await?;
     a.finish("models.price", price_id).await
+}
+
+#[derive(Deserialize, ToSchema)]
+struct PriceAmountInput {
+    input_price: f64,
+    #[serde(default)]
+    cache_hit_input_price: Option<f64>,
+    output_price: f64,
+}
+
+#[derive(Deserialize, ToSchema)]
+struct PriceSlotInput {
+    /// 每日开始时间（HH:MM，北京时间）。
+    start_time: String,
+    /// 每日结束时间（HH:MM，北京时间）；支持跨零点。
+    end_time: String,
+    input_price: f64,
+    #[serde(default)]
+    cache_hit_input_price: Option<f64>,
+    output_price: f64,
+    /// 适用星期，1 到 7 分别代表周一至周日；留空表示每天。
+    #[serde(default)]
+    weekdays: Option<Vec<u8>>,
+    /// 适用日期类型，1=普通工作日、2=周末、3=法定节假日、4=调休上班日；留空表示全部。
+    #[serde(default)]
+    day_types: Option<Vec<u8>>,
+}
+
+#[derive(Deserialize, ToSchema)]
+struct PriceBatchInput {
+    /// 全天基础价格；与分时时段至少填写一项。
+    #[serde(default)]
+    base: Option<PriceAmountInput>,
+    /// 可同时配置多个不重叠的每日分时时段，时段价格优先于全天价格。
+    #[serde(default)]
+    time_slots: Vec<PriceSlotInput>,
+    #[serde(default)]
+    currency: Option<String>,
+    #[serde(default)]
+    effective_from: Option<DateTime<Utc>>,
+}
+
+#[utoipa::path(post,path="/models/{id}/prices/batch",request_body=PriceBatchInput,responses((status=200,body=Change),(status=403),(status=404),(status=422)))]
+async fn model_price_batch(
+    mut a: Auth,
+    Path(id): Path<Uuid>,
+    Json(input): Json<PriceBatchInput>,
+) -> Result<Json<Change>> {
+    a = a.require("models").await?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM models WHERE id=$1)")
+        .bind(id)
+        .fetch_one(&mut *a.tx)
+        .await?;
+    if !exists {
+        return Err(Error::new(StatusCode::NOT_FOUND, "not_found", "模型不存在"));
+    }
+    let currency = price_currency(input.currency)?;
+    let mut rows = Vec::new();
+    if let Some(base) = input.base {
+        let (cache_hit_input_price, input_price, output_price) = price_amount(
+            base.input_price,
+            base.cache_hit_input_price,
+            base.output_price,
+        )?;
+        rows.push(PriceRowInput {
+            cache_hit_input_price,
+            input_price,
+            output_price,
+            currency: currency.clone(),
+            effective_from: input.effective_from,
+            start_time: None,
+            end_time: None,
+            weekdays: 127,
+            day_types: 15,
+        });
+    }
+    let mut windows = Vec::new();
+    for slot in input.time_slots {
+        let start_time = price_time(Some(&slot.start_time), "开始时间格式应为 HH:MM")?
+            .ok_or_else(|| Error::invalid("分时价格需填写开始时间"))?;
+        let end_time = price_time(Some(&slot.end_time), "结束时间格式应为 HH:MM")?
+            .ok_or_else(|| Error::invalid("分时价格需填写结束时间"))?;
+        if start_time == end_time {
+            return Err(Error::invalid("开始时间和结束时间不能相同"));
+        }
+        let window = (start_time, end_time);
+        if windows
+            .iter()
+            .any(|existing| price_slots_overlap(*existing, window))
+        {
+            return Err(Error::invalid("分时时段不能重叠"));
+        }
+        let (cache_hit_input_price, input_price, output_price) = price_amount(
+            slot.input_price,
+            slot.cache_hit_input_price,
+            slot.output_price,
+        )?;
+        let weekdays = price_weekdays(slot.weekdays)?;
+        let day_types = price_day_types(slot.day_types)?;
+        windows.push(window);
+        rows.push(PriceRowInput {
+            cache_hit_input_price,
+            input_price,
+            output_price,
+            currency: currency.clone(),
+            effective_from: input.effective_from,
+            start_time: Some(start_time),
+            end_time: Some(end_time),
+            weekdays,
+            day_types,
+        });
+    }
+    if rows.is_empty() {
+        return Err(Error::invalid("至少填写全天价格或一个分时时段"));
+    }
+    for price in rows {
+        insert_price(&mut a.tx, id, price).await?;
+    }
+    a.finish("models.price", id).await
 }
 
 #[derive(Serialize, ToSchema, FromRow)]
@@ -495,6 +1122,8 @@ struct AgentSummary {
     active: bool,
     model_id: Option<Uuid>,
     model_name: Option<String>,
+    owner_membership_id: Option<Uuid>,
+    owner_name: Option<String>,
     run_count: i64,
     updated_at: DateTime<Utc>,
 }
@@ -504,7 +1133,8 @@ async fn agents(mut a: Auth) -> Result<Json<Vec<AgentSummary>>> {
     a = a.require("definitions").await?;
     Ok(Json(
         sqlx::query_as(
-            "SELECT a.id,a.name,a.description,a.version,a.active,
+            "SELECT a.id,a.name,a.description,a.version,a.active,a.owner_membership_id,
+               (SELECT m.name FROM memberships m WHERE m.id=a.owner_membership_id) owner_name,
                nullif(a.draft->>'model_id','')::uuid model_id,
                (SELECT m.name FROM models m WHERE m.id=nullif(a.draft->>'model_id','')::uuid) model_name,
                (SELECT count(*) FROM agent_runs r WHERE r.agent_id=a.id) run_count,
@@ -521,6 +1151,11 @@ struct AgentInput {
     name: String,
     #[serde(default)]
     description: String,
+    /// Optional member this agent is attached to. New agents default to
+    /// independent; attaching to another member still needs that member's
+    /// confirmation after creation.
+    #[serde(default)]
+    owner_membership_id: Option<Uuid>,
 }
 
 #[utoipa::path(post,path="/agents",request_body=AgentInput,responses((status=200,body=Change),(status=403),(status=409),(status=422)))]
@@ -528,12 +1163,27 @@ async fn agent_create(mut a: Auth, Json(input): Json<AgentInput>) -> Result<Json
     a = a.require("definitions").await?;
     let name = label(&input.name, "智能体名称应为 1 到 80 个字符")?;
     let draft = AgentDef::default();
+    let mut owner_after_create = None;
+    if let Some(owner_id) = input.owner_membership_id {
+        let active: Option<bool> = sqlx::query_scalar("SELECT active FROM memberships WHERE id=$1")
+            .bind(owner_id)
+            .fetch_optional(&mut *a.tx)
+            .await?;
+        if active != Some(true) {
+            return Err(Error::invalid("所选归属用户不存在或已停用"));
+        }
+        if owner_id == a.member {
+            owner_after_create = Some(owner_id);
+        }
+    }
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO agents(tenant_id,name,description,draft) VALUES(current_tenant(),$1,$2,$3) RETURNING id",
+        "INSERT INTO agents(tenant_id,name,description,draft,owner_membership_id)
+         VALUES(current_tenant(),$1,$2,$3,$4) RETURNING id",
     )
     .bind(name)
     .bind(input.description.trim())
     .bind(serde_json::to_value(&draft).unwrap())
+    .bind(owner_after_create)
     .fetch_one(&mut *a.tx)
     .await?;
     sqlx::query(
@@ -544,6 +1194,11 @@ async fn agent_create(mut a: Auth, Json(input): Json<AgentInput>) -> Result<Json
     .bind(serde_json::to_value(&draft).unwrap())
     .execute(&mut *a.tx)
     .await?;
+    if let Some(owner_id) = input.owner_membership_id
+        && owner_id != a.member
+    {
+        create_ownership_request(&mut a.tx, id, None, owner_id, a.member).await?;
+    }
     a.finish("agents.create", id).await
 }
 
@@ -561,6 +1216,8 @@ struct AgentDetail {
     draft: Value,
     version: i32,
     active: bool,
+    owner_membership_id: Option<Uuid>,
+    owner_name: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     versions: Vec<AgentVersionMeta>,
@@ -572,6 +1229,8 @@ type AgentDetailRow = (
     Value,
     i32,
     bool,
+    Option<Uuid>,
+    Option<String>,
     DateTime<Utc>,
     DateTime<Utc>,
 );
@@ -579,14 +1238,26 @@ type AgentDetailRow = (
 #[utoipa::path(get,path="/agents/{id}",responses((status=200,body=AgentDetail),(status=403),(status=404)))]
 async fn agent_detail(mut a: Auth, Path(id): Path<Uuid>) -> Result<Json<AgentDetail>> {
     a = a.require("definitions").await?;
-    let row: Option<AgentDetailRow> =
-        sqlx::query_as(
-            "SELECT name,description,draft,version,active,created_at,updated_at FROM agents WHERE id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&mut *a.tx)
-        .await?;
-    let Some((name, description, draft, version, active, created_at, updated_at)) = row else {
+    let row: Option<AgentDetailRow> = sqlx::query_as(
+        "SELECT a.name,a.description,a.draft,a.version,a.active,a.owner_membership_id,
+               (SELECT m.name FROM memberships m WHERE m.id=a.owner_membership_id) owner_name,
+               a.created_at,a.updated_at FROM agents a WHERE a.id=$1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *a.tx)
+    .await?;
+    let Some((
+        name,
+        description,
+        draft,
+        version,
+        active,
+        owner_membership_id,
+        owner_name,
+        created_at,
+        updated_at,
+    )) = row
+    else {
         return Err(Error::new(
             StatusCode::NOT_FOUND,
             "not_found",
@@ -606,13 +1277,15 @@ async fn agent_detail(mut a: Auth, Path(id): Path<Uuid>) -> Result<Json<AgentDet
         draft,
         version,
         active,
+        owner_membership_id,
+        owner_name,
         created_at,
         updated_at,
         versions,
     }))
 }
 
-async fn validate_agent_def(tx: &mut Tx, def: &AgentDef) -> Result<()> {
+async fn validate_agent_def(tx: &mut Tx, member: Uuid, admin: bool, def: &AgentDef) -> Result<()> {
     if let Some(model_id) = def.model_id {
         let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM models WHERE id=$1)")
             .bind(model_id)
@@ -628,36 +1301,83 @@ async fn validate_agent_def(tx: &mut Tx, def: &AgentDef) -> Result<()> {
         }
     }
     for base in &def.knowledge_base_ids {
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT FROM knowledge_bases WHERE id=$1)")
-                .bind(base)
-                .fetch_one(&mut **tx)
-                .await?;
-        if !exists {
-            return Err(Error::invalid("所选知识库不存在"));
+        if !super::knowledge::can_access_base(tx, member, admin, *base, false).await? {
+            return Err(Error::invalid("所选知识库不存在或无权访问"));
         }
     }
-    if let Some(pool_id) = def.resource_pool_id {
-        let active: Option<bool> =
-            sqlx::query_scalar("SELECT active FROM resource_pools WHERE id=$1")
-                .bind(pool_id)
-                .fetch_optional(&mut **tx)
-                .await?;
-        if active != Some(true) {
-            return Err(Error::invalid("所选执行资源池不存在或已停用"));
-        }
-    } else if def.tools.iter().any(|tool| tool == "run_job") {
-        return Err(Error::invalid("使用执行任务工具时需选择资源池"));
+    let repository_grants = def.effective_repository_grants();
+    if repository_grants.len() > 20 {
+        return Err(Error::invalid("允许访问的仓库最多 20 个"));
     }
-    if def
-        .job_payload
-        .as_ref()
-        .is_some_and(|payload| !payload.is_object())
-    {
-        return Err(Error::invalid("执行任务参数必须是 JSON 对象"));
+    let mut seen_repositories = std::collections::HashSet::new();
+    for grant in &repository_grants {
+        if !seen_repositories.insert(grant.repository_id) {
+            return Err(Error::invalid("允许访问的仓库不能重复"));
+        }
+        if !matches!(grant.access.as_str(), "read" | "write") {
+            return Err(Error::invalid("仓库访问级别只能是 read 或 write"));
+        }
+        let Some(access) =
+            super::repository::load_repo(tx, member, admin, grant.repository_id, false).await?
+        else {
+            return Err(Error::invalid("所选仓库不存在或无权访问"));
+        };
+        access.require_read()?;
+        if grant.access == "write" {
+            access.require_role("developer")?;
+            access.require_writable()?;
+            let branch = grant
+                .work_branch
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| Error::invalid("可写仓库必须指定工作分支"))?;
+            if !crate::git::valid_branch_name(branch) {
+                return Err(Error::invalid("智能体工作分支名称不合法"));
+            }
+            if grant.base_ref.as_deref().map(str::trim) == Some(branch) {
+                return Err(Error::invalid("工作分支不能与基线分支相同"));
+            }
+        }
+        if let Some(reference) = grant.base_ref.as_deref() {
+            let reference = reference.trim();
+            if reference.chars().count() > 200 || reference.chars().any(char::is_control) {
+                return Err(Error::invalid("仓库基线引用不合法"));
+            }
+        }
+    }
+    if def.repository_paths.len() > 20 {
+        return Err(Error::invalid("指定读取的文件路径最多 20 个"));
+    }
+    for path in &def.repository_paths {
+        let path = path.trim();
+        if !path.is_empty() {
+            super::repository::valid_file_path(path)?;
+        }
+    }
+    if def.repository_search_queries.len() > 5 {
+        return Err(Error::invalid("指定搜索内容最多 5 条"));
+    }
+    for query in &def.repository_search_queries {
+        let query = query.trim();
+        if query.is_empty() || query.chars().count() > 200 || query.chars().any(char::is_control) {
+            return Err(Error::invalid("搜索内容应为 1 到 200 个字符"));
+        }
+    }
+    if let Some(reference) = def.repository_base_ref.as_deref() {
+        let reference = reference.trim();
+        if reference.chars().count() > 200 || reference.chars().any(char::is_control) {
+            return Err(Error::invalid("仓库基线引用不合法"));
+        }
+    }
+    if let Some(branch) = def.repository_work_branch.as_deref() {
+        let branch = branch.trim();
+        if !branch.is_empty() && !crate::git::valid_branch_name(branch) {
+            return Err(Error::invalid("智能体工作分支名称不合法"));
+        }
     }
     if def.limits.max_tokens.is_some_and(|v| v <= 0) {
-        return Err(Error::invalid("最大输出 token 必须大于 0"));
+        return Err(Error::invalid("运行总 Token 预算必须大于 0"));
     }
     if def
         .limits
@@ -676,27 +1396,204 @@ async fn validate_agent_def(tx: &mut Tx, def: &AgentDef) -> Result<()> {
     Ok(())
 }
 
+#[derive(Serialize, ToSchema, Clone, FromRow)]
+struct OwnershipProject {
+    id: Uuid,
+    name: String,
+}
+
+#[derive(Serialize, ToSchema, Clone, FromRow)]
+struct OwnershipRunningTask {
+    id: Uuid,
+    project_id: Uuid,
+    node_name: String,
+    status: String,
+}
+
+#[derive(Serialize, ToSchema, Clone)]
+struct OwnershipImpact {
+    agent_id: Uuid,
+    current_owner_membership_id: Option<Uuid>,
+    target_owner_membership_id: Option<Uuid>,
+    target_owner_name: Option<String>,
+    affected_projects: Vec<OwnershipProject>,
+    running_tasks: Vec<OwnershipRunningTask>,
+}
+
+async fn ownership_impact_data(
+    tx: &mut Tx,
+    agent_id: Uuid,
+    target_owner: Option<Uuid>,
+) -> Result<OwnershipImpact> {
+    let current: Option<Option<Uuid>> =
+        sqlx::query_scalar("SELECT owner_membership_id FROM agents WHERE id=$1")
+            .bind(agent_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    let Some(current_owner_membership_id) = current else {
+        return Err(Error::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "智能体不存在",
+        ));
+    };
+    let target_owner_name = if let Some(target) = target_owner {
+        let name: Option<String> =
+            sqlx::query_scalar("SELECT name FROM memberships WHERE id=$1 AND active")
+                .bind(target)
+                .fetch_optional(&mut **tx)
+                .await?;
+        if name.is_none() {
+            return Err(Error::invalid("目标归属用户不存在或已停用"));
+        }
+        name
+    } else {
+        None
+    };
+    let running_tasks: Vec<OwnershipRunningTask> = sqlx::query_as(
+        "SELECT t.id,t.project_id,t.node_name,t.status
+         FROM tasks t JOIN flow_instances i ON i.id=t.instance_id
+         WHERE i.status='running' AND t.status IN ('pending','claimed','failed')
+           AND EXISTS (
+             SELECT 1 FROM jsonb_array_elements(COALESCE(i.definition->'nodes','[]'::jsonb)) n
+             WHERE n->>'key'=t.node_key AND n->'executor'->>'agent'=$1::text
+           )
+         ORDER BY t.created_at,t.id",
+    )
+    .bind(agent_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let affected_projects: Vec<OwnershipProject> = sqlx::query_as(
+        "SELECT p.id,p.name FROM projects p
+         WHERE EXISTS(SELECT 1 FROM project_agents pa WHERE pa.project_id=p.id AND pa.agent_id=$1)
+            OR EXISTS(SELECT 1 FROM workspace_roots r WHERE r.project_id=p.id AND r.owner_agent_id=$1)
+            OR p.id IN (SELECT t.project_id FROM tasks t
+                        WHERE EXISTS (
+                          SELECT 1 FROM flow_instances i, jsonb_array_elements(COALESCE(i.definition->'nodes','[]'::jsonb)) n
+                          WHERE i.id=t.instance_id AND i.status='running' AND n->>'key'=t.node_key
+                            AND n->'executor'->>'agent'=$1::text
+                        ))
+         ORDER BY p.name,p.id",
+    )
+    .bind(agent_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(OwnershipImpact {
+        agent_id,
+        current_owner_membership_id,
+        target_owner_membership_id: target_owner,
+        target_owner_name,
+        affected_projects,
+        running_tasks,
+    })
+}
+
+async fn create_ownership_request(
+    tx: &mut Tx,
+    agent_id: Uuid,
+    from_membership_id: Option<Uuid>,
+    to_membership_id: Uuid,
+    requested_by: Uuid,
+) -> Result<Uuid> {
+    let impact = ownership_impact_data(tx, agent_id, Some(to_membership_id)).await?;
+    sqlx::query(
+        "UPDATE agent_ownership_requests SET status='cancelled',resolved_at=now()
+         WHERE agent_id=$1 AND status='pending'",
+    )
+    .bind(agent_id)
+    .execute(&mut **tx)
+    .await?;
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent_ownership_requests(tenant_id,agent_id,from_membership_id,
+           to_membership_id,requested_by,affected_projects,running_tasks)
+         VALUES(current_tenant(),$1,$2,$3,$4,$5,$6) RETURNING id",
+    )
+    .bind(agent_id)
+    .bind(from_membership_id)
+    .bind(to_membership_id)
+    .bind(requested_by)
+    .bind(serde_json::to_value(&impact.affected_projects).unwrap_or(Value::Null))
+    .bind(serde_json::to_value(&impact.running_tasks).unwrap_or(Value::Null))
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(id)
+}
+
+async fn apply_agent_ownership(tx: &mut Tx, agent_id: Uuid, owner: Option<Uuid>) -> Result<()> {
+    let old: Option<Option<Uuid>> =
+        sqlx::query_scalar("SELECT owner_membership_id FROM agents WHERE id=$1 FOR UPDATE")
+            .bind(agent_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    let Some(old_owner) = old else {
+        return Err(Error::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "智能体不存在",
+        ));
+    };
+    if let Some(target) = owner {
+        let active: Option<bool> = sqlx::query_scalar("SELECT active FROM memberships WHERE id=$1")
+            .bind(target)
+            .fetch_optional(&mut **tx)
+            .await?;
+        if active != Some(true) {
+            return Err(Error::invalid("目标归属用户不存在或已停用"));
+        }
+    }
+    sqlx::query("UPDATE agents SET owner_membership_id=$1,updated_at=now() WHERE id=$2")
+        .bind(owner)
+        .bind(agent_id)
+        .execute(&mut **tx)
+        .await?;
+    super::workspace::ownership_changed(tx, agent_id, old_owner, owner).await?;
+    Ok(())
+}
+
+fn deserialize_owner_patch<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<Uuid>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // With a plain nested Option, serde collapses `null` into the same value
+    // as an omitted field. A present `null` means "make independent"; an
+    // omitted field leaves the current owner untouched.
+    Option::<Uuid>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize, ToSchema)]
 struct AgentPatch {
     name: Option<String>,
     description: Option<String>,
     definition: Option<AgentDef>,
     active: Option<bool>,
+    /// `null` makes the agent independent; omitted keeps the current owner.
+    #[serde(default, deserialize_with = "deserialize_owner_patch")]
+    owner_membership_id: Option<Option<Uuid>>,
 }
 
-#[utoipa::path(patch,path="/agents/{id}",request_body=AgentPatch,responses((status=200,body=Change),(status=403),(status=404),(status=422)))]
+#[derive(Serialize, ToSchema)]
+struct AgentPatchResult {
+    request_id: Uuid,
+    ownership_request_id: Option<Uuid>,
+    ownership_status: String,
+}
+
+#[utoipa::path(patch,operation_id="agent_update",path="/agents/{id}",request_body=AgentPatch,responses((status=200,body=AgentPatchResult),(status=403),(status=404),(status=422)))]
 async fn agent_update(
     mut a: Auth,
     Path(id): Path<Uuid>,
     Json(input): Json<AgentPatch>,
-) -> Result<Json<Change>> {
+) -> Result<Json<AgentPatchResult>> {
     a = a.require("definitions").await?;
-    let row: Option<(String, String, Value, i32, bool)> =
-        sqlx::query_as("SELECT name,description,draft,version,active FROM agents WHERE id=$1")
-            .bind(id)
-            .fetch_optional(&mut *a.tx)
-            .await?;
-    let Some((name, description, draft, version, active)) = row else {
+    let row: Option<(String, String, Value, i32, bool, Option<Uuid>)> = sqlx::query_as(
+        "SELECT name,description,draft,version,active,owner_membership_id FROM agents WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *a.tx)
+    .await?;
+    let Some((name, description, draft, version, active, current_owner)) = row else {
         return Err(Error::new(
             StatusCode::NOT_FOUND,
             "not_found",
@@ -712,8 +1609,24 @@ async fn agent_update(
         .map(|v| v.trim().to_owned())
         .unwrap_or(description);
     let active = input.active.unwrap_or(active);
+    let requested_owner = input.owner_membership_id;
+    let desired_owner = requested_owner.unwrap_or(current_owner);
+    let needs_confirmation = desired_owner != current_owner
+        && desired_owner.is_some()
+        && desired_owner != Some(a.member);
+    if let Some(target) = desired_owner
+        && Some(target) != current_owner
+    {
+        let active: Option<bool> = sqlx::query_scalar("SELECT active FROM memberships WHERE id=$1")
+            .bind(target)
+            .fetch_optional(&mut *a.tx)
+            .await?;
+        if active != Some(true) {
+            return Err(Error::invalid("目标归属用户不存在或已停用"));
+        }
+    }
     if let Some(def) = &input.definition {
-        validate_agent_def(&mut a.tx, def).await?;
+        validate_agent_def(&mut a.tx, a.member, a.admin, def).await?;
         let new_version = version + 1;
         sqlx::query(
             "UPDATE agents SET name=$1,description=$2,draft=$3,version=$4,active=$5,updated_at=now() WHERE id=$6",
@@ -747,7 +1660,187 @@ async fn agent_update(
         .execute(&mut *a.tx)
         .await?;
     }
-    a.finish("agents.update", id).await
+    let mut ownership_request_id = None;
+    let ownership_status = if desired_owner == current_owner {
+        if current_owner.is_some() {
+            "attached"
+        } else {
+            "independent"
+        }
+        .to_owned()
+    } else if needs_confirmation {
+        ownership_request_id = Some(
+            create_ownership_request(
+                &mut a.tx,
+                id,
+                current_owner,
+                desired_owner.expect("checked above"),
+                a.member,
+            )
+            .await?,
+        );
+        "pending_confirmation".to_owned()
+    } else {
+        apply_agent_ownership(&mut a.tx, id, desired_owner).await?;
+        if desired_owner.is_some() {
+            "attached"
+        } else {
+            "independent"
+        }
+        .to_owned()
+    };
+    let request_id = a.finish_id("agents.update", id).await?;
+    Ok(Json(AgentPatchResult {
+        request_id,
+        ownership_request_id,
+        ownership_status,
+    }))
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct OwnershipImpactQuery {
+    owner_membership_id: Option<Uuid>,
+}
+
+#[utoipa::path(operation_id="agent_ownership_impact",get,path="/agents/{id}/ownership-impact",params(OwnershipImpactQuery),responses((status=200,body=OwnershipImpact),(status=403),(status=404)))]
+async fn agent_ownership_impact(
+    mut a: Auth,
+    Path(id): Path<Uuid>,
+    Query(query): Query<OwnershipImpactQuery>,
+) -> Result<Json<OwnershipImpact>> {
+    a = a.require("definitions").await?;
+    let target = query.owner_membership_id;
+    let impact = ownership_impact_data(&mut a.tx, id, target).await?;
+    Ok(Json(impact))
+}
+
+#[derive(Serialize, ToSchema, FromRow)]
+struct OwnershipRequestView {
+    id: Uuid,
+    agent_id: Uuid,
+    agent_name: String,
+    from_membership_id: Option<Uuid>,
+    from_name: Option<String>,
+    to_membership_id: Uuid,
+    to_name: Option<String>,
+    requested_by: Uuid,
+    requested_by_name: Option<String>,
+    status: String,
+    affected_projects: Value,
+    running_tasks: Value,
+    created_at: DateTime<Utc>,
+    resolved_at: Option<DateTime<Utc>>,
+}
+
+#[utoipa::path(operation_id="agent_ownership_requests",get,path="/agent-ownership-requests",responses((status=200,body=[OwnershipRequestView])))]
+async fn ownership_requests(mut a: Auth) -> Result<Json<Vec<OwnershipRequestView>>> {
+    let rows: Vec<OwnershipRequestView> = sqlx::query_as(
+        "SELECT r.id,r.agent_id,a.name agent_name,r.from_membership_id, fm.name from_name,
+           r.to_membership_id,tm.name to_name,r.requested_by,rm.name requested_by_name,
+           r.status,r.affected_projects,r.running_tasks,r.created_at,r.resolved_at
+         FROM agent_ownership_requests r
+         JOIN agents a ON a.id=r.agent_id
+         LEFT JOIN memberships fm ON fm.id=r.from_membership_id
+         JOIN memberships tm ON tm.id=r.to_membership_id
+         LEFT JOIN memberships rm ON rm.id=r.requested_by
+         WHERE r.to_membership_id=$1 AND r.status='pending'
+         ORDER BY r.created_at DESC,r.id",
+    )
+    .bind(a.member)
+    .fetch_all(&mut *a.tx)
+    .await?;
+    Ok(Json(rows))
+}
+
+#[utoipa::path(operation_id="agent_ownership_confirm",post,path="/agent-ownership-requests/{id}/confirm",responses((status=200,body=Change),(status=403),(status=404),(status=409)))]
+async fn confirm_ownership(mut a: Auth, Path(id): Path<Uuid>) -> Result<Json<Change>> {
+    let request: Option<(Uuid, Option<Uuid>, Uuid, String)> = sqlx::query_as(
+        "SELECT agent_id,from_membership_id,to_membership_id,status
+         FROM agent_ownership_requests WHERE id=$1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *a.tx)
+    .await?;
+    let Some((agent_id, from, to, status)) = request else {
+        return Err(Error::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "归属确认请求不存在",
+        ));
+    };
+    if to != a.member {
+        return a.deny("agents.ownership.confirm", id.to_string()).await;
+    }
+    if status != "pending" {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            "归属确认请求已处理",
+        ));
+    }
+    let current: Option<Option<Uuid>> =
+        sqlx::query_scalar("SELECT owner_membership_id FROM agents WHERE id=$1 FOR UPDATE")
+            .bind(agent_id)
+            .fetch_optional(&mut *a.tx)
+            .await?;
+    let Some(current) = current else {
+        return Err(Error::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "智能体不存在",
+        ));
+    };
+    if current != from {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            "智能体归属已变化，请重新发起确认",
+        ));
+    }
+    apply_agent_ownership(&mut a.tx, agent_id, Some(to)).await?;
+    sqlx::query(
+        "UPDATE agent_ownership_requests SET status='confirmed',resolved_at=now() WHERE id=$1",
+    )
+    .bind(id)
+    .execute(&mut *a.tx)
+    .await?;
+    a.finish("agents.ownership.confirm", format!("{agent_id} -> {to}"))
+        .await
+}
+
+#[utoipa::path(operation_id="agent_ownership_reject",post,path="/agent-ownership-requests/{id}/reject",responses((status=200,body=Change),(status=403),(status=404),(status=409)))]
+async fn reject_ownership(mut a: Auth, Path(id): Path<Uuid>) -> Result<Json<Change>> {
+    let request: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT to_membership_id,status FROM agent_ownership_requests WHERE id=$1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *a.tx)
+    .await?;
+    let Some((to, status)) = request else {
+        return Err(Error::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "归属确认请求不存在",
+        ));
+    };
+    if to != a.member {
+        return a.deny("agents.ownership.reject", id.to_string()).await;
+    }
+    if status != "pending" {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            "归属确认请求已处理",
+        ));
+    }
+    sqlx::query(
+        "UPDATE agent_ownership_requests SET status='rejected',resolved_at=now() WHERE id=$1",
+    )
+    .bind(id)
+    .execute(&mut *a.tx)
+    .await?;
+    a.finish("agents.ownership.reject", id).await
 }
 
 #[utoipa::path(post,path="/agents/{id}/copy",responses((status=200,body=Change),(status=403),(status=404)))]
@@ -830,10 +1923,10 @@ async fn run_by_id(
     Ok(sqlx::query_as(
         "SELECT r.id,r.agent_id,a.name agent_name,r.agent_version,r.project_id,r.task_id,r.status,
            r.input,r.output,(SELECT m.name FROM models m WHERE m.id=r.model_id) model_name,r.created_at,
-           COALESCE((SELECT u.input_tokens FROM usage_entries u WHERE u.agent_run_id=r.id ORDER BY u.created_at LIMIT 1),0)::bigint input_tokens,
-           COALESCE((SELECT u.output_tokens FROM usage_entries u WHERE u.agent_run_id=r.id ORDER BY u.created_at LIMIT 1),0)::bigint output_tokens,
-           COALESCE((SELECT u.cost::float8 FROM usage_entries u WHERE u.agent_run_id=r.id ORDER BY u.created_at LIMIT 1),0) cost,
-           COALESCE((SELECT u.currency FROM usage_entries u WHERE u.agent_run_id=r.id ORDER BY u.created_at LIMIT 1),'CNY') currency
+           COALESCE((SELECT SUM(u.input_tokens)::bigint FROM usage_entries u WHERE u.agent_run_id=r.id OR (r.agent_runtime_run_id IS NOT NULL AND u.agent_runtime_run_id=r.agent_runtime_run_id)),0)::bigint input_tokens,
+           COALESCE((SELECT SUM(u.output_tokens)::bigint FROM usage_entries u WHERE u.agent_run_id=r.id OR (r.agent_runtime_run_id IS NOT NULL AND u.agent_runtime_run_id=r.agent_runtime_run_id)),0)::bigint output_tokens,
+           COALESCE((SELECT SUM(u.cost)::float8 FROM usage_entries u WHERE u.agent_run_id=r.id OR (r.agent_runtime_run_id IS NOT NULL AND u.agent_runtime_run_id=r.agent_runtime_run_id)),0) cost,
+           COALESCE((SELECT u.currency FROM usage_entries u WHERE u.agent_run_id=r.id OR (r.agent_runtime_run_id IS NOT NULL AND u.agent_runtime_run_id=r.agent_runtime_run_id) ORDER BY u.created_at LIMIT 1),'CNY') currency
          FROM agent_runs r JOIN agents a ON a.id=r.agent_id
          WHERE r.id=$1 AND ($2::uuid IS NULL OR r.project_id=$2)",
     )
@@ -887,247 +1980,150 @@ async fn agent_test(
     let Some(model_id) = def.model_id else {
         return Err(Error::invalid("请先为智能体选择模型"));
     };
-    let model: Option<(String, String, bool, String, String, String)> = sqlx::query_as(
-        "SELECT m.name,m.identifier,(m.active AND p.active),p.kind,p.base_url,p.credential_ref
+    let model: Option<(String, bool)> = sqlx::query_as(
+        "SELECT m.name,(m.active AND p.active)
          FROM models m JOIN providers p ON p.id=m.provider_id WHERE m.id=$1",
     )
     .bind(model_id)
     .fetch_optional(&mut *a.tx)
     .await?;
-    let Some((model_name, identifier, model_active, provider_kind, base_url, credential_ref)) =
-        model
-    else {
+    let Some((model_name, model_active)) = model else {
         return Err(Error::invalid("所选模型不存在"));
     };
     if !model_active {
         return Err(Error::invalid("模型或其供应商已停用"));
     }
-    if provider_kind != "mock" {
-        let input_text = input.input.unwrap_or_default();
-        let (request_id, member, tenant, pool) = a.commit_external().await?;
-        let output_text = match super::model::complete_chat(
-            &provider_kind,
-            &base_url,
-            &credential_ref,
-            &identifier,
-            &def.prompt,
-            &input_text,
-            &[],
-            def.limits.max_tokens,
-        )
-        .await
-        {
-            Ok(text) => text,
-            Err(reason) => {
-                super::audit_result(
-                    &pool,
-                    tenant,
-                    member,
-                    "agents.test",
-                    &id.to_string(),
-                    "denied",
-                    request_id,
-                )
-                .await?;
-                return Err(Error::detail(
-                    StatusCode::BAD_GATEWAY,
-                    "model_error",
-                    "模型调用失败",
-                    json!({"reason":reason}),
-                ));
-            }
-        };
-        let structured = match def.output_schema.as_ref() {
-            Some(schema) => {
-                let Some(value) = parse_model_json(&output_text) else {
-                    super::audit_result(
-                        &pool,
-                        tenant,
-                        member,
-                        "agents.test",
-                        &id.to_string(),
-                        "denied",
-                        request_id,
-                    )
-                    .await?;
-                    return Err(Error::detail(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "invalid_input",
-                        "结构化输出无效",
-                        json!({"reason":"模型响应不是合法 JSON"}),
-                    ));
-                };
-                if let Err(reason) = validate_structured(schema, &value) {
-                    super::audit_result(
-                        &pool,
-                        tenant,
-                        member,
-                        "agents.test",
-                        &id.to_string(),
-                        "denied",
-                        request_id,
-                    )
-                    .await?;
-                    return Err(Error::detail(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "invalid_input",
-                        "结构化输出无效",
-                        json!({"reason":reason}),
-                    ));
-                }
-                Some(value)
-            }
-            None => None,
-        };
-        let input_tokens = ((def.prompt.len() + input_text.len()) / 4 + 1) as i64;
-        let output_tokens = ((output_text.len()
-            + structured
-                .as_ref()
-                .map(|value| value.to_string().len())
-                .unwrap_or(0))
-            / 4
-            + 1) as i64;
-        let mut tx = pool.begin().await?;
-        super::scope(&mut tx, tenant).await?;
-        let price: Option<(f64, f64, String)> = sqlx::query_as(
-            "SELECT input_price::float8,output_price::float8,currency FROM model_prices
-             WHERE model_id=$1 AND effective_from<=now()
-             ORDER BY effective_from DESC,created_at DESC LIMIT 1",
-        )
-        .bind(model_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let (cost, currency) = match price {
-            Some((input_price, output_price, currency)) => (
-                (input_tokens as f64 / 1000.0) * input_price
-                    + (output_tokens as f64 / 1000.0) * output_price,
-                currency,
-            ),
-            None => (0.0, "CNY".to_owned()),
-        };
-        let run_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO agent_runs(tenant_id,agent_id,agent_version,status,input,output,model_id,created_by)
-             VALUES(current_tenant(),$1,$2,'completed',$3,$4,$5,$6) RETURNING id",
-        )
-        .bind(id)
-        .bind(version)
-        .bind(json!({"input":input_text,"prompt":def.prompt}))
-        .bind(json!({"text":output_text,"model":model_name,"agent":agent_name,"actions":[],"structured":structured}))
-        .bind(model_id)
-        .bind(member)
-        .fetch_one(&mut *tx)
-        .await?;
-        sqlx::query(
-            "INSERT INTO usage_entries(tenant_id,agent_run_id,model_id,input_tokens,output_tokens,cost,currency,receipt_key)
-             VALUES(current_tenant(),$1,$2,$3,$4,$5::numeric,$6,$7)",
-        )
-        .bind(run_id)
-        .bind(model_id)
-        .bind(input_tokens as i32)
-        .bind(output_tokens as i32)
-        .bind(format!("{cost:.6}"))
-        .bind(&currency)
-        .bind(format!("test-run:{run_id}"))
-        .execute(&mut *tx)
-        .await?;
-        let run = run_by_id(&mut tx, run_id, None).await?.ok_or_else(|| {
-            Error::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "运行记录创建失败",
-            )
-        })?;
-        tx.commit().await?;
-        super::audit_result(
-            &pool,
-            tenant,
-            member,
-            "agents.test",
-            &run_id.to_string(),
-            "success",
-            request_id,
-        )
-        .await?;
-        return Ok(Json(TestRunResult { request_id, run }));
-    }
+
     let input_text = input.input.unwrap_or_default();
-    let prompt_excerpt: String = def.prompt.chars().take(80).collect();
-    let output_text = if prompt_excerpt.trim().is_empty() {
-        format!("模拟模型 {identifier} 收到：{input_text}")
-    } else {
-        format!("模拟模型 {identifier} 按提示词「{prompt_excerpt}」处理：{input_text}")
-    };
-    let structured = match def.output_schema.as_ref() {
-        Some(schema) => match mock_structured(schema, &format!("{agent_name} {input_text}")) {
-            Ok(value) => Some(value),
-            Err(error) => {
-                return Err(Error::detail(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "invalid_input",
-                    "结构化输出无效",
-                    json!({"reason":error}),
-                ));
-            }
+    // Test runs are ordinary unified runtime runs: queued by the manager,
+    // scheduled by the worker and executed inside a per-run Docker container.
+    // They keep the same model gateway, budget accounting and run history as
+    // workspace sessions and workflow agent nodes.
+    let spec = nexora_agent_protocol::RunSpec {
+        system_prompt: def.prompt.clone(),
+        model: nexora_agent_protocol::ModelBinding {
+            model_id,
+            display_name: model_name.clone(),
         },
-        None => None,
+        environment: nexora_agent_protocol::EnvironmentBinding::Empty,
+        toolbox: vec![],
+        mcp_servers: vec![],
+        context: nexora_agent_protocol::ContextPolicy {
+            max_context_chars: (input_text.chars().count() as u32 + 20_000)
+                .clamp(60_000, 1_000_000),
+            output_reserve_chars: 8_192,
+        },
+        limits: nexora_agent_protocol::RunLimits {
+            max_tokens: def.limits.max_tokens.map(i64::from),
+            max_cost: def.limits.max_cost,
+        },
+        output: nexora_agent_protocol::OutputSpec {
+            json_schema: def.output_schema.clone(),
+        },
     };
-    let input_tokens = ((def.prompt.len() + input_text.len()) / 4 + 1) as i64;
-    let output_tokens = ((output_text.len()
-        + structured
-            .as_ref()
-            .map(|value| value.to_string().len())
-            .unwrap_or(0))
-        / 4
-        + 1) as i64;
-    let price: Option<(f64, f64, String)> = sqlx::query_as(
-        "SELECT input_price::float8,output_price::float8,currency FROM model_prices
-         WHERE model_id=$1 AND effective_from<=now()
-         ORDER BY effective_from DESC,created_at DESC LIMIT 1",
+
+    let agent_run_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO agent_runs(id,tenant_id,agent_id,agent_version,status,input,output,model_id,created_by)
+         VALUES($1,current_tenant(),$2,$3,'pending',$4,'{}'::jsonb,$5,$6)",
     )
-    .bind(model_id)
-    .fetch_optional(&mut *a.tx)
-    .await?;
-    let (cost, currency) = match price {
-        Some((input_price, output_price, currency)) => (
-            (input_tokens as f64 / 1000.0) * input_price
-                + (output_tokens as f64 / 1000.0) * output_price,
-            currency,
-        ),
-        None => (0.0, "CNY".to_owned()),
-    };
-    let run_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO agent_runs(tenant_id,agent_id,agent_version,status,input,output,model_id,created_by)
-         VALUES(current_tenant(),$1,$2,'completed',$3,$4,$5,$6) RETURNING id",
-    )
+    .bind(agent_run_id)
     .bind(id)
     .bind(version)
     .bind(json!({"input":input_text,"prompt":def.prompt}))
-    .bind(json!({"text":output_text,"model":model_name,"agent":agent_name,"actions":[],"structured":structured}))
     .bind(model_id)
     .bind(a.member)
-    .fetch_one(&mut *a.tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO usage_entries(tenant_id,agent_run_id,model_id,input_tokens,output_tokens,cost,currency,receipt_key)
-         VALUES(current_tenant(),$1,$2,$3,$4,$5::numeric,$6,$7)",
-    )
-    .bind(run_id)
-    .bind(model_id)
-    .bind(input_tokens as i32)
-    .bind(output_tokens as i32)
-    .bind(format!("{cost:.6}"))
-    .bind(&currency)
-    .bind(format!("test-run:{run_id}"))
     .execute(&mut *a.tx)
     .await?;
-    let run = run_by_id(&mut a.tx, run_id, None).await?.ok_or_else(|| {
-        Error::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            "运行记录创建失败",
-        )
-    })?;
-    let request_id = a.finish_id("agents.test", run_id).await?;
+    let runtime_run_id = super::agent_runtime::create_origin_run(
+        &mut a.tx,
+        "agent_test",
+        agent_run_id,
+        &format!("智能体测试 · {agent_name}"),
+        a.member,
+        &input_text,
+        &spec,
+        &json!([]),
+    )
+    .await?;
+    sqlx::query("UPDATE agent_runs SET agent_runtime_run_id=$1 WHERE id=$2")
+        .bind(runtime_run_id)
+        .bind(agent_run_id)
+        .execute(&mut *a.tx)
+        .await?;
+
+    let request_id = a.request_id();
+    let member = a.member;
+    let tenant = a.tenant;
+    let pool = a.pool.clone();
+    a.commit_external().await?;
+
+    // The worker claims the queued runtime run and delivers its terminal
+    // outcome back into the existing agent_runs history row. Wait for that
+    // delivery so the public test-run endpoint keeps its response shape.
+    let timeout = std::env::var("NEXORA_AGENT_TEST_WAIT_SECONDS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(180)
+        .clamp(1, 900);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(timeout);
+    let run = loop {
+        let mut tx = pool.begin().await?;
+        super::scope(&mut tx, tenant).await?;
+        let status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM agent_runs WHERE id=$1")
+                .bind(agent_run_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        match status.as_deref() {
+            Some("completed") | Some("failed") => {
+                let run = run_by_id(&mut tx, agent_run_id, None)
+                    .await?
+                    .ok_or_else(|| {
+                        Error::new(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "internal_error",
+                            "运行记录不存在",
+                        )
+                    })?;
+                tx.commit().await?;
+                break run;
+            }
+            None => {
+                return Err(Error::new(
+                    StatusCode::NOT_FOUND,
+                    "not_found",
+                    "运行记录不存在",
+                ));
+            }
+            _ => {}
+        }
+        tx.commit().await?;
+        if tokio::time::Instant::now() >= deadline {
+            return Err(Error::detail(
+                StatusCode::GATEWAY_TIMEOUT,
+                "runtime_timeout",
+                "智能体测试等待运行超时",
+                json!({"run_id": agent_run_id, "runtime_run_id": runtime_run_id}),
+            ));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
+
+    super::audit_result(
+        &pool,
+        tenant,
+        member,
+        "agents.test",
+        &agent_run_id.to_string(),
+        if run.status == "completed" {
+            "success"
+        } else {
+            "failed"
+        },
+        request_id,
+    )
+    .await?;
     Ok(Json(TestRunResult { request_id, run }))
 }
 
@@ -1149,10 +2145,10 @@ async fn agent_runs(mut a: Auth, Path(id): Path<Uuid>) -> Result<Json<Vec<AgentR
         sqlx::query_as(
             "SELECT r.id,r.agent_id,a.name agent_name,r.agent_version,r.project_id,r.task_id,r.status,
                r.input,r.output,(SELECT m.name FROM models m WHERE m.id=r.model_id) model_name,r.created_at,
-               COALESCE((SELECT u.input_tokens FROM usage_entries u WHERE u.agent_run_id=r.id ORDER BY u.created_at LIMIT 1),0)::bigint input_tokens,
-               COALESCE((SELECT u.output_tokens FROM usage_entries u WHERE u.agent_run_id=r.id ORDER BY u.created_at LIMIT 1),0)::bigint output_tokens,
-               COALESCE((SELECT u.cost::float8 FROM usage_entries u WHERE u.agent_run_id=r.id ORDER BY u.created_at LIMIT 1),0) cost,
-               COALESCE((SELECT u.currency FROM usage_entries u WHERE u.agent_run_id=r.id ORDER BY u.created_at LIMIT 1),'CNY') currency
+               COALESCE((SELECT SUM(u.input_tokens)::bigint FROM usage_entries u WHERE u.agent_run_id=r.id OR (r.agent_runtime_run_id IS NOT NULL AND u.agent_runtime_run_id=r.agent_runtime_run_id)),0)::bigint input_tokens,
+               COALESCE((SELECT SUM(u.output_tokens)::bigint FROM usage_entries u WHERE u.agent_run_id=r.id OR (r.agent_runtime_run_id IS NOT NULL AND u.agent_runtime_run_id=r.agent_runtime_run_id)),0)::bigint output_tokens,
+               COALESCE((SELECT SUM(u.cost)::float8 FROM usage_entries u WHERE u.agent_run_id=r.id OR (r.agent_runtime_run_id IS NOT NULL AND u.agent_runtime_run_id=r.agent_runtime_run_id)),0) cost,
+               COALESCE((SELECT u.currency FROM usage_entries u WHERE u.agent_run_id=r.id OR (r.agent_runtime_run_id IS NOT NULL AND u.agent_runtime_run_id=r.agent_runtime_run_id) ORDER BY u.created_at LIMIT 1),'CNY') currency
              FROM agent_runs r JOIN agents a ON a.id=r.agent_id
              WHERE r.agent_id=$1 ORDER BY r.created_at DESC LIMIT 100",
         )
@@ -1175,14 +2171,6 @@ async fn project_agent_run(
         .await?
         .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not_found", "运行记录不存在"))?;
     Ok(Json(run))
-}
-
-pub(super) fn parse_model_json(text: &str) -> Option<Value> {
-    let trimmed = text.trim();
-    let trimmed = trimmed.strip_prefix("```json").unwrap_or(trimmed);
-    let trimmed = trimmed.strip_prefix("```").unwrap_or(trimmed);
-    let trimmed = trimmed.strip_suffix("```").unwrap_or(trimmed).trim();
-    serde_json::from_str(trimmed).ok()
 }
 
 fn schema_type(schema: &Value) -> Option<String> {

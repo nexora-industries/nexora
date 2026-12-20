@@ -1,4 +1,4 @@
-use serde_json::Value;
+use futures_util::StreamExt;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -8,7 +8,6 @@ pub struct WorkerReport {
     pub offline_runners: usize,
     pub uncertain_jobs: usize,
     pub resumed_agents: usize,
-    pub model_calls: usize,
     pub reminders: usize,
 }
 
@@ -16,7 +15,7 @@ async fn set_tenant(
     tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
     tenant: Uuid,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("SELECT set_config('nexora.tenant_id',$1,true)")
+    sqlx::query("SELECT set_config('nexora.tenant_id',$1,true),pg_advisory_xact_lock_shared(824617289045617293)")
         .bind(tenant.to_string())
         .execute(&mut **tx)
         .await?;
@@ -84,92 +83,10 @@ async fn emit_reminders(pool: &PgPool, tenant: Uuid) -> Result<usize, Box<dyn st
     Ok((task_reminders + wait_reminders + recheck_reminders) as usize)
 }
 
-async fn process_model_jobs(
+async fn maintain_tenant(
     pool: &PgPool,
     tenant: Uuid,
-) -> Result<usize, Box<dyn std::error::Error>> {
-    let mut processed = 0;
-    while processed < 8 {
-        let mut tx = pool.begin().await?;
-        set_tenant(&mut tx, tenant).await?;
-        let claimed: Option<(Uuid, Value, Uuid)> = sqlx::query_as(
-            "WITH candidate AS (
-               SELECT id FROM jobs
-               WHERE kind='agent_model' AND status='queued' AND pool_id IS NULL
-               ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
-             )
-             UPDATE jobs j
-             SET status='leased',attempts=attempts+1,lease_token=gen_random_uuid(),
-                 lease_expires_at=now()+interval '5 minutes',
-                 started_at=COALESCE(j.started_at,now()),updated_at=now()
-             FROM candidate c WHERE j.id=c.id
-             RETURNING j.id,j.payload,j.lease_token",
-        )
-        .fetch_optional(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        let Some((id, payload, token)) = claimed else {
-            break;
-        };
-        let result = crate::modules::execute_model_job(&payload).await;
-        let mut tx = pool.begin().await?;
-        set_tenant(&mut tx, tenant).await?;
-        match result {
-            Ok(result) => {
-                let updated: Option<Uuid> = sqlx::query_scalar(
-                    "UPDATE jobs SET status='completed',result=$1,error=NULL,lease_token=NULL,
-                       lease_expires_at=NULL,completed_at=now(),updated_at=now()
-                     WHERE id=$2 AND lease_token=$3 AND status='leased' RETURNING id",
-                )
-                .bind(result)
-                .bind(id)
-                .bind(token)
-                .fetch_optional(&mut *tx)
-                .await?;
-                if updated.is_some() {
-                    sqlx::query(
-                        "INSERT INTO job_logs(tenant_id,job_id,message)
-                         VALUES(current_tenant(),$1,'模型调用完成')",
-                    )
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
-                }
-            }
-            Err(error) => {
-                let error: String = error.chars().take(500).collect();
-                let updated: Option<Uuid> = sqlx::query_scalar(
-                    "UPDATE jobs SET status='failed',error=$1,lease_token=NULL,
-                       lease_expires_at=NULL,completed_at=now(),updated_at=now()
-                     WHERE id=$2 AND lease_token=$3 AND status='leased' RETURNING id",
-                )
-                .bind(&error)
-                .bind(id)
-                .bind(token)
-                .fetch_optional(&mut *tx)
-                .await?;
-                if updated.is_some() {
-                    sqlx::query(
-                        "INSERT INTO job_logs(tenant_id,job_id,level,message)
-                         VALUES(current_tenant(),$1,'error',$2)",
-                    )
-                    .bind(id)
-                    .bind(format!("模型调用失败：{error}"))
-                    .execute(&mut *tx)
-                    .await?;
-                }
-            }
-        }
-        tx.commit().await?;
-        processed += 1;
-    }
-    Ok(processed)
-}
-
-pub async fn tick_tenant(
-    pool: &PgPool,
-    tenant: Uuid,
-) -> Result<WorkerReport, Box<dyn std::error::Error>> {
+) -> Result<(usize, usize), Box<dyn std::error::Error>> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant).await?;
     let offline: Vec<Uuid> = sqlx::query_scalar(
@@ -180,47 +97,349 @@ pub async fn tick_tenant(
     )
     .fetch_all(&mut *tx)
     .await?;
-    let uncertain: Vec<Uuid> = sqlx::query_scalar(
-        "UPDATE jobs SET status='uncertain',error=COALESCE(error,'租约过期，结果待核对'),
-           lease_token=NULL,lease_expires_at=NULL,updated_at=now()
-         WHERE status IN ('leased','running')
-           AND lease_expires_at IS NOT NULL AND lease_expires_at < now()
-         RETURNING id",
-    )
-    .fetch_all(&mut *tx)
-    .await?;
-    for id in &uncertain {
-        sqlx::query(
-            "INSERT INTO job_logs(tenant_id,job_id,level,message)
-             VALUES(current_tenant(),$1,'warn','后台任务检查：租约过期，任务标记为待核对')",
-        )
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    }
+    let uncertain = crate::modules::jobs::expire(&mut tx, None).await?;
+    crate::modules::mcp::expire_stale_invocations(&mut tx).await?;
     tx.commit().await?;
+    Ok((offline.len(), uncertain.len()))
+}
+
+pub async fn tick_tenant(
+    pool: &PgPool,
+    tenant: Uuid,
+) -> Result<WorkerReport, Box<dyn std::error::Error>> {
+    tick_tenant_with_git_root(pool, tenant, &crate::git_root_dir()).await
+}
+
+pub async fn tick_tenant_with_git_root(
+    pool: &PgPool,
+    tenant: Uuid,
+    git_root: &std::path::Path,
+) -> Result<WorkerReport, Box<dyn std::error::Error>> {
+    let (offline_runners, uncertain_jobs) = maintain_tenant(pool, tenant).await?;
     let reminders = emit_reminders(pool, tenant).await?;
-    let model_calls = process_model_jobs(pool, tenant).await?;
-    let resumed_agents = crate::modules::resume_agent_tasks(pool, tenant)
+    let _pipeline_jobs = crate::modules::pipeline::process_jobs(pool, tenant, git_root).await?;
+    let _deployments = crate::modules::deploy::process_deployments(pool, tenant, git_root).await?;
+    let _imports = crate::modules::import::process_imports(pool, tenant, git_root).await?;
+    let _exports = crate::modules::export::process_exports(pool, tenant, git_root).await?;
+    let _auto_merge = crate::modules::pull::process_auto_merge(pool, tenant, git_root).await?;
+    let _artifacts =
+        crate::modules::pipeline::process_artifact_retention(pool, tenant, git_root).await?;
+    let _ref_operations = crate::modules::ref_operation::recover_operations(pool, tenant, git_root)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!("Git reference recovery failed for tenant {tenant}: {error}");
+            0
+        });
+    let _mirrors = crate::modules::mirror::process_mirrors(pool, tenant, git_root).await?;
+    let _trash = crate::modules::recycle::process_trash(pool, tenant, git_root).await?;
+    let _workspace_trash = crate::modules::workspace::process_expired_trash(pool, tenant).await?;
+    let _webhooks = crate::modules::webhook::process_webhooks(pool, tenant, git_root).await?;
+    let _runtime_runs = crate::modules::agent_runtime::tick(pool, tenant)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!("agent-runtime tick failed: {error}");
+            0
+        });
+    let _agent_tests = crate::modules::agent_runtime::deliver_agent_tests(pool, tenant)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!("agent-test delivery failed: {error}");
+            0
+        });
+    let _task_delegations = crate::modules::task_delegation::deliver(pool, tenant)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!("task-delegation delivery failed: {error}");
+            0
+        });
+    let _cost_ledger = crate::modules::cost::process_tenant(pool, tenant)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!("cost ledger tick failed: {error}");
+            0
+        });
+    let _cost_notifications = crate::modules::cost::dispatch_tenant(pool, tenant)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!("cost notification tick failed: {error}");
+            0
+        });
+    let _portrait_facts = crate::modules::portrait::process_tenant_guarded(pool, tenant).await;
+    let _portrait_notifications = crate::modules::portrait::dispatch_tenant(pool, tenant)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!("portrait notification tick failed: {}", error.message());
+            0
+        });
+    let resumed_agents = crate::modules::resume_agent_tasks(pool, tenant, git_root)
         .await
         .map_err(|error| std::io::Error::other(error.2))?;
     Ok(WorkerReport {
         tenant,
-        offline_runners: offline.len(),
-        uncertain_jobs: uncertain.len(),
+        offline_runners,
+        uncertain_jobs,
         resumed_agents,
-        model_calls,
         reminders,
     })
 }
 
 pub async fn tick_all(pool: &PgPool) -> Result<Vec<WorkerReport>, Box<dyn std::error::Error>> {
+    tick_all_with_git_root(pool, &crate::git_root_dir()).await
+}
+
+pub async fn tick_all_with_git_root(
+    pool: &PgPool,
+    git_root: &std::path::Path,
+) -> Result<Vec<WorkerReport>, Box<dyn std::error::Error>> {
     let tenants: Vec<Uuid> = sqlx::query_scalar("SELECT worker_tenant_ids()")
         .fetch_all(pool)
         .await?;
     let mut reports = Vec::with_capacity(tenants.len());
     for tenant in tenants {
-        reports.push(tick_tenant(pool, tenant).await?);
+        reports.push(tick_tenant_with_git_root(pool, tenant, git_root).await?);
     }
     Ok(reports)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum WorkerGroup {
+    Maintenance,
+    Pipelines,
+    Deployments,
+    Imports,
+    Mirrors,
+    Agents,
+    Costs,
+    Portraits,
+    Housekeeping,
+    Webhooks,
+}
+
+pub const WORKER_GROUPS: [WorkerGroup; 10] = [
+    WorkerGroup::Maintenance,
+    WorkerGroup::Pipelines,
+    WorkerGroup::Deployments,
+    WorkerGroup::Imports,
+    WorkerGroup::Mirrors,
+    WorkerGroup::Agents,
+    WorkerGroup::Costs,
+    WorkerGroup::Portraits,
+    WorkerGroup::Housekeeping,
+    WorkerGroup::Webhooks,
+];
+
+async fn tick_group_tenant(
+    pool: &PgPool,
+    tenant: Uuid,
+    git_root: &std::path::Path,
+    group: WorkerGroup,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    match group {
+        WorkerGroup::Maintenance => {
+            let (offline, uncertain) = maintain_tenant(pool, tenant).await?;
+            Ok(offline + uncertain + emit_reminders(pool, tenant).await?)
+        }
+        WorkerGroup::Pipelines => {
+            let merged = crate::modules::pull::process_auto_merge(pool, tenant, git_root).await?;
+            Ok(merged + crate::modules::pipeline::process_jobs(pool, tenant, git_root).await?)
+        }
+        WorkerGroup::Deployments => {
+            crate::modules::deploy::process_deployments(pool, tenant, git_root).await
+        }
+        WorkerGroup::Imports => {
+            let imported = crate::modules::import::process_imports(pool, tenant, git_root).await?;
+            Ok(imported + crate::modules::export::process_exports(pool, tenant, git_root).await?)
+        }
+        WorkerGroup::Mirrors => {
+            let recovered =
+                crate::modules::ref_operation::recover_operations(pool, tenant, git_root)
+                    .await
+                    .map_err(std::io::Error::other)?;
+            Ok(recovered + crate::modules::mirror::process_mirrors(pool, tenant, git_root).await?)
+        }
+        WorkerGroup::Agents => {
+            let mut count = crate::modules::agent_runtime::tick(pool, tenant).await?;
+            count += crate::modules::agent_runtime::deliver_agent_tests(pool, tenant).await?;
+            count += crate::modules::task_delegation::deliver(pool, tenant).await?;
+            count += crate::modules::resume_agent_tasks(pool, tenant, git_root)
+                .await
+                .map_err(|error| std::io::Error::other(error.2))?;
+            Ok(count)
+        }
+        WorkerGroup::Costs => {
+            let inserted = crate::modules::cost::process_tenant(pool, tenant).await?;
+            Ok(inserted + crate::modules::cost::dispatch_tenant(pool, tenant).await?)
+        }
+        WorkerGroup::Portraits => {
+            let inserted = crate::modules::portrait::process_tenant_guarded(pool, tenant).await;
+            Ok(inserted
+                + crate::modules::portrait::dispatch_tenant(pool, tenant)
+                    .await
+                    .map_err(|error| std::io::Error::other(error.message()))?)
+        }
+        WorkerGroup::Housekeeping => {
+            let mut count =
+                crate::modules::pipeline::process_artifact_retention(pool, tenant, git_root)
+                    .await?;
+            count += crate::modules::recycle::process_trash(pool, tenant, git_root).await?;
+            count += crate::modules::workspace::process_expired_trash(pool, tenant).await?;
+            Ok(count)
+        }
+        WorkerGroup::Webhooks => {
+            crate::modules::webhook::process_webhooks(pool, tenant, git_root).await
+        }
+    }
+}
+
+/// Run one consumer category across tenants with bounded concurrency. A slow
+/// build, import or cost scan cannot delay the other categories' next tick.
+pub async fn tick_group_all(
+    pool: &PgPool,
+    group: WorkerGroup,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tenants: Vec<Uuid> = sqlx::query_scalar("SELECT worker_tenant_ids()")
+        .fetch_all(pool)
+        .await?;
+    let git_root = crate::git_root_dir();
+    let limit = std::env::var("NEXORA_WORKER_TENANT_CONCURRENCY")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(4)
+        .clamp(1, 32);
+    futures_util::stream::iter(tenants)
+        .for_each_concurrent(limit, |tenant| {
+            let git_root = git_root.clone();
+            async move {
+                if let Err(error) = tick_group_tenant(pool, tenant, &git_root, group).await {
+                    tracing::error!("worker {group:?} failed for tenant {tenant}: {error}");
+                }
+            }
+        })
+        .await;
+    Ok(())
+}
+
+/// 只驱动流水线任务，供运维脚本或测试在隔离环境执行。
+pub async fn tick_deployments_tenant(
+    pool: &PgPool,
+    tenant: Uuid,
+    git_root: &std::path::Path,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    crate::modules::deploy::process_deployments(pool, tenant, git_root).await
+}
+
+/// 只驱动单个租户的降本增效增量归集（供运维脚本和隔离测试使用）。
+pub async fn tick_cost_tenant(
+    pool: &PgPool,
+    tenant: Uuid,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    let inserted = crate::modules::cost::process_tenant(pool, tenant).await?;
+    let notified = crate::modules::cost::dispatch_tenant(pool, tenant).await?;
+    Ok(inserted + notified)
+}
+
+pub async fn tick_pipelines(
+    pool: &PgPool,
+    git_root: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tenants: Vec<Uuid> = sqlx::query_scalar("SELECT worker_tenant_ids()")
+        .fetch_all(pool)
+        .await?;
+    for tenant in tenants {
+        crate::modules::pipeline::process_jobs(pool, tenant, git_root).await?;
+        crate::modules::webhook::process_webhooks(pool, tenant, git_root).await?;
+    }
+    Ok(())
+}
+
+/// 只驱动单个租户的流水线任务。
+pub async fn tick_pipelines_tenant(
+    pool: &PgPool,
+    tenant: Uuid,
+    git_root: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    crate::modules::pipeline::process_jobs(pool, tenant, git_root).await?;
+    Ok(())
+}
+
+/// 只驱动单个租户的临时制品保留期清理。
+pub async fn tick_artifacts_tenant(
+    pool: &PgPool,
+    tenant: Uuid,
+    git_root: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    crate::modules::pipeline::process_artifact_retention(pool, tenant, git_root).await?;
+    Ok(())
+}
+
+/// 只驱动单个租户的合并请求自动合并。
+pub async fn tick_auto_merge_tenant(
+    pool: &PgPool,
+    tenant: Uuid,
+    git_root: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    crate::modules::pull::process_auto_merge(pool, tenant, git_root).await?;
+    Ok(())
+}
+
+/// 只驱动单个租户的仓库回收站清理。
+pub async fn tick_trash_tenant(
+    pool: &PgPool,
+    tenant: Uuid,
+    git_root: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    crate::modules::recycle::process_trash(pool, tenant, git_root).await?;
+    Ok(())
+}
+
+/// 只恢复单个租户已经持久化、但结果尚未落账的 Git 引用操作。
+pub async fn recover_git_refs_tenant(
+    pool: &PgPool,
+    tenant: Uuid,
+    git_root: &std::path::Path,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    crate::modules::ref_operation::recover_operations(pool, tenant, git_root)
+        .await
+        .map_err(std::io::Error::other)
+        .map_err(Into::into)
+}
+
+/// 只驱动单个租户的仓库镜像同步。
+pub async fn tick_mirrors_tenant(
+    pool: &PgPool,
+    tenant: Uuid,
+    git_root: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    crate::modules::mirror::process_mirrors(pool, tenant, git_root).await?;
+    Ok(())
+}
+
+/// 只驱动单个租户的仓库导出。
+pub async fn tick_exports_tenant(
+    pool: &PgPool,
+    tenant: Uuid,
+    git_root: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    crate::modules::export::process_exports(pool, tenant, git_root).await?;
+    Ok(())
+}
+
+/// 只驱动单个租户的仓库导入。
+pub async fn tick_imports_tenant(
+    pool: &PgPool,
+    tenant: Uuid,
+    git_root: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    crate::modules::import::process_imports(pool, tenant, git_root).await?;
+    Ok(())
+}
+
+/// 只驱动单个租户的 Webhook 投递。
+pub async fn tick_webhooks_tenant(
+    pool: &PgPool,
+    tenant: Uuid,
+    git_root: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    crate::modules::webhook::process_webhooks(pool, tenant, git_root).await?;
+    Ok(())
 }

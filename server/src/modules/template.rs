@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, HashSet};
 
 pub const ROLES: [&str; 4] = ["owner", "editor", "viewer", "guest"];
 pub const ACTIONS: [&str; 6] = ["view", "create", "update", "submit", "return", "approve"];
-pub const FIELD_TYPES: [&str; 9] = [
+pub const FIELD_TYPES: [&str; 10] = [
     "text",
+    "html",
     "number",
     "date",
     "boolean",
@@ -16,6 +17,12 @@ pub const FIELD_TYPES: [&str; 9] = [
     "record",
     "list",
 ];
+/// HTML custom fields store a single UTF-8 document and are always rendered in
+/// an isolated preview. Static preview is the default; interactive preview
+/// must be opted in by the template designer.
+pub const HTML_PREVIEW_MODES: [&str; 2] = ["static", "interactive"];
+/// Largest HTML source accepted for a single field, in UTF-8 bytes.
+pub const MAX_HTML_BYTES: usize = 1024 * 1024;
 pub const DISPLAYS: [&str; 3] = ["list", "grid", "tree"];
 
 /// Every view must contain these system fields. Presence is enforced separately
@@ -60,10 +67,40 @@ pub struct FieldDef {
     pub ref_view: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub validation: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub html_preview: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
+pub struct ObjectLayout {
+    pub name: String,
+    pub display: String,
+    #[serde(default)]
+    pub columns: Vec<String>,
+    #[serde(default)]
+    pub create_form: Vec<String>,
+    #[serde(default)]
+    pub edit_form: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
+pub struct ApprovalRule {
+    pub field: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub one_of: Vec<Value>,
+}
+
+/// The legacy view key remains the durable object identifier. Layouts may
+/// change independently without changing record keys, ACLs or flow bindings.
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
 pub struct ViewDef {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layouts: Vec<ObjectLayout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_rules: Option<Vec<ApprovalRule>>,
     pub key: String,
     pub name: String,
     #[serde(default)]
@@ -79,10 +116,12 @@ pub struct ViewDef {
     pub columns: Vec<String>,
     #[serde(default)]
     pub default_columns: Vec<String>,
+    /// Ordered custom fields shown in the create/edit form. Empty means all
+    /// custom fields (legacy templates keep working unchanged).
+    #[serde(default)]
+    pub form: Vec<String>,
     #[serde(default)]
     pub fields: Vec<FieldDef>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub extensions: Vec<String>,
 }
 
 fn default_display() -> String {
@@ -99,7 +138,7 @@ pub struct TemplateDef {
     pub triggers: Vec<super::workflow::TriggerDef>,
 }
 
-#[derive(Serialize, ToSchema, Clone)]
+#[derive(Serialize, ToSchema, Clone, Debug)]
 pub struct ValidationError {
     pub path: String,
     pub message: String,
@@ -116,7 +155,7 @@ pub(super) fn key_ok(value: &str) -> bool {
 
 pub fn type_ok(field: &FieldDef, value: &Value) -> bool {
     match field.kind.as_str() {
-        "text" | "date" => value.is_string(),
+        "text" | "date" | "html" => value.is_string(),
         "number" => value.is_number(),
         "boolean" => value.is_boolean(),
         "select" => value
@@ -133,6 +172,42 @@ pub fn type_ok(field: &FieldDef, value: &Value) -> bool {
     }
 }
 
+/// The effective UTF-8 byte limit for an HTML field. Invalid values are
+/// rejected by `validate_template`; clamping keeps runtime writes safe even if
+/// a definition bypassed template validation.
+pub fn html_max_bytes(field: &FieldDef) -> usize {
+    field
+        .validation
+        .as_ref()
+        .and_then(|validation| validation.get("max_bytes"))
+        .and_then(Value::as_u64)
+        .map(|value| value.min(MAX_HTML_BYTES as u64) as usize)
+        .unwrap_or(MAX_HTML_BYTES)
+}
+
+/// Validates a value that is about to be written to a custom field. HTML
+/// values must be non-blank strings within the configured byte limit. The
+/// caller decides how to surface the returned Chinese reason.
+pub fn field_value_error(field: &FieldDef, value: &Value) -> Option<String> {
+    if field.kind == "html" {
+        let Some(text) = value.as_str() else {
+            return Some(format!("字段「{}」的值必须是 HTML 文本", field.name));
+        };
+        if text.trim().is_empty() {
+            return Some(format!("字段「{}」的 HTML 内容不能为空白", field.name));
+        }
+        let max = html_max_bytes(field);
+        if text.len() > max {
+            return Some(format!(
+                "字段「{}」的 HTML 内容超过 {max} 字节上限",
+                field.name
+            ));
+        }
+        return None;
+    }
+    (!type_ok(field, value)).then(|| format!("字段「{}」的值与字段类型或选项不一致", field.name))
+}
+
 pub fn system_fields() -> Vec<FieldDef> {
     SYSTEM_FIELDS
         .iter()
@@ -146,6 +221,7 @@ pub fn system_fields() -> Vec<FieldDef> {
             options: vec![],
             ref_view: None,
             validation: None,
+            html_preview: None,
         })
         .collect()
 }
@@ -182,6 +258,8 @@ pub fn default_delete_scope() -> BTreeMap<String, String> {
 
 pub fn default_view() -> ViewDef {
     ViewDef {
+        layouts: vec![],
+        approval_rules: Some(vec![]),
         key: "general".into(),
         name: "默认视图".into(),
         description: String::new(),
@@ -190,8 +268,53 @@ pub fn default_view() -> ViewDef {
         delete_scope: default_delete_scope(),
         columns: vec!["title".into(), "status".into(), "updated_at".into()],
         default_columns: vec!["title".into(), "status".into()],
+        form: Vec::new(),
         fields: system_fields(),
-        extensions: Vec::new(),
+    }
+}
+
+/// A new template starts with one editable main graph. The placeholder node is
+/// valid so the template can be saved and bound immediately; designers replace
+/// it with their real graph.
+pub fn default_flow(view_key: &str) -> super::workflow::FlowDef {
+    use super::workflow::{Executor, FlowDef, NodeDef, NodeViewGrant};
+    FlowDef {
+        reusable: false,
+        key: "main".into(),
+        name: "主流程".into(),
+        description: String::new(),
+        start: Some("handle_task".into()),
+        input: None,
+        nodes: vec![NodeDef {
+            evidence: None,
+            key: "handle_task".into(),
+            name: "办理任务".into(),
+            description: String::new(),
+            x: 160.0,
+            y: 120.0,
+            views: vec![NodeViewGrant {
+                view: view_key.into(),
+                actions: vec!["view".into(), "submit".into(), "approve".into()],
+                scope: "input".into(),
+            }],
+            executor: Some(Executor {
+                kind: "role".into(),
+                role: Some("owner".into()),
+                membership_id: None,
+                agent: None,
+                agent_version: None,
+            }),
+            mode: "direct".into(),
+            terminal: true,
+            join: false,
+            due_hours: None,
+            plan_days: None,
+            plan_role: None,
+            instructions: String::new(),
+            maps: vec![],
+        }],
+        edges: vec![],
+        ranges: vec![],
     }
 }
 
@@ -223,18 +346,6 @@ pub fn validate_template(def: &TemplateDef) -> Vec<ValidationError> {
                 format!("{base}.display"),
                 "默认展示方式只能是列表、网格或树形".into(),
             );
-        }
-        let mut extensions = HashSet::new();
-        for (ei, extension) in view.extensions.iter().enumerate() {
-            if !key_ok(extension) {
-                push(
-                    format!("{base}.extensions[{ei}]"),
-                    "扩展标识需以小写字母开头，仅含小写字母、数字和下划线".into(),
-                );
-            }
-            if !extensions.insert(extension) {
-                push(format!("{base}.extensions[{ei}]"), "扩展标识重复".into());
-            }
         }
         for (role, actions) in &view.permissions {
             if !ROLES.contains(&role.as_str()) {
@@ -278,6 +389,59 @@ pub fn validate_template(def: &TemplateDef) -> Vec<ValidationError> {
             if !FIELD_TYPES.contains(&field.kind.as_str()) {
                 push(format!("{fb}.type"), format!("未知字段类型 {}", field.kind));
             }
+            let is_html = field.kind == "html";
+            if !is_html && field.html_preview.is_some() {
+                push(
+                    format!("{fb}.html_preview"),
+                    "只有 HTML 字段可以配置预览方式".into(),
+                );
+            }
+            if is_html {
+                if let Some(mode) = field.html_preview.as_deref()
+                    && !HTML_PREVIEW_MODES.contains(&mode)
+                {
+                    push(
+                        format!("{fb}.html_preview"),
+                        "HTML 预览方式只能是静态预览或交互预览".into(),
+                    );
+                }
+                if !field.options.is_empty() {
+                    push(format!("{fb}.options"), "HTML 字段不支持选项配置".into());
+                }
+                if field.ref_view.is_some() {
+                    push(format!("{fb}.ref_view"), "HTML 字段不支持引用配置".into());
+                }
+                if let Some(validation) = &field.validation {
+                    match validation.as_object() {
+                        Some(map) => {
+                            for key in map.keys() {
+                                if key != "max_bytes" {
+                                    push(
+                                        format!("{fb}.validation.{key}"),
+                                        format!("HTML 字段不支持校验项 {key}"),
+                                    );
+                                }
+                            }
+                            if let Some(max) = map.get("max_bytes")
+                                && !max.as_u64().is_some_and(|value| {
+                                    value > 0 && value <= MAX_HTML_BYTES as u64
+                                })
+                            {
+                                push(
+                                    format!("{fb}.validation.max_bytes"),
+                                    format!(
+                                        "HTML 字段的字节上限必须是 1 到 {MAX_HTML_BYTES} 的整数"
+                                    ),
+                                );
+                            }
+                        }
+                        None => push(
+                            format!("{fb}.validation"),
+                            "HTML 字段的校验配置必须是对象".into(),
+                        ),
+                    }
+                }
+            }
             if matches!(field.kind.as_str(), "select" | "multiselect") {
                 if field.options.is_empty() {
                     push(format!("{fb}.options"), "单选和多选字段需要配置选项".into());
@@ -306,6 +470,10 @@ pub fn validate_template(def: &TemplateDef) -> Vec<ValidationError> {
                     format!("{fb}.default"),
                     "默认值与字段类型或选项不一致".into(),
                 );
+            } else if let Some(default) = &field.default
+                && let Some(message) = field_value_error(field, default)
+            {
+                push(format!("{fb}.default"), message);
             }
         }
         let system_set: HashSet<&str> = SYSTEM_FIELDS.iter().map(|s| s.0).collect();
@@ -333,6 +501,70 @@ pub fn validate_template(def: &TemplateDef) -> Vec<ValidationError> {
                 push(
                     format!("{base}.fields.{}", field.key),
                     "未知系统字段，请使用自定义字段".into(),
+                );
+            }
+        }
+        let mut names = HashSet::new();
+        for layout in &view.layouts {
+            if layout.name.trim().is_empty()
+                || layout.name.chars().count() > 40
+                || !names.insert(layout.name.trim())
+                || !DISPLAYS.contains(&layout.display.as_str())
+            {
+                push(
+                    format!("{base}.layouts"),
+                    "布局名称无效、重复或展示方式无效".into(),
+                );
+            }
+            for (fields, columns) in [
+                (&layout.columns, true),
+                (&layout.create_form, false),
+                (&layout.edit_form, false),
+            ] {
+                let mut seen = HashSet::new();
+                for field in fields {
+                    if !seen.insert(field)
+                        || !(if columns {
+                            view.columns.contains(field)
+                        } else {
+                            view.fields.iter().any(|f| !f.system && f.key == *field)
+                        })
+                    {
+                        push(
+                            format!("{base}.layouts"),
+                            format!("布局字段无效或重复 {field}"),
+                        );
+                    }
+                }
+            }
+            for field in view
+                .fields
+                .iter()
+                .filter(|f| !f.system && f.required && f.default.is_none())
+            {
+                if !layout.create_form.is_empty() && !layout.create_form.contains(&field.key) {
+                    push(
+                        format!("{base}.layouts"),
+                        format!("新建表单缺少必填字段 {}", field.name),
+                    );
+                }
+            }
+        }
+        for rule in view.approval_rules.iter().flatten() {
+            let valid = view.fields.iter().any(|f| {
+                !f.system && f.key == rule.field && rule.one_of.iter().all(|v| type_ok(f, v))
+            });
+            if !valid
+                || rule.message.trim().is_empty()
+                || rule.node.as_ref().is_some_and(|key| {
+                    !def.flows
+                        .iter()
+                        .any(|flow| flow.nodes.iter().any(|n| n.key == *key))
+                })
+            {
+                push(
+                    format!("{base}.approval_rules"),
+                    format!("审批规则引用的字段、值、提示或节点无效 {}", rule.field),
                 );
             }
         }
@@ -366,6 +598,37 @@ pub fn validate_template(def: &TemplateDef) -> Vec<ValidationError> {
                     format!("{base}.default_columns"),
                     format!("默认列必须来自可选列：{column}"),
                 );
+            }
+        }
+        let mut seen_form = HashSet::new();
+        for field_key in &view.form {
+            if !seen_form.insert(field_key) {
+                push(format!("{base}.form"), format!("表单字段重复：{field_key}"));
+            }
+            match view.fields.iter().find(|field| &field.key == field_key) {
+                None => push(
+                    format!("{base}.form"),
+                    format!("表单字段只能引用本视图字段：{field_key}"),
+                ),
+                Some(field) if field.system => push(
+                    format!("{base}.form"),
+                    format!("系统字段由平台展示，表单只配置自定义字段：{field_key}"),
+                ),
+                Some(_) => {}
+            }
+        }
+        if !view.form.is_empty() {
+            for field in &view.fields {
+                if !field.system
+                    && field.required
+                    && field.default.is_none()
+                    && !view.form.contains(&field.key)
+                {
+                    push(
+                        format!("{base}.form"),
+                        format!("必填字段未配置默认值时必须出现在表单中：{}", field.key),
+                    );
+                }
             }
         }
     }
@@ -442,22 +705,86 @@ async fn seeded(tx: &mut Tx) -> Result<()> {
         if def.flows.is_empty() && def.triggers.is_empty() {
             continue;
         }
-        let stored: Option<(i32, Value)> =
-            sqlx::query_as("SELECT version,draft FROM templates WHERE name=$1")
-                .bind(name)
-                .fetch_optional(&mut **tx)
-                .await?;
+        let stored: Option<(Uuid, i32, Value, Option<i32>)> = sqlx::query_as(
+            "SELECT id,version,draft,published_version FROM templates WHERE name=$1",
+        )
+        .bind(name)
+        .fetch_optional(&mut **tx)
+        .await?;
         let default_triggers = def.triggers.len();
-        if let Some((version, draft)) = stored {
-            let stored_flows_empty = draft
+        if let Some((id, version, draft, published_version)) = stored {
+            let stored_flows = draft
                 .get("flows")
                 .and_then(Value::as_array)
-                .is_none_or(Vec::is_empty);
+                .map_or(0, Vec::len);
+            let stored_flows_empty = stored_flows == 0;
             let stored_triggers = draft
                 .get("triggers")
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len);
-            if version == 1 && (stored_flows_empty || stored_triggers < default_triggers) {
+            let stored_views = draft
+                .get("views")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let missing_html_field = def.views.iter().any(|view| {
+                let stored_fields = stored_views
+                    .iter()
+                    .find(|stored| {
+                        stored.get("key").and_then(Value::as_str) == Some(view.key.as_str())
+                    })
+                    .and_then(|stored| stored.get("fields"))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                view.fields
+                    .iter()
+                    .filter(|field| !field.system && field.kind == "html")
+                    .any(|field| {
+                        !stored_fields.iter().any(|stored| {
+                            stored.get("key").and_then(Value::as_str) == Some(field.key.as_str())
+                                && stored.get("type").and_then(Value::as_str) == Some("html")
+                        })
+                    })
+            });
+            let has_children = draft["flows"]
+                .as_array()
+                .is_some_and(|flows| flows.iter().any(|f| f["reusable"] == true));
+            let legacy_multi_flow = stored_flows > 1 && def.flows.len() == 1 && !has_children;
+            if legacy_multi_flow {
+                // The old built-in examples used one flow per stage. Promote an
+                // untouched legacy example to the single-main-graph format as a
+                // new version; existing project snapshots keep their old version.
+                let new_draft = serde_json::to_value(&def).unwrap();
+                let new_version = version + 1;
+                let was_published = published_version.is_some();
+                sqlx::query(
+                    "UPDATE templates SET draft=$1,version=$2,
+                       published=CASE WHEN published_version IS NOT NULL THEN $1 ELSE published END,
+                       published_version=CASE WHEN published_version IS NOT NULL THEN $2 ELSE published_version END,
+                       updated_at=now()
+                     WHERE id=$3",
+                )
+                .bind(&new_draft)
+                .bind(new_version)
+                .bind(id)
+                .execute(&mut **tx)
+                .await?;
+                if was_published {
+                    sqlx::query(
+                        "INSERT INTO template_versions(tenant_id,template_id,version,snapshot,published_at)
+                         SELECT tenant_id,id,version,draft,now() FROM templates WHERE id=$1
+                         ON CONFLICT(template_id,version) DO UPDATE
+                           SET snapshot=EXCLUDED.snapshot,published_at=now()",
+                    )
+                    .bind(id)
+                    .execute(&mut **tx)
+                    .await?;
+                }
+            } else if version == 1
+                && !has_children
+                && (stored_flows_empty || stored_triggers < default_triggers || missing_html_field)
+            {
                 sqlx::query(
                     "UPDATE templates SET draft=$1,updated_at=now() WHERE name=$2 AND version=1",
                 )
@@ -535,9 +862,11 @@ async fn create(mut a: Auth, Json(input): Json<TemplateInput>) -> Result<Json<Ch
             "模板名称已存在",
         ));
     }
+    let view = default_view();
     let draft = TemplateDef {
-        views: vec![default_view()],
-        ..Default::default()
+        views: vec![view.clone()],
+        flows: vec![default_flow(&view.key)],
+        triggers: Vec::new(),
     };
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO templates(tenant_id,name,description,draft) VALUES(current_tenant(),$1,$2,$3) RETURNING id",
@@ -838,6 +1167,8 @@ struct SimulateInput {
     record: Option<Value>,
     #[serde(default)]
     flow_key: Option<String>,
+    #[serde(default)]
+    range_key: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -845,6 +1176,12 @@ struct SimulateResult {
     steps: Vec<Value>,
     outputs: Vec<Value>,
     warnings: Vec<String>,
+    range_key: String,
+    range_name: String,
+    entry_node: String,
+    entry_node_name: String,
+    exits: Vec<super::workflow::FlowExit>,
+    writeback: Option<Value>,
 }
 
 #[utoipa::path(operation_id = "template_simulate", post,path="/templates/{id}/simulate",request_body=SimulateInput,responses((status=200,body=SimulateResult),(status=403),(status=404)))]
@@ -873,19 +1210,62 @@ async fn simulate(
         warnings.push("模板尚未配置流程，模拟不会产生步骤".into());
     }
     if input.record.is_none() {
-        warnings.push("未提供样例记录，模拟使用空记录".into());
+        warnings.push("未提供样例记录，条件按字段默认值求值".into());
     }
-    let steps = match super::workflow::simulate_steps(&def, input.flow_key.as_deref()) {
+    let steps = match super::workflow::simulate_steps(
+        &def,
+        input.flow_key.as_deref(),
+        input.range_key.as_deref(),
+        input.record.as_ref(),
+    ) {
         Ok(steps) => steps,
         Err(message) => {
             warnings.push(message);
             vec![]
         }
     };
+    let outputs: Vec<Value> = steps
+        .iter()
+        .filter(|step| step.get("is_exit").and_then(Value::as_bool) == Some(true))
+        .cloned()
+        .collect();
+    let flow = input
+        .flow_key
+        .as_deref()
+        .and_then(|key| def.flows.iter().find(|flow| flow.key == key))
+        .or_else(|| def.flows.first());
+    let range_key = input
+        .range_key
+        .clone()
+        .unwrap_or_else(|| super::workflow::FULL_RANGE.to_owned());
+    let range = flow.and_then(|flow| super::workflow::effective_range(flow, &range_key).ok());
+    let entry_node = range
+        .as_ref()
+        .map(|range| range.start.clone())
+        .unwrap_or_default();
+    let entry_node_name = flow
+        .and_then(|flow| flow.nodes.iter().find(|node| node.key == entry_node))
+        .map(|node| node.name.clone())
+        .unwrap_or_else(|| entry_node.clone());
+    let range_name = range
+        .as_ref()
+        .map(|range| range.name.clone())
+        .unwrap_or_default();
+    let exits = range
+        .as_ref()
+        .map(|range| range.exits.clone())
+        .unwrap_or_default();
+    let writeback = range.and_then(|range| range.result.clone());
     Ok(Json(SimulateResult {
         steps,
-        outputs: vec![],
+        outputs,
         warnings,
+        range_key,
+        range_name,
+        entry_node,
+        entry_node_name,
+        exits,
+        writeback,
     }))
 }
 
@@ -905,6 +1285,11 @@ struct TriggerPreviewResult {
     trigger_key: String,
     trigger_type: String,
     target_flow: String,
+    range_key: String,
+    range_name: String,
+    entry_node: String,
+    entry_node_name: String,
+    exits: Vec<super::workflow::FlowExit>,
     view_key: Option<String>,
     enabled: bool,
     matched: bool,
@@ -946,6 +1331,28 @@ async fn trigger_preview(
             "触发规则不存在",
         ));
     };
+    let target_flow = def
+        .flows
+        .iter()
+        .find(|flow| flow.key == trigger.target_flow);
+    let range = target_flow
+        .and_then(|flow| super::workflow::effective_range(flow, &trigger.range_key).ok());
+    let range_name = range
+        .as_ref()
+        .map(|range| range.name.clone())
+        .unwrap_or_default();
+    let entry_node = range
+        .as_ref()
+        .map(|range| range.start.clone())
+        .unwrap_or_default();
+    let entry_node_name = target_flow
+        .and_then(|flow| flow.nodes.iter().find(|node| node.key == entry_node))
+        .map(|node| node.name.clone())
+        .unwrap_or_else(|| entry_node.clone());
+    let exits = range
+        .as_ref()
+        .map(|range| range.exits.clone())
+        .unwrap_or_default();
     let view_key = trigger
         .source_view
         .clone()
@@ -954,9 +1361,16 @@ async fn trigger_preview(
                 .iter()
                 .find(|flow| flow.key == trigger.target_flow)
                 .and_then(|flow| {
-                    flow.input
-                        .as_ref()
-                        .map(|flow_input| flow_input.view.clone())
+                    let input = if trigger.range_key == super::workflow::FULL_RANGE {
+                        flow.input.as_ref()
+                    } else {
+                        flow.ranges
+                            .iter()
+                            .find(|range| range.key == trigger.range_key)
+                            .and_then(|range| range.input.as_ref())
+                            .or(flow.input.as_ref())
+                    };
+                    input.map(|flow_input| flow_input.view.clone())
                 })
         })
         .or_else(|| trigger.views.first().cloned());
@@ -984,6 +1398,9 @@ async fn trigger_preview(
     let conditions_matched =
         super::workflow::evaluate_conditions(trigger.conditions.as_ref(), view, &old, &new);
     let mut blockers = Vec::new();
+    if range.is_none() {
+        blockers.push("绑定的运行范围不存在".to_owned());
+    }
     if !trigger.enabled {
         blockers.push("规则未启用".to_owned());
     }
@@ -1006,6 +1423,11 @@ async fn trigger_preview(
         trigger_key: trigger.key.clone(),
         trigger_type: trigger.kind.clone(),
         target_flow: trigger.target_flow.clone(),
+        range_key: trigger.range_key.clone(),
+        range_name,
+        entry_node,
+        entry_node_name,
+        exits,
         view_key: Some(view_key),
         enabled: trigger.enabled,
         matched: trigger.enabled && event_matched && conditions_matched,
@@ -1087,4 +1509,39 @@ async fn publish(mut a: Auth, Path(id): Path<Uuid>) -> Result<Json<Change>> {
     .execute(&mut *a.tx)
     .await?;
     a.finish("templates.publish", id).await
+}
+
+#[cfg(test)]
+mod object_tests {
+    use super::*;
+    #[test]
+    fn layout_and_subflow_validation() {
+        let mut def: TemplateDef = serde_json::from_str(DEFAULTS[2].2).unwrap();
+        let mut child = default_flow(&def.views[0].key);
+        child.reusable = true;
+        child.key = "follow_up".into();
+        def.flows.push(child);
+        def.views[0].layouts.push(ObjectLayout {
+            name: "交付范围".into(),
+            display: "grid".into(),
+            columns: vec![],
+            create_form: vec![],
+            edit_form: vec![],
+        });
+        let errors = validate_template(&def);
+        assert!(errors.is_empty(), "{errors:?}");
+        let fields = def.views[0].fields.len();
+        let mut copy: TemplateDef = serde_json::from_value(json!(def)).unwrap();
+        assert_eq!(copy.views[0].fields.len(), fields);
+        copy.views[0].layouts[0]
+            .columns
+            .push("missing_column".into());
+        assert!(
+            validate_template(&copy)
+                .iter()
+                .any(|e| e.path.ends_with(".layouts"))
+        );
+        copy.flows[1].reusable = false;
+        assert!(validate_template(&copy).iter().any(|e| e.path == "flows"));
+    }
 }

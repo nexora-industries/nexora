@@ -60,7 +60,7 @@ export function MonitoringPanel() {
     queryFn: async () => (await api.GET("/api/v1/backup-runs")).data,
   });
   const [open, setOpen] = useState(false);
-  const save = useSave();
+  const save = useSave(undefined, ["backup-runs"], ["metrics"]);
   const data = metrics.data;
   return (
     <>

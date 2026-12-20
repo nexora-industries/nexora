@@ -1,0 +1,15 @@
+{
+  "protocol_version": 1,
+  "commit_id": "0a000000-0000-0000-0000-00000000001e",
+  "applied": true,
+  "results": [
+    {
+      "path": "notes/hello.md",
+      "status": "applied",
+      "version": "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03",
+      "current_version": null,
+      "error_code": null,
+      "error_message": null
+    }
+  ]
+}

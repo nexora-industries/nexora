@@ -3,7 +3,7 @@ use super::*;
 use axum::{
     Extension,
     extract::FromRequestParts,
-    http::{HeaderMap, Method, header, request::Parts},
+    http::{HeaderMap, header, request::Parts},
 };
 use sqlx::PgPool;
 
@@ -43,6 +43,11 @@ pub(super) struct Auth {
 }
 
 impl Auth {
+    pub(super) fn session_digest(&self) -> Vec<u8> {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(self.token.as_bytes()).to_vec()
+    }
+
     pub async fn require(self, permission: &str) -> Result<Self> {
         if self.permissions.iter().any(|k| k == permission) {
             Ok(self)
@@ -50,14 +55,15 @@ impl Auth {
             self.deny(permission, "").await
         }
     }
-    pub async fn deny<T>(mut self, action: &str, target: &str) -> Result<T> {
+    pub async fn deny<T>(mut self, action: &str, target: impl ToString) -> Result<T> {
         sqlx::query("ROLLBACK TO SAVEPOINT authorized")
             .execute(&mut *self.tx)
             .await?;
+        let target = target.to_string();
         let target = if target.is_empty() {
             self.path.clone()
         } else {
-            target.to_owned()
+            target
         };
         self.record(action, &target, "denied").await?;
         self.tx.commit().await?;
@@ -96,6 +102,13 @@ impl Auth {
         self.tx.commit().await?;
         Ok(request)
     }
+    /// Commits a successful audit record without consuming the response body
+    /// as JSON. Used by binary downloads and other non-JSON endpoints.
+    pub async fn finish_audit(mut self, action: &str, target: impl ToString) -> Result<()> {
+        self.record(action, &target.to_string(), "success").await?;
+        self.tx.commit().await?;
+        Ok(())
+    }
     pub async fn commit_external(self) -> Result<(Uuid, Uuid, Uuid, PgPool)> {
         let request = self.request;
         let member = self.member;
@@ -106,6 +119,9 @@ impl Auth {
     }
     pub fn request_id(&self) -> Uuid {
         self.request
+    }
+    pub(super) fn profile_name(&self) -> &str {
+        &self.profile.name
     }
 }
 
@@ -122,9 +138,10 @@ impl FromRequestParts<App> for Auth {
             .await?;
         let tenant = tenant.ok_or_else(Error::unauthenticated)?;
         scope(&mut tx, tenant).await?;
-        if parts.method != Method::GET && parts.method != Method::HEAD {
-            lock(&mut tx, tenant).await?;
-        }
+        // Request-scoped tenant RLS is always enabled. Business writes use
+        // row/version locks at the object they mutate; a tenant-wide advisory
+        // lock here would serialize unrelated projects and hold while Git or
+        // other slow work runs.
         let profile=sqlx::query_as::<_,Profile>("SELECT t.id tenant_id,t.name tenant,t.code,m.id membership_id,m.name,u.username,
           ARRAY(SELECT r.name FROM membership_roles mr JOIN roles r ON mr.role_id=r.id WHERE mr.membership_id=m.id ORDER BY r.name) roles,
           ARRAY(SELECT permission FROM effective_grants WHERE membership_id=m.id ORDER BY permission) permissions,
@@ -171,9 +188,29 @@ fn set_cookie(token: &str, secure: bool) -> [(header::HeaderName, String); 1] {
 
 #[derive(Deserialize, ToSchema)]
 struct Login {
-    tenant: String,
+    /// 全系统唯一的账号名（不区分大小写）
     username: String,
+    /// 登录密码
     password: String,
+    /// 仅当账号关联多个租户时用于选择要进入的租户；普通登录只需账号和密码。
+    #[serde(default)]
+    tenant: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct TenantChoice {
+    id: Uuid,
+    code: String,
+    name: String,
+}
+
+#[derive(FromRow, Clone)]
+struct LoginAccount {
+    tenant_id: Uuid,
+    tenant_code: String,
+    tenant_name: String,
+    membership_id: Uuid,
+    username: String,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -181,37 +218,83 @@ pub(super) struct Change {
     request_id: Uuid,
 }
 
-#[utoipa::path(post,path="/sessions",request_body=Login,responses((status=200,body=Change),(status=401)))]
+#[utoipa::path(post,path="/sessions",request_body=Login,responses((status=200,body=Change),(status=401),(status=409)))]
 async fn login(
     State(s): State<App>,
     Extension(request): Extension<Uuid>,
     Json(body): Json<Login>,
 ) -> Result<impl axum::response::IntoResponse> {
-    let mut tx = s.pool.begin().await?;
-    let tenant: Option<Uuid> = sqlx::query_scalar("SELECT tenant_by_code($1)")
-        .bind(body.tenant.trim())
-        .fetch_one(&mut *tx)
-        .await?;
-    let tenant = tenant.ok_or_else(Error::unauthenticated)?;
-    scope(&mut tx, tenant).await?;
     let username = body.username.trim();
-    let member: Option<Uuid> = if body.password.len() <= 72 && username.len() <= 80 {
-        sqlx::query_scalar("SELECT login_member($1,$2)")
+    let mut tx = s.pool.begin().await?;
+    let accounts: Vec<LoginAccount> = if body.password.len() <= 72 && username.len() <= 80 {
+        sqlx::query_as(
+            "SELECT tenant_id,tenant_code,tenant_name,membership_id,username
+             FROM login_memberships($1,$2)",
+        )
+        .bind(username)
+        .bind(&body.password)
+        .fetch_all(&mut *tx)
+        .await?
+    } else {
+        vec![]
+    };
+    let requested_tenant = body
+        .tenant
+        .as_deref()
+        .map(str::trim)
+        .filter(|code| !code.is_empty());
+    let selected = match requested_tenant {
+        Some(code) => accounts
+            .iter()
+            .find(|account| account.tenant_code == code)
+            .cloned(),
+        None if accounts.len() == 1 => accounts.first().cloned(),
+        None if accounts.len() > 1 => {
+            return Err(Error::detail(
+                StatusCode::CONFLICT,
+                "tenant_required",
+                "该账号关联多个租户，请选择要进入的租户",
+                json!({
+                    "tenants": accounts
+                        .iter()
+                        .map(|account| TenantChoice {
+                            id: account.tenant_id,
+                            code: account.tenant_code.clone(),
+                            name: account.tenant_name.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                }),
+            ));
+        }
+        None => None,
+    };
+    let audit_tenant = if let Some(account) = &selected {
+        Some(account.tenant_id)
+    } else if let Some(account) = accounts.first() {
+        Some(account.tenant_id)
+    } else {
+        sqlx::query_scalar::<_, Option<Uuid>>("SELECT login_audit_tenant($1)")
             .bind(username)
-            .bind(&body.password)
             .fetch_one(&mut *tx)
             .await?
-    } else {
-        None
     };
+    let Some(tenant) = audit_tenant else {
+        tx.commit().await?;
+        return Err(Error::unauthenticated());
+    };
+    scope(&mut tx, tenant).await?;
     lock(&mut tx, tenant).await?;
+    let actor = selected
+        .as_ref()
+        .map(|account| account.username.as_str())
+        .unwrap_or(username);
     sqlx::query(
         "INSERT INTO audit_logs(tenant_id,membership_id,actor,action,target,result,request_id)
       VALUES(current_tenant(),$1,left($2,80),'sessions.login','',$3,$4)",
     )
-    .bind(member)
-    .bind(username)
-    .bind(if member.is_some() {
+    .bind(selected.as_ref().map(|account| account.membership_id))
+    .bind(actor)
+    .bind(if selected.is_some() {
         "success"
     } else {
         "denied"
@@ -219,7 +302,7 @@ async fn login(
     .bind(request)
     .execute(&mut *tx)
     .await?;
-    let Some(member) = member else {
+    let Some(account) = selected else {
         tx.commit().await?;
         return Err(Error::unauthenticated());
     };
@@ -229,7 +312,7 @@ async fn login(
         .await?;
     sqlx::query("INSERT INTO sessions(tenant_id,membership_id,token_hash)
       SELECT current_tenant(),m.id,digest($1,'sha256') FROM memberships m JOIN tenants t ON t.id=m.tenant_id WHERE m.id=$2 AND m.active AND t.active RETURNING membership_id")
-      .bind(&token).bind(member).fetch_optional(&mut *tx).await?.ok_or_else(Error::unauthenticated)?;
+      .bind(&token).bind(account.membership_id).fetch_optional(&mut *tx).await?.ok_or_else(Error::unauthenticated)?;
     tx.commit().await?;
     Ok((
         set_cookie(&token, s.secure),

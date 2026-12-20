@@ -1,6 +1,6 @@
 name: ci
 
-# Regression entry point for 系统功能-实施.md §8.1 plus deploy/ops validation.
+# Regression entry point for docs/15-验证与质量.md plus deploy/ops validation.
 # The default pipeline never calls paid model providers and never writes to real
 # external systems. It uses only disposable databases and test-only literals.
 
@@ -83,6 +83,35 @@ jobs:
         working-directory: server
         run: cargo test --locked -- --test-threads=1
 
+  agent-runtime:
+    name: agent-runtime (protocol + standalone runtime)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: agent-runtime
+
+      - name: cargo fmt --check
+        working-directory: agent-runtime
+        run: cargo fmt --all --check
+
+      - name: cargo clippy -D warnings
+        working-directory: agent-runtime
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: cargo test
+        working-directory: agent-runtime
+        run: cargo test --locked -- --test-threads=1
+
   web:
     name: web (install, lint, test, build)
     runs-on: ubuntu-latest
@@ -142,7 +171,7 @@ jobs:
     env:
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/nexora_e2e
       NEXORA_ENV: development
-      NEXORA_HTTP_ADDR: 127.0.0.1:3000
+      NEXORA_HTTP_ADDR: 0.0.0.0:3000
       NEXORA_E2E_BASE_URL: http://127.0.0.1:5173
       NEXORA_WEBHOOK_TEST_SECRET: ci-e2e-webhook-test-secret-not-production
       CI: "true"
@@ -167,6 +196,9 @@ jobs:
       - name: Build API binary
         working-directory: server
         run: cargo build --locked --bin nexora-api --bin nexora-worker
+
+      - name: Build agent runtime image
+        run: docker build -f agent-runtime/runtime/Dockerfile -t nexora-agent-runtime:local agent-runtime
 
       - name: Install Web dependencies
         working-directory: web
@@ -295,6 +327,19 @@ jobs:
           cargo test --locked --test postgres_flow
           "postgres_runner_dispatch_executes_real_container_and_applies_receipt"
           -- --ignored --test-threads=1
+
+      - name: Build agent runtime image
+        run: docker build -f agent-runtime/runtime/Dockerfile -t nexora-agent-runtime:local agent-runtime
+
+      - name: Unified agent runtime container end-to-end
+        working-directory: server
+        env:
+          NEXORA_AGENT_E2E: "1"
+        run: |
+          cargo test --locked --test agent_runtime_protocol runtime_standalone_workspace_snapshot_runs_in_container -- --ignored --test-threads=1
+          cargo test --locked --test agent_runtime_protocol runtime_manager_scheduler_runs_agent_container -- --ignored --test-threads=1
+          cargo test --locked --test agent_node_model_runtime -- --ignored --test-threads=1
+          cargo test --locked --test agents agent_definition_test_run_runs_in_runtime_container -- --ignored --test-threads=1
 
       - name: PITR drill (physical base backup + WAL archive + target-time restore)
         # Throwaway docker volumes and loopback ports only; fails when the WAL

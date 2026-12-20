@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 test("内容区随窗口和侧栏铺满，长列表在工作区内滚动", async ({ page }) => {
   const login = await page.request.post("/api/v1/sessions", {
-    data: { tenant: "atlas", username: "lin", password: "Nexora-demo-42" },
+    data: { username: "lin", password: "Nexora-demo-42" },
   });
   expect(login.ok()).toBe(true);
 
@@ -37,7 +37,13 @@ test("内容区随窗口和侧栏铺满，长列表在工作区内滚动", async
   await page.setViewportSize({ width: 1920, height: 1080 });
   await page.goto("/home");
   await checkArea(".summaries", 16);
-  const gap = await sectionGap(".launchpad", ".summaries");
+  // 「我的工作」只在有数据时出现；量取紧邻 `.summaries` 上方的内容区，避免
+  // 首页是否有待办/最近项目导致该间距断言随机变化。
+  const gap = await page.locator(".summaries").evaluate((element) => {
+    const previous = element.previousElementSibling;
+    if (!previous) throw new Error("未找到相邻内容区");
+    return Math.round(element.getBoundingClientRect().top - previous.getBoundingClientRect().bottom);
+  });
   expect(gap).toBeGreaterThan(0);
   await page.getByRole("button", { name: "折叠侧栏" }).click();
   await checkArea(".summaries", 16);
@@ -49,12 +55,14 @@ test("内容区随窗口和侧栏铺满，长列表在工作区内滚动", async
   expect(await sectionGap(".record-tools", ".records")).toBe(gap);
   await page.setViewportSize({ width: 1024, height: 768 });
   await page.goto("/admin/menus");
-  await checkArea(".tree", 12);
-  const tabletGap = await sectionGap(".permission-editor > .row", ".tree");
-  expect(tabletGap).toBeLessThan(gap);
+  await expect(page.locator(".menu-tree")).toBeVisible();
+  const menuWidth = await page.locator(".menus-layout").evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(menuWidth).toBe(0);
   await page.goto("/admin/audit");
   await expect(page.locator("tbody tr").first()).toBeVisible();
   await checkArea(".pagination", 12);
+  const tabletGap = await sectionGap(".filters", ".records");
+  expect(tabletGap).toBeLessThan(gap);
 
   await page.setViewportSize({ width: 390, height: 844 });
   const mobileGap = await sectionGap(".filters", ".records");
@@ -74,7 +82,7 @@ test("内容区随窗口和侧栏铺满，长列表在工作区内滚动", async
 
 test("窄屏表格显示完整操作，租户与角色支持组合筛选", async ({ page }) => {
   const login = await page.request.post("/api/v1/sessions", {
-    data: { tenant: "atlas", username: "lin", password: "Nexora-demo-42" },
+    data: { username: "lin", password: "Nexora-demo-42" },
   });
   expect(login.ok()).toBe(true);
   await page.setViewportSize({ width: 768, height: 768 });

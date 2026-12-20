@@ -142,6 +142,26 @@ async fn templates_projects_records_and_permissions() {
             .any(|e| e["message"].as_str().unwrap().contains("title"))
     );
 
+    // Form configuration may only reference custom fields in this view.
+    let mut broken_form = detail["draft"].clone();
+    broken_form["views"][0]["form"] = json!(["no_such_field"]);
+    let (_, error) = call(
+        &app,
+        &admin,
+        "PUT",
+        &format!("templates/{template_id}/draft"),
+        json!({"draft":broken_form}),
+        422,
+    )
+    .await;
+    assert!(
+        error["field_errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["message"].as_str().unwrap().contains("表单字段"))
+    );
+
     // Hide the activity view from viewers; materials stay visible.
     let mut draft = detail["draft"].clone();
     draft["views"][0]["permissions"]["viewer"] = json!([]);

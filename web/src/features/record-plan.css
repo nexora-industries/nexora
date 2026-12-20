@@ -1,0 +1,440 @@
+.record-plan,
+.record-plan-dialog {
+  --plan-warn: light-dark(#9a5a05, #f3c16e);
+}
+
+.record-plan {
+  display: grid;
+  gap: 12px;
+}
+
+.record-plan-block {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--soft) 42%, var(--surface));
+}
+
+.record-plan-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.record-plan-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.record-plan-title strong {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.record-plan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.record-plan-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.record-plan-link:hover {
+  text-decoration: underline;
+}
+
+.record-plan-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 8px 16px;
+  margin: 0;
+}
+
+.record-plan-meta dt {
+  margin-bottom: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.record-plan-meta dd {
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.record-plan-label {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.record-plan-subhead {
+  align-items: center;
+}
+
+.record-plan-runs {
+  display: grid;
+  gap: 5px;
+}
+
+.record-plan-runs > .row {
+  align-items: center;
+}
+
+.record-plan-warn {
+  margin: 0;
+  color: var(--plan-warn);
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.record-plan-run-history summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.record-plan-run-list {
+  display: grid;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.record-plan-run-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.record-plan-risks {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.record-plan-risks li {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  color: var(--negative);
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.record-plan-risks li.record-plan-risk-warn {
+  color: var(--plan-warn);
+}
+
+.record-plan-risks svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.record-plan .tag.plan-state-done,
+.record-plan-dialog .tag.plan-state-done {
+  color: var(--positive);
+  background: color-mix(in srgb, var(--positive) 12%, var(--surface));
+}
+
+.record-plan .tag.plan-state-progress,
+.record-plan-dialog .tag.plan-state-progress {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+
+.record-plan .tag.plan-state-danger,
+.record-plan-dialog .tag.plan-state-danger {
+  color: var(--negative);
+  background: color-mix(in srgb, var(--negative) 12%, var(--surface));
+}
+
+.record-plan .tag.plan-state-warn,
+.record-plan-dialog .tag.plan-state-warn {
+  color: var(--plan-warn);
+  background: color-mix(in srgb, var(--plan-warn) 14%, var(--surface));
+}
+
+.record-plan .tag.plan-state-muted,
+.record-plan-dialog .tag.plan-state-muted {
+  color: var(--muted);
+}
+
+.record-plan .tag.plan-state-planned,
+.record-plan-dialog .tag.plan-state-planned {
+  color: var(--body);
+}
+
+.record-plan-empty {
+  padding: 2px 0;
+}
+
+.record-plan-nodes-wrap {
+  display: grid;
+  gap: 6px;
+}
+
+.record-plan-nodes {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.record-plan-nodes table {
+  min-width: 780px;
+}
+
+.record-plan-nodes th,
+.record-plan-nodes td {
+  padding: 8px 10px;
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.record-plan-nodes thead th {
+  background: color-mix(in srgb, var(--soft) 70%, var(--surface));
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.record-plan-nodes td.record-plan-nowrap {
+  white-space: nowrap;
+}
+
+.record-plan-node-name {
+  font-weight: 500;
+}
+
+.record-plan-sub {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.record-plan-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.record-plan-tags .tag {
+  padding: 2px 7px;
+  font-size: 11.5px;
+}
+
+/* Scheduling dialog */
+.dialog-content.record-plan-dialog {
+  width: min(96vw, 1000px);
+  max-height: 92dvh;
+  padding: 22px 24px;
+}
+
+.record-plan-dialog .record-plan-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 14px;
+}
+
+.record-plan-dialog .record-plan-form > label {
+  display: grid;
+  flex: 1 1 170px;
+  gap: 4px;
+  min-width: 150px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.record-plan-dialog .record-plan-form > label:has(input[type="date"]) {
+  flex: 0 1 180px;
+}
+
+.record-plan-dialog .record-plan-form input,
+.record-plan-dialog .record-plan-form select {
+  height: 36px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+.record-plan-form-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 1px;
+}
+
+.record-plan-preview {
+  display: grid;
+  gap: 8px;
+}
+
+.record-plan-preview-head {
+  align-items: center;
+}
+
+.record-plan-preview-table {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.record-plan-preview-table table {
+  min-width: 930px;
+}
+
+.record-plan-preview-table th,
+.record-plan-preview-table td {
+  padding: 8px;
+  vertical-align: top;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.record-plan-preview-table thead th {
+  background: color-mix(in srgb, var(--soft) 70%, var(--surface));
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.record-plan-preview-table input[type="date"],
+.record-plan-preview-table input[type="number"],
+.record-plan-preview-table select {
+  height: 32px;
+  padding: 0 7px;
+  border-radius: 7px;
+  font-size: 12.5px;
+}
+
+.record-plan-preview-table input[type="date"] {
+  width: 128px;
+}
+
+.record-plan-preview-table input[type="number"] {
+  width: 74px;
+}
+
+.record-plan-preview-table select {
+  width: 150px;
+}
+
+.record-plan-preview-table input:disabled {
+  opacity: 0.6;
+}
+
+.record-plan-node-title {
+  display: grid;
+  gap: 4px;
+}
+
+.record-plan-lock-cell {
+  text-align: center;
+}
+
+.record-plan-lock-cell input {
+  margin-top: 8px;
+  accent-color: var(--primary);
+}
+
+.record-plan-notes-cell {
+  min-width: 180px;
+}
+
+.record-plan-note {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.record-plan-dialog .record-plan-reason {
+  display: grid;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.record-plan-dialog textarea {
+  width: 100%;
+  min-height: 62px;
+  padding: 8px 10px;
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.record-plan-dialog textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+
+.record-plan-hint {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.record-plan-dialog .record-plan-dialog-footer {
+  align-items: center;
+  justify-content: flex-end;
+  padding-top: 2px;
+}
+
+.record-plan .spin,
+.record-plan-dialog .spin {
+  animation: record-plan-spin 0.9s linear infinite;
+}
+
+@keyframes record-plan-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .record-plan .spin,
+  .record-plan-dialog .spin {
+    animation: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .record-plan-dialog .record-plan-form > label,
+  .record-plan-dialog .record-plan-form > label:has(input[type="date"]) {
+    flex-basis: 100%;
+  }
+}
+
+.record-plan-notice {
+  display: block;
+}

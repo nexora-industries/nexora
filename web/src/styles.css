@@ -1,7 +1,16 @@
+@layer theme, base, components, utilities;
+
 @import "tailwindcss";
 @import "./app/shell.css" layer(components);
 @import "./app/overview.css" layer(components);
 @import "./app/workspace.css" layer(components);
+@import "./features/project-overview.css" layer(components);
+@import "./features/models.css" layer(components);
+@import "./features/knowledge.css" layer(components);
+@import "./features/resources.css" layer(components);
+@import "./features/project-settings.css" layer(components);
+@import "./features/project-workspace.css" layer(components);
+@import "./app/plan.css";
 
 @layer base {
   :root {
@@ -171,6 +180,13 @@
   label:has(input:disabled) {
     cursor: default;
   }
+  input:disabled,
+  select:disabled,
+  textarea:disabled {
+    opacity: 0.65;
+    cursor: not-allowed;
+    background: var(--soft);
+  }
   table {
     width: 100%;
     font-size: 14px;
@@ -203,7 +219,6 @@
     margin: auto;
     padding: 25px;
     border-radius: 18px;
-    width: min(92vw, 460px);
     max-height: 90dvh;
     background: var(--surface);
     box-shadow: 0 24px 80px #05192730;
@@ -212,14 +227,107 @@
     border: 1px solid var(--line);
     font-size: 14px;
   }
+  dialog {
+    width: min(92vw, 720px);
+  }
+  dialog:has(.form-grid.two) {
+    width: min(92vw, 920px);
+  }
+  [popover] {
+    width: min(92vw, 460px);
+  }
+  dialog form,
+  dialog form > *,
+  .form-grid > * {
+    min-width: 0;
+  }
   dialog::backdrop {
     background: #041a265c;
     backdrop-filter: blur(4px);
   }
 }
+
 @layer components {
+  .dialog-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    background: #041a265c;
+    backdrop-filter: blur(4px);
+    animation: dialog-overlay-in 0.14s ease-out;
+  }
+  .dialog-content {
+    position: fixed;
+    left: 50%;
+    top: 50%;
+    z-index: 50;
+    display: grid;
+    gap: 16px;
+    width: min(92vw, 520px);
+    max-height: 90dvh;
+    transform: translate(-50%, -50%);
+    overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    padding: 25px;
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 24px 80px #05192730;
+    overflow-wrap: anywhere;
+    font-size: 14px;
+    animation: dialog-content-in 0.16s ease-out;
+  }
+  @keyframes dialog-overlay-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @keyframes dialog-content-in {
+    from {
+      opacity: 0;
+      transform: translate(-50%, -48%) scale(0.98);
+    }
+    to {
+      opacity: 1;
+      transform: translate(-50%, -50%) scale(1);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dialog-overlay,
+    .dialog-content {
+      animation: none;
+    }
+  }
   [data-slot="button"] {
     font-size: 14px;
+  }
+  .tooltip-content {
+    z-index: 60;
+    max-width: 280px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    background: var(--ink);
+    color: var(--surface);
+    font-size: 12px;
+    line-height: 1.45;
+    box-shadow: 0 8px 24px #05192726;
+    overflow-wrap: anywhere;
+    pointer-events: none;
+    animation: tooltip-in 0.12s ease-out;
+  }
+  .tooltip-arrow {
+    fill: var(--ink);
+  }
+  @keyframes tooltip-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
   }
   .btn-primary {
     background: var(--primary);
@@ -564,6 +672,12 @@
   .record-tools .inputIcon input[type="search"] {
     padding-right: 12px;
   }
+  .record-tools.repo-tools {
+    flex-wrap: wrap;
+  }
+  .record-tools.repo-tools .inputIcon {
+    min-width: 200px;
+  }
   @media (max-width: 459px) {
     .record-tools:has(button) {
       flex-wrap: wrap;
@@ -728,4 +842,145 @@
       font-size: 12px;
     }
   }
+}
+
+/* Flow-aware row actions on the generic record table. */
+.record-table th.record-actions-column {
+  white-space: nowrap;
+}
+.record-table td.record-actions-cell {
+  width: 1%;
+  min-width: 220px;
+  max-width: 420px;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  vertical-align: top;
+}
+.record-row-actions,
+.record-row-task {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+.record-row-task {
+  gap: 6px;
+}
+.record-row-task .task-actions {
+  gap: 8px;
+}
+.record-row-task .task-actions > .row {
+  justify-content: flex-start;
+}
+.record-row-task .task-actions .btn-outline,
+.record-row-task .task-actions .btn-primary,
+.record-row-start {
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.record-row-task .return-form {
+  min-width: 260px;
+  padding: 8px;
+}
+.record-row-task .task-actions .notice {
+  margin: 0;
+  font-size: 12px;
+}
+
+/* Primary and destructive actions in the record sheet header. */
+.sheet-save-button {
+  min-height: 40px;
+  padding: 0 17px;
+  border-radius: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--primary) 82%, #fff), var(--primary));
+  box-shadow:
+    0 7px 16px -7px color-mix(in srgb, var(--primary) 70%, transparent),
+    inset 0 1px 0 #ffffff38;
+  transition:
+    transform 0.16s ease,
+    box-shadow 0.16s ease,
+    filter 0.16s ease;
+}
+.sheet-save-button:hover:not(:disabled) {
+  filter: brightness(1.04) saturate(1.08);
+  transform: translateY(-1px);
+  box-shadow:
+    0 10px 20px -8px color-mix(in srgb, var(--primary) 70%, transparent),
+    inset 0 1px 0 #ffffff45;
+}
+.sheet-save-button:active:not(:disabled) {
+  transform: translateY(0);
+  box-shadow:
+    0 3px 8px -4px color-mix(in srgb, var(--primary) 70%, transparent),
+    inset 0 1px 0 #ffffff30;
+}
+.sheet-delete-button {
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 10px;
+  border-color: color-mix(in srgb, var(--negative) 24%, var(--line));
+  background: color-mix(in srgb, var(--negative) 4%, var(--surface));
+  color: var(--negative);
+  font-weight: 550;
+  box-shadow: inset 0 1px 0 #ffffff38;
+  transition:
+    background 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+.sheet-delete-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--negative) 9%, var(--surface));
+  border-color: color-mix(in srgb, var(--negative) 40%, var(--line));
+  color: var(--negative);
+  box-shadow: 0 4px 10px -6px color-mix(in srgb, var(--negative) 55%, transparent);
+}
+.sheet-delete-button svg {
+  opacity: 0.78;
+  transition: opacity 0.16s ease;
+}
+.sheet-delete-button:hover:not(:disabled) svg {
+  opacity: 1;
+}
+
+/* React Flow controls follow the current light/dark theme and accent. */
+.flow-canvas .react-flow__controls {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow:
+    0 10px 24px -14px color-mix(in srgb, var(--ink) 45%, transparent),
+    0 2px 5px #05192712;
+}
+.flow-canvas .react-flow__controls-button {
+  width: 32px;
+  height: 32px;
+  padding: 7px;
+  border-bottom-color: var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+.flow-canvas .react-flow__controls-button:hover {
+  background: var(--soft);
+  color: var(--accent);
+}
+.flow-canvas .react-flow__controls-button svg {
+  max-width: 14px;
+  max-height: 14px;
+}
+.flow-canvas .react-flow__controls-button:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.flow-canvas .react-flow__controls-button:disabled svg {
+  fill-opacity: 0.35;
 }

@@ -1,0 +1,10 @@
+{
+  "protocol_version": 1,
+  "error": {
+    "code": "attempt_stale",
+    "message": "this token belongs to another attempt",
+    "retryable": false,
+    "details": null
+  },
+  "request_id": null
+}

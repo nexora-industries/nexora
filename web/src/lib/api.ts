@@ -26,6 +26,9 @@ export const api = createClient<paths>({
     };
     const ref = res.status >= 500 ? ` · ${res.headers.get("x-request-id")}` : "";
     let message = error.message || "请求失败";
+    if (typeof error.reason === "string" && error.reason.trim()) {
+      message += `：${error.reason}`;
+    }
     if (Array.isArray(error.field_errors) && error.field_errors.length) {
       const reasons = error.field_errors.map((item) => item.message).filter(Boolean);
       if (reasons.length) message += `：${reasons.join("；")}`;
@@ -44,7 +47,8 @@ export function useSession() {
   return useQuery({
     queryKey: ["me"],
     queryFn: async () => (await api.GET("/api/v1/me")).data ?? null,
-    refetchInterval: (query) => (query.state.data ? 3000 : false),
+    staleTime: 60_000,
+    refetchOnWindowFocus: true,
   });
 }
 export function useOptions(enabled = true) {
@@ -54,12 +58,14 @@ export function useOptions(enabled = true) {
     enabled,
   });
 }
-export function useSave(onSuccess?: () => void) {
+export function useSave(onSuccess?: () => void, ...queryKeys: unknown[][]) {
   const workspace = useQueryClient();
   return useMutation({
     mutationFn: (run: () => Promise<unknown>) => run(),
     onSuccess: async () => {
-      await Promise.all([workspace.invalidateQueries(), cache.invalidateQueries()]);
+      await Promise.all(
+        queryKeys.map((queryKey) => workspace.invalidateQueries({ queryKey })),
+      );
       onSuccess?.();
     },
   });

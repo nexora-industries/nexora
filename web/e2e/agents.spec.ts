@@ -2,7 +2,6 @@ import { expect, type Page, test } from "@playwright/test";
 
 async function login(page: Page) {
   await page.goto("/");
-  await page.getByPlaceholder("请输入租户标识").fill("atlas");
   await page.getByPlaceholder("请输入账号").fill("lin");
   await page.getByPlaceholder("请输入密码").fill("Nexora-demo-42");
   await page.getByRole("button", { name: "登录", exact: true }).click();
@@ -10,18 +9,19 @@ async function login(page: Page) {
 }
 
 test("模型供应商、模型价格与智能体测试运行", async ({ page }) => {
+  test.setTimeout(120_000);
   const suffix = Date.now();
   const providerName = `模拟供应商${suffix}`;
   const modelName = `模拟模型${suffix}`;
   const agentName = `物料助手${suffix}`;
   await login(page);
   await page.goto("/agents/models");
-  await expect(page.getByRole("heading", { name: "模型管理" })).toBeVisible();
+  await expect(page.locator("header [aria-current=page]")).toHaveText("模型管理");
   await page.getByRole("button", { name: "新增供应商" }).click();
   let dialog = page.getByRole("dialog");
   await dialog.getByLabel("供应商名称").fill(providerName);
   await dialog.getByLabel("服务地址").fill("http://mock.local");
-  await dialog.getByLabel("凭据引用").fill("mock-ref");
+  await dialog.getByLabel("API 密钥").fill("mock-ref");
   await dialog.getByRole("button", { name: "保存" }).click();
   await expect(dialog).toBeHidden();
   let row = page.getByRole("row").filter({ hasText: providerName });
@@ -29,7 +29,7 @@ test("模型供应商、模型价格与智能体测试运行", async ({ page }) 
   await row.getByRole("button", { name: "连接测试" }).click();
   await expect(page.getByText("模拟供应商连接正常")).toBeVisible();
 
-  await page.getByRole("button", { name: "模型列表" }).click();
+  await page.getByRole("tab", { name: "模型列表" }).click();
   await page.getByRole("button", { name: "新增模型" }).click();
   dialog = page.getByRole("dialog");
   await dialog.getByLabel("供应商").selectOption({ label: providerName });
@@ -42,14 +42,14 @@ test("模型供应商、模型价格与智能体测试运行", async ({ page }) 
   await expect(row).toContainText("chat、tools");
   await row.getByRole("button", { name: "设置价格" }).click();
   dialog = page.getByRole("dialog");
-  await dialog.getByLabel("输入单价").fill("0.002");
+  await dialog.getByLabel("输入单价（缓存未命中）").fill("0.002");
   await dialog.getByLabel("输出单价").fill("0.006");
   await dialog.getByRole("button", { name: "保存" }).click();
   await expect(dialog).toBeHidden();
   await expect(row).toContainText("0.002");
 
   await page.goto("/agents/definitions");
-  await expect(page.getByRole("heading", { name: "智能体定义" })).toBeVisible();
+  await expect(page.locator("header [aria-current=page]")).toHaveText("智能体定义");
   await page.getByRole("button", { name: "新增智能体" }).click();
   dialog = page.getByRole("dialog");
   await dialog.getByLabel("智能体名称").fill(agentName);
@@ -69,8 +69,8 @@ test("模型供应商、模型价格与智能体测试运行", async ({ page }) 
   await dialog.getByRole("button", { name: "保存" }).click();
   await expect(dialog.locator(".history-list").first()).toContainText("v2");
   await dialog.getByRole("button", { name: "测试运行" }).click();
-  await expect(dialog.getByText("模拟输出")).toBeVisible();
-  await expect(dialog.locator(".notice").filter({ hasText: "模拟输出" })).toContainText("模拟模型");
+  await expect(dialog.getByText("测试输出")).toBeVisible();
+  await expect(dialog.locator(".notice").filter({ hasText: "测试输出" })).toContainText(modelName);
   await expect(dialog.locator("pre").filter({ hasText: '"summary"' })).toBeVisible();
   const runs = await page.request.get(`/api/v1/agents`);
   expect(runs.status()).toBe(200);

@@ -7,9 +7,14 @@ use axum::{
     routing::get,
 };
 use sqlx::{PgPool, postgres::PgPoolOptions};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 use utoipa_axum::router::OpenApiRouter;
 use uuid::Uuid;
+pub mod git;
+pub mod git_lfs;
+pub mod git_ssh;
+pub mod logging;
 mod modules;
 pub mod runner;
 pub mod worker;
@@ -18,21 +23,59 @@ pub mod worker;
 pub struct App {
     pool: PgPool,
     secure: bool,
+    git_root: PathBuf,
+    workspace_root: PathBuf,
+    git_base: String,
+    ssh_base: String,
+}
+
+impl App {
+    pub(crate) fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+    pub(crate) fn git_root(&self) -> &Path {
+        &self.git_root
+    }
+    pub(crate) fn workspace_root(&self) -> &Path {
+        &self.workspace_root
+    }
+    pub(crate) fn git_base(&self) -> &str {
+        &self.git_base
+    }
+    pub(crate) fn ssh_base(&self) -> &str {
+        &self.ssh_base
+    }
 }
 
 pub async fn connect(
     owner: &str,
     runtime: Option<&str>,
 ) -> Result<PgPool, Box<dyn std::error::Error>> {
-    let migrations = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(owner)
+    let migrate_only = std::env::var("NEXORA_MIGRATE_ONLY")
+        .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "yes"));
+    let migrator = if runtime.is_none() || migrate_only {
+        let migrations = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(owner)
+            .await?;
+        sqlx::migrate!().run(&migrations).await?;
+        modules::html_store::migrate_legacy_records(&migrations).await?;
+        modules::workspace_storage::migrate_legacy(
+            &migrations,
+            &modules::workspace_storage::root_dir(),
+            &git_root_dir(),
+        )
         .await?;
-    sqlx::migrate!().run(&migrations).await?;
-    let migrator: String = sqlx::query_scalar("SELECT session_user::text")
-        .fetch_one(&migrations)
-        .await?;
-    migrations.close().await;
+        let migrator: String = sqlx::query_scalar("SELECT session_user::text")
+            .fetch_one(&migrations)
+            .await?;
+        migrations.close().await;
+        migrator
+    } else {
+        // Long-running processes receive only the restricted runtime URL. The
+        // separate migration job is the sole component that needs DDL rights.
+        String::new()
+    };
     let pool = PgPoolOptions::new()
         .after_connect(|conn, _| {
             Box::pin(async move {
@@ -59,15 +102,57 @@ pub async fn connect(
     Ok(pool)
 }
 
+/// Re-run the idempotent filesystem migration after restoring legacy metadata.
+/// Normal service startup calls the same implementation automatically.
+#[doc(hidden)]
+pub async fn migrate_workspace_storage(
+    pool: &PgPool,
+    workspace_root: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    modules::workspace_storage::migrate_legacy(pool, workspace_root, &git_root_dir()).await
+}
+
 pub fn api() -> (Router<App>, utoipa::openapi::OpenApi) {
     let (router, mut doc) = OpenApiRouter::new()
         .nest("/api/v1", modules::router())
         .split_for_parts();
     doc.info = utoipa::openapi::Info::new("天枢 · NEXORA", env!("CARGO_PKG_VERSION"));
-    (router, doc)
+    (
+        router
+            .merge(modules::agent_runtime::extra_router())
+            .merge(modules::mcp::extra_router()),
+        doc,
+    )
+}
+
+pub fn git_root_dir() -> PathBuf {
+    std::env::var("NEXORA_GIT_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("./data/nexora-git"))
+}
+
+pub fn execution_root_dir() -> PathBuf {
+    std::env::var("NEXORA_EXECUTION_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| git_root_dir())
 }
 
 pub fn app(pool: PgPool, secure: bool) -> Router {
+    let root = git_root_dir();
+    let base = std::env::var("NEXORA_GIT_HTTP_BASE")
+        .unwrap_or_else(|_| "http://127.0.0.1:3000/git".to_owned());
+    let ssh = std::env::var("NEXORA_GIT_SSH_BASE")
+        .unwrap_or_else(|_| "ssh://git@127.0.0.1:2222".to_owned());
+    app_with_git(pool, secure, root, base, ssh)
+}
+
+pub fn app_with_git(
+    pool: PgPool,
+    secure: bool,
+    git_root: PathBuf,
+    git_base: String,
+    ssh_base: String,
+) -> Router {
     api()
         .0
         .route(
@@ -79,8 +164,20 @@ pub fn app(pool: PgPool, secure: bool) -> Router {
                 }
             }),
         )
+        .route("/git/{*path}", get(git::handle).post(git::handle))
+        .route(
+            "/git-lfs/{repo_id}/{oid}",
+            get(git_lfs::download).put(git_lfs::upload),
+        )
         .layer(middleware::from_fn(request_context))
-        .with_state(App { pool, secure })
+        .with_state(App {
+            pool,
+            secure,
+            git_root,
+            workspace_root: modules::workspace_storage::root_dir(),
+            git_base,
+            ssh_base,
+        })
 }
 
 async fn request_context(mut req: Request, next: Next) -> Response {
@@ -90,7 +187,8 @@ async fn request_context(mut req: Request, next: Next) -> Response {
     let path = req.uri().path().to_owned();
     req.extensions_mut().insert(id);
     let mut res = next.run(req).await;
-    if res.status().is_client_error()
+    if path.starts_with("/api/")
+        && res.status().is_client_error()
         && !res
             .headers()
             .get(header::CONTENT_TYPE)
@@ -104,7 +202,7 @@ async fn request_context(mut req: Request, next: Next) -> Response {
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),
     );
-    eprintln!(
+    tracing::info!(
         "{}",
         serde_json::json!({
             "event":"request",
@@ -143,9 +241,20 @@ impl Error {
         Self(
             StatusCode::UNAUTHORIZED,
             "unauthenticated",
-            "请重新登录，或检查租户、账号和密码",
+            "请重新登录，或检查账号和密码",
             None,
         )
+    }
+}
+impl Error {
+    pub(crate) fn code(&self) -> &'static str {
+        self.1
+    }
+    pub(crate) fn message(&self) -> &'static str {
+        self.2
+    }
+    pub(crate) fn detail_value(&self) -> Option<&serde_json::Value> {
+        self.3.as_ref()
     }
 }
 impl IntoResponse for Error {
@@ -176,7 +285,7 @@ impl From<sqlx::Error> for Error {
                 return Self::invalid("输入不符合要求");
             }
         }
-        eprintln!(
+        tracing::error!(
             "database error: {:?}",
             e.as_database_error().and_then(|e| e.code())
         );

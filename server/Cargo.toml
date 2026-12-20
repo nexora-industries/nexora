@@ -5,9 +5,10 @@ edition = "2024"
 default-run = "nexora-api"
 
 [dependencies]
-axum = "0.8"
-tokio = { version = "1", features = ["macros","rt-multi-thread","net","signal","process","time"] }
+axum = { version = "0.8", features = ["multipart"] }
+tokio = { version = "1", features = ["macros","rt-multi-thread","net","signal","process","time","io-util","sync","fs"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio","tls-rustls","postgres","migrate","macros","uuid","chrono"] }
+tokio-util = { version = "0.7", features = ["io"] }
 uuid = {version = "1",features=["serde","v4"]}
 chrono = {version="0.4",features=["serde"]}
 serde = {version="1",features=["derive"]}
@@ -19,7 +20,14 @@ futures-util = "0.3"
 hmac = "0.12"
 sha2 = "0.10"
 ring = "0.17"
-reqwest = { version = "0.12", default-features = false, features = ["json","rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json","rustls-tls","stream"] }
+russh = "0.66"
+rand = { version = "0.10", features = ["thread_rng"] }
+serde_yaml = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "ansi", "chrono"] }
+tracing-appender = "0.2"
+nexora-agent-protocol = { path = "../agent-runtime/protocol" }
 
 [dev-dependencies]
 tower = {version="0.5",features=["util"]}

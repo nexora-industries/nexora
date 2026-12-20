@@ -121,7 +121,7 @@ async fn manual_flow_claim_return_approve_and_idempotency() {
     // Updating a flow's triggers replaces only that flow's rules.
     let template_detail = get(&app, &admin, &format!("templates/{template_id}")).await;
     let triggers = template_detail["draft"]["triggers"].clone();
-    assert_eq!(triggers.as_array().unwrap().len(), 2);
+    assert_eq!(triggers.as_array().unwrap().len(), 3);
     call(
         &app,
         &admin,
@@ -692,7 +692,7 @@ async fn condition_edges_pick_the_matching_path_or_default() {
         .unwrap()
         .to_string();
     let mut draft = get(&app, &admin, &format!("templates/{template_id}")).await["draft"].clone();
-    draft["flows"].as_array_mut().unwrap().push(json!({
+    draft["flows"] = json!([{
         "key":"branch_demo",
         "name":"条件分支",
         "start":"choose",
@@ -713,11 +713,11 @@ async fn condition_edges_pick_the_matching_path_or_default() {
              "condition":{"field":"budget","op":"range","min":100,"max":200}},
             {"from":"choose","to":"low","kind":"default","label":"其他"}
         ]
-    }));
-    draft["triggers"].as_array_mut().unwrap().push(json!({
+    }]);
+    draft["triggers"] = json!([{
         "key":"branch_manual","name":"手动发起条件分支","type":"manual",
         "target_flow":"branch_demo","enabled":true,"roles":["owner","editor"],"views":["activity"]
-    }));
+    }]);
     call(
         &app,
         &admin,
@@ -855,7 +855,7 @@ async fn parallel_branches_join_and_return_only_redo_the_target_branch() {
         .unwrap()
         .to_string();
     let mut draft = get(&app, &admin, &format!("templates/{template_id}")).await["draft"].clone();
-    draft["flows"].as_array_mut().unwrap().push(json!({
+    draft["flows"] = json!([{
         "key":"parallel_demo",
         "name":"并行汇合",
         "start":"fork",
@@ -881,11 +881,11 @@ async fn parallel_branches_join_and_return_only_redo_the_target_branch() {
             {"from":"branch_b","to":"join","kind":"normal"},
             {"from":"join","to":"branch_a","kind":"return"}
         ]
-    }));
-    draft["triggers"].as_array_mut().unwrap().push(json!({
+    }]);
+    draft["triggers"] = json!([{
         "key":"parallel_manual","name":"手动发起并行流程","type":"manual",
         "target_flow":"parallel_demo","enabled":true,"roles":["owner","editor"],"views":["activity"]
-    }));
+    }]);
     call(
         &app,
         &admin,
@@ -1118,7 +1118,7 @@ async fn wait_edges_pause_and_resume_the_branch() {
         .unwrap()
         .to_string();
     let mut draft = get(&app, &admin, &format!("templates/{template_id}")).await["draft"].clone();
-    draft["flows"].as_array_mut().unwrap().push(json!({
+    draft["flows"] = json!([{
         "key":"wait_demo",
         "name":"凭证等待",
         "start":"draft",
@@ -1135,11 +1135,11 @@ async fn wait_edges_pause_and_resume_the_branch() {
             {"from":"draft","to":"review","kind":"wait","label":"等待凭证",
              "wait":{"kind":"credential","description":"等待合同凭证","due_hours":2}}
         ]
-    }));
-    draft["triggers"].as_array_mut().unwrap().push(json!({
+    }]);
+    draft["triggers"] = json!([{
         "key":"wait_manual","name":"手动发起等待流程","type":"manual",
         "target_flow":"wait_demo","enabled":true,"roles":["owner","editor"],"views":["activity"]
-    }));
+    }]);
     call(
         &app,
         &admin,
@@ -1314,19 +1314,7 @@ async fn subflow_edge_waits_for_child_and_resumes_parent() {
         .unwrap()
         .to_string();
     let mut draft = get(&app, &admin, &format!("templates/{template_id}")).await["draft"].clone();
-    draft["flows"].as_array_mut().unwrap().push(json!({
-        "key":"sub_demo",
-        "name":"物料审批子流程",
-        "start":"sub_approve",
-        "input":{"view":"materials","required":true,"multiple":false},
-        "nodes":[
-            {"key":"sub_approve","name":"子流程审批","mode":"direct","terminal":true,
-             "executor":{"type":"role","role":"owner"},
-             "views":[{"view":"materials","actions":["view","approve"],"scope":"input"}]}
-        ],
-        "edges":[]
-    }));
-    draft["flows"].as_array_mut().unwrap().push(json!({
+    draft["flows"] = json!([{
         "key":"parent_demo",
         "name":"父流程",
         "start":"prep",
@@ -1340,16 +1328,25 @@ async fn subflow_edge_waits_for_child_and_resumes_parent() {
              ]},
             {"key":"after","name":"子流程完成","mode":"direct","terminal":true,
              "executor":{"type":"role","role":"owner"},
-             "views":[{"view":"activity","actions":["view","approve"],"scope":"input"}]}
+             "views":[{"view":"activity","actions":["view","approve"],"scope":"input"}]},
+            {"key":"sub_approve","name":"子流程审批","mode":"direct","terminal":false,
+             "executor":{"type":"role","role":"owner"},
+             "views":[{"view":"materials","actions":["view","approve"],"scope":"input"}]}
         ],
         "edges":[
-            {"from":"prep","to":"after","kind":"subflow","subflow":"sub_demo","label":"物料审批"}
-        ]
-    }));
-    draft["triggers"].as_array_mut().unwrap().push(json!({
+            {"from":"prep","to":"after","kind":"subflow","subflow":"parent_demo","subflow_range":"sub_demo","label":"物料审批"}
+        ],
+        "ranges":[{
+            "key":"sub_demo","name":"物料审批子流程",
+            "input":{"view":"materials","required":true,"multiple":false},
+            "start":"sub_approve","node_keys":["sub_approve"],
+            "exits":[{"node":"sub_approve","action":"approve"}]
+        }]
+    }]);
+    draft["triggers"] = json!([{
         "key":"parent_manual","name":"手动发起父流程","type":"manual",
         "target_flow":"parent_demo","enabled":true,"roles":["owner","editor"],"views":["activity"]
-    }));
+    }]);
     call(
         &app,
         &admin,
@@ -1426,7 +1423,8 @@ async fn subflow_edge_waits_for_child_and_resumes_parent() {
         .iter()
         .find(|entry| {
             entry["task"]["project_id"] == project_id.as_str()
-                && entry["task"]["flow_key"] == "sub_demo"
+                && entry["task"]["flow_key"] == "parent_demo"
+                && entry["task"]["range_key"] == "sub_demo"
         })
         .expect("child subflow task should be pending")
         .clone();
@@ -2033,4 +2031,125 @@ async fn member_disable_requires_handover_and_reassigns_tasks() {
         200,
     )
     .await;
+}
+
+#[tokio::test]
+async fn api_restart_keeps_session_and_continues_pending_flow() {
+    let url = std::env::var("NEXORA_TEST_DATABASE_URL")
+        .expect("set NEXORA_TEST_DATABASE_URL to an isolated *_test database");
+    let options = url.parse::<PgConnectOptions>().unwrap();
+    assert!(
+        matches!(options.get_host(), "127.0.0.1" | "localhost" | "postgres")
+            && options.get_database().unwrap().ends_with("_test")
+    );
+    let pool = nexora::connect(&url, None).await.unwrap();
+    let owner = PgPool::connect(&url).await.unwrap();
+    sqlx::raw_sql(include_str!("../seed.sql"))
+        .execute(&owner)
+        .await
+        .unwrap();
+    let app = nexora::app(pool, false);
+    let platform = login(&app, "atlas", "lin").await;
+    let code = format!("r{}", Uuid::new_v4().simple());
+    call(
+        &app,
+        &platform,
+        "POST",
+        "tenants",
+        json!({"code":code,"name":"重启测试租户","administrator":{"name":"重启管理员","username":"chen"}}),
+        200,
+    )
+    .await;
+    let admin = login(&app, &code, "chen").await;
+    let templates = get(&app, &admin, "templates").await;
+    let template_id = templates
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|template| template["name"] == "活动筹备")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call(
+        &app,
+        &admin,
+        "POST",
+        "projects",
+        json!({"name":"重启项目","template_id":template_id}),
+        200,
+    )
+    .await;
+    let project_id = get(&app, &admin, "projects").await[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let activity = call(
+        &app,
+        &admin,
+        "POST",
+        &format!("projects/{project_id}/views/activity/records"),
+        json!({"title":"重启活动","data":{"prepare_materials":false}}),
+        200,
+    )
+    .await
+    .1;
+    let activity_id = activity["record_id"].as_str().unwrap().to_string();
+    let started = call(
+        &app,
+        &admin,
+        "POST",
+        &format!("projects/{project_id}/flows/prepare_materials/instances"),
+        json!({"record_ids":[activity_id]}),
+        200,
+    )
+    .await
+    .1;
+    let instance_id = started["instance_id"].as_str().unwrap().to_string();
+    let draft_task = started["task_ids"][0].as_str().unwrap().to_string();
+    let material = call(
+        &app,
+        &admin,
+        "POST",
+        &format!("projects/{project_id}/views/materials/records"),
+        json!({"title":"重启物料","data":{"quantity":1,"activity":activity_id}}),
+        200,
+    )
+    .await
+    .1;
+    let material_id = material["record_id"].as_str().unwrap().to_string();
+    let material_rev = revision(&app, &admin, &project_id, &material_id).await;
+
+    // Simulate an API process restart: the old router/pool is dropped and a
+    // fresh router is created from a new connection pool.
+    drop(app);
+    let pool = nexora::connect(&url, None).await.unwrap();
+    let app = nexora::app(pool, false);
+    let me = get(&app, &admin, "me").await;
+    assert_eq!(me["username"], "chen");
+    assert_eq!(
+        get(&app, &admin, "projects").await[0]["id"],
+        project_id.as_str()
+    );
+    let submitted = call(
+        &app,
+        &admin,
+        "POST",
+        &format!("projects/{project_id}/tasks/{draft_task}/actions"),
+        json!({"action":"submit","expected_task_version":1,
+            "record_id":material_id,"expected_record_revision":material_rev}),
+        200,
+    )
+    .await
+    .1;
+    assert_eq!(submitted["current_node"], "prepare_list");
+    assert_eq!(submitted["next_task_ids"].as_array().unwrap().len(), 1);
+    let instance = get(
+        &app,
+        &admin,
+        &format!("projects/{project_id}/instances/{instance_id}"),
+    )
+    .await;
+    assert_eq!(instance["status"], "running");
+    assert_eq!(instance["current_node"], "prepare_list");
 }

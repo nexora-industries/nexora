@@ -1,0 +1,10 @@
+{
+  "protocol_version": 1,
+  "attempt": 1,
+  "outcome": "completed",
+  "result": {
+    "output_text": "已完成。",
+    "structured": null
+  },
+  "error": null
+}

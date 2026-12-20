@@ -1,9 +1,8 @@
-use super::template::{ROLES, TemplateDef, ViewDef};
+use super::template::{ROLES, TemplateDef, ViewDef, html_max_bytes};
 use super::*;
 use axum::extract::Query;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
 
 pub(super) fn parse(snapshot: &Value) -> Result<TemplateDef> {
     serde_json::from_value(snapshot.clone()).map_err(|_| {
@@ -112,12 +111,6 @@ pub fn router() -> OpenApiRouter<App> {
         .routes(routes!(view))
         .routes(routes!(preferences))
         .routes(routes!(upgrade_preview, upgrade))
-        .routes(routes!(extension_overview))
-        .routes(routes!(iteration_board))
-        .routes(routes!(verification_release))
-        .routes(routes!(requirement_change))
-        .routes(routes!(batch_acceptance))
-        .routes(routes!(contract_performance))
         .routes(routes!(check))
 }
 
@@ -503,11 +496,16 @@ async fn upgrade_plan(
                 continue;
             }
             if new_field.required && !field.required {
-                let count: i64 = sqlx::query_scalar(
+                let empty = if new_field.kind == "html" {
+                    "btrim(COALESCE(data->>$3,''))=''"
+                } else {
+                    "COALESCE(data->>$3,'')=''"
+                };
+                let count: i64 = sqlx::query_scalar(&format!(
                     "SELECT count(*) FROM records
                      WHERE project_id=$1 AND view_key=$2 AND deleted_at IS NULL
-                       AND COALESCE(data->>$3,'')=''",
-                )
+                       AND {empty}",
+                ))
                 .bind(project_id)
                 .bind(&view.key)
                 .bind(&field.key)
@@ -529,12 +527,74 @@ async fn upgrade_plan(
             }
             if field.required != new_field.required {
                 changes.push(UpgradeChange {
-                    path,
+                    path: path.clone(),
                     message: if new_field.required {
                         format!("字段「{}」设为必填", new_field.name)
                     } else {
                         format!("字段「{}」改为非必填", new_field.name)
                     },
+                });
+            }
+            if field.kind == "html" {
+                let old_limit = html_max_bytes(field);
+                let new_limit = html_max_bytes(new_field);
+                if old_limit != new_limit {
+                    let count: i64 = sqlx::query_scalar(
+                        "SELECT count(*) FROM records r
+                         WHERE r.project_id=$1 AND r.view_key=$2 AND r.deleted_at IS NULL
+                           AND (
+                             (jsonb_typeof(r.data->$3)='string' AND octet_length(COALESCE(r.data->>$3,'')) > $4)
+                             OR EXISTS(
+                               SELECT 1 FROM record_html_documents d
+                               JOIN record_html_document_versions v ON v.document_id=d.id AND v.tenant_id=d.tenant_id
+                               WHERE d.tenant_id=r.tenant_id AND d.project_id=r.project_id AND d.record_id=r.id
+                                 AND d.field_key=$3
+                                 AND d.id::text=r.data->$3->>'document_id'
+                                 AND v.id::text=r.data->$3->>'version_id' AND v.size>$4
+                             )
+                           )",
+                    )
+                    .bind(project_id)
+                    .bind(&view.key)
+                    .bind(&field.key)
+                    .bind(new_limit as i64)
+                    .fetch_one(&mut **tx)
+                    .await?;
+                    if count > 0 {
+                        blockers.push(UpgradeBlocker {
+                            path: path.clone(),
+                            message: format!(
+                                "字段「{}」字节上限调整为 {new_limit} 仍有 {count} 条记录超出",
+                                new_field.name
+                            ),
+                            count,
+                        });
+                    } else {
+                        changes.push(UpgradeChange {
+                            path: path.clone(),
+                            message: format!(
+                                "字段「{}」字节上限改为 {new_limit} 字节",
+                                new_field.name
+                            ),
+                        });
+                    }
+                }
+            }
+            if field.kind == "html"
+                && field.html_preview.as_deref().unwrap_or("static")
+                    != new_field.html_preview.as_deref().unwrap_or("static")
+            {
+                changes.push(UpgradeChange {
+                    path,
+                    message: format!(
+                        "字段「{}」预览方式改为{}",
+                        new_field.name,
+                        if new_field.html_preview.as_deref() == Some("interactive") {
+                            "交互预览"
+                        } else {
+                            "静态预览"
+                        }
+                    ),
                 });
             }
         }
@@ -566,6 +626,57 @@ async fn upgrade_plan(
             changes.push(UpgradeChange {
                 path,
                 message: format!("新增字段「{}」", field.name),
+            });
+        }
+    }
+    // Planning items keep their original snapshot and identifiers. Surface
+    // unmapped flows/ranges/nodes now so the owner can relink them after the
+    // upgrade instead of silently dropping scheduled work.
+    #[allow(clippy::type_complexity)]
+    let plan_items: Vec<(
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT item_type,title,flow_key,range_key,node_key FROM plan_items
+             WHERE project_id=$1 AND removed_at IS NULL AND item_type IN ('record','node')
+             ORDER BY sort_order,created_at",
+    )
+    .bind(project_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (kind, title, flow_key, range_key, node_key) in plan_items {
+        let Some(flow_key) = flow_key.as_deref() else {
+            continue;
+        };
+        let path = format!("plan.{kind}.{title}");
+        let Some(flow) = target.flows.iter().find(|flow| flow.key == flow_key) else {
+            changes.push(UpgradeChange {
+                path,
+                message: format!("计划项「{title}」引用的流程无法匹配，升级后需重新关联"),
+            });
+            continue;
+        };
+        if let Some(range_key) = range_key.as_deref()
+            && range_key != "full"
+            && !flow.ranges.iter().any(|range| range.key == range_key)
+        {
+            changes.push(UpgradeChange {
+                path,
+                message: format!("计划项「{title}」的运行范围无法匹配，升级后需重新关联"),
+            });
+            continue;
+        }
+        if kind == "node"
+            && !node_key
+                .as_deref()
+                .is_some_and(|key| flow.nodes.iter().any(|node| node.key == key))
+        {
+            changes.push(UpgradeChange {
+                path,
+                message: format!("计划项「{title}」的流程节点无法匹配，升级后需重新关联"),
             });
         }
     }
@@ -649,1105 +760,6 @@ async fn upgrade(
     a.finish("projects.upgrade", id).await
 }
 
-#[derive(Deserialize)]
-struct ExtensionQuery {
-    view: String,
-}
-
-#[derive(Serialize, ToSchema)]
-struct OverviewView {
-    key: String,
-    name: String,
-    records: i64,
-}
-
-#[derive(Serialize, ToSchema)]
-struct ProjectOverview {
-    view_key: String,
-    generated_at: DateTime<Utc>,
-    views: Vec<OverviewView>,
-    pending_tasks: i64,
-    failed_tasks: i64,
-    overdue_tasks: i64,
-    active_instances: i64,
-    waiting_items: i64,
-}
-
-#[utoipa::path(get,path="/projects/{id}/extensions/project_overview",params(("view"=String,Query)),responses((status=200,body=ProjectOverview),(status=403),(status=404)))]
-async fn extension_overview(
-    mut a: Auth,
-    Path(id): Path<Uuid>,
-    Query(query): Query<ExtensionQuery>,
-) -> Result<Json<ProjectOverview>> {
-    a = a.require("projects").await?;
-    let loaded = load(&mut a.tx, a.member, a.admin, id)
-        .await?
-        .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not_found", "项目不存在"))?;
-    let Some(view) = view_for(&loaded.def, &query.view) else {
-        return Err(Error::new(StatusCode::NOT_FOUND, "not_found", "视图不存在"));
-    };
-    if !view
-        .extensions
-        .iter()
-        .any(|extension| extension == "project_overview")
-    {
-        return Err(Error::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "视图未绑定项目概览扩展",
-        ));
-    }
-    if !has_action(view, &loaded.role, "view") {
-        return a
-            .deny("projects.extensions.project_overview", &id.to_string())
-            .await;
-    }
-    let mut views = Vec::new();
-    for item in &loaded.def.views {
-        if !has_action(item, &loaded.role, "view") {
-            continue;
-        }
-        let records: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM records WHERE project_id=$1 AND view_key=$2 AND deleted_at IS NULL",
-        )
-        .bind(id)
-        .bind(&item.key)
-        .fetch_one(&mut *a.tx)
-        .await?;
-        views.push(OverviewView {
-            key: item.key.clone(),
-            name: item.name.clone(),
-            records,
-        });
-    }
-    let pending_tasks: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM tasks WHERE project_id=$1 AND status='pending'")
-            .bind(id)
-            .fetch_one(&mut *a.tx)
-            .await?;
-    let failed_tasks: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM tasks WHERE project_id=$1 AND status='failed'")
-            .bind(id)
-            .fetch_one(&mut *a.tx)
-            .await?;
-    let overdue_tasks: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM tasks
-         WHERE project_id=$1 AND status IN ('pending','claimed') AND due_at IS NOT NULL AND due_at < now()",
-    )
-    .bind(id)
-    .fetch_one(&mut *a.tx)
-    .await?;
-    let active_instances: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM flow_instances WHERE project_id=$1 AND status='running'",
-    )
-    .bind(id)
-    .fetch_one(&mut *a.tx)
-    .await?;
-    let waiting_items: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM flow_waits WHERE project_id=$1 AND status='waiting'",
-    )
-    .bind(id)
-    .fetch_one(&mut *a.tx)
-    .await?;
-    a.finish_id("projects.extensions.project_overview", id)
-        .await?;
-    Ok(Json(ProjectOverview {
-        view_key: view.key.clone(),
-        generated_at: Utc::now(),
-        views,
-        pending_tasks,
-        failed_tasks,
-        overdue_tasks,
-        active_instances,
-        waiting_items,
-    }))
-}
-
-#[derive(Serialize, ToSchema)]
-struct IterationCard {
-    id: Uuid,
-    title: String,
-    status: String,
-    revision: i32,
-    iteration: String,
-    data: Value,
-}
-
-#[derive(Serialize, ToSchema)]
-struct IterationColumn {
-    name: String,
-    records: Vec<IterationCard>,
-}
-
-#[derive(Serialize, ToSchema)]
-struct IterationBoard {
-    view_key: String,
-    generated_at: DateTime<Utc>,
-    can_update: bool,
-    columns: Vec<IterationColumn>,
-    cycles: Vec<Vec<String>>,
-}
-
-#[utoipa::path(get,path="/projects/{id}/extensions/iteration_board",params(("view"=String,Query)),responses((status=200,body=IterationBoard),(status=403),(status=404)))]
-async fn iteration_board(
-    mut a: Auth,
-    Path(id): Path<Uuid>,
-    Query(query): Query<ExtensionQuery>,
-) -> Result<Json<IterationBoard>> {
-    a = a.require("projects").await?;
-    let loaded = load(&mut a.tx, a.member, a.admin, id)
-        .await?
-        .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not_found", "项目不存在"))?;
-    let Some(view) = view_for(&loaded.def, &query.view) else {
-        return Err(Error::new(StatusCode::NOT_FOUND, "not_found", "视图不存在"));
-    };
-    if !view
-        .extensions
-        .iter()
-        .any(|extension| extension == "iteration_board")
-    {
-        return Err(Error::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "视图未绑定迭代看板扩展",
-        ));
-    }
-    if !has_action(view, &loaded.role, "view") {
-        return a
-            .deny("projects.extensions.iteration_board", &id.to_string())
-            .await;
-    }
-    let rows: Vec<(Uuid, String, String, i32, Value)> = sqlx::query_as(
-        "SELECT id,title,status,revision,data FROM records
-         WHERE project_id=$1 AND view_key=$2 AND deleted_at IS NULL
-         ORDER BY updated_at DESC,id DESC LIMIT 200",
-    )
-    .bind(id)
-    .bind(&view.key)
-    .fetch_all(&mut *a.tx)
-    .await?;
-    let record_ids: Vec<Uuid> = rows.iter().map(|row| row.0).collect();
-    let mut columns: Vec<IterationColumn> = Vec::new();
-    let mut titles: HashMap<Uuid, String> = HashMap::new();
-    for (record_id, title, status, revision, data) in rows {
-        titles.insert(record_id, title.clone());
-        let iteration = data
-            .get("iteration")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or("未排期")
-            .to_owned();
-        let card = IterationCard {
-            id: record_id,
-            title,
-            status,
-            revision,
-            iteration: iteration.clone(),
-            data,
-        };
-        match columns.iter_mut().find(|column| column.name == iteration) {
-            Some(column) => column.records.push(card),
-            None => columns.push(IterationColumn {
-                name: iteration,
-                records: vec![card],
-            }),
-        }
-    }
-    let dependency_edges: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT from_record_id,to_record_id FROM record_links
-         WHERE project_id=$1 AND kind='depends'
-           AND from_record_id=ANY($2) AND to_record_id=ANY($2)",
-    )
-    .bind(id)
-    .bind(&record_ids)
-    .fetch_all(&mut *a.tx)
-    .await?;
-    let cycles = find_cycles(&record_ids, &dependency_edges, &titles);
-    columns.sort_by(|left, right| {
-        let left_unscheduled = left.name == "未排期";
-        let right_unscheduled = right.name == "未排期";
-        left_unscheduled
-            .cmp(&right_unscheduled)
-            .then_with(|| left.name.cmp(&right.name))
-    });
-    let can_update = has_action(view, &loaded.role, "update");
-    let view_key = view.key.clone();
-    a.finish_id("projects.extensions.iteration_board", id)
-        .await?;
-    Ok(Json(IterationBoard {
-        view_key,
-        generated_at: Utc::now(),
-        can_update,
-        columns,
-        cycles,
-    }))
-}
-
-fn find_cycles(
-    ids: &[Uuid],
-    edges: &[(Uuid, Uuid)],
-    titles: &HashMap<Uuid, String>,
-) -> Vec<Vec<String>> {
-    let mut adjacency: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-    for (from, to) in edges {
-        adjacency.entry(*from).or_default().push(*to);
-    }
-    fn visit(
-        node: Uuid,
-        adjacency: &HashMap<Uuid, Vec<Uuid>>,
-        state: &mut HashMap<Uuid, u8>,
-        stack: &mut Vec<Uuid>,
-        cycles: &mut Vec<Vec<String>>,
-        titles: &HashMap<Uuid, String>,
-    ) {
-        state.insert(node, 1);
-        stack.push(node);
-        if let Some(nexts) = adjacency.get(&node) {
-            for next in nexts {
-                match state.get(next).copied().unwrap_or(0) {
-                    0 => visit(*next, adjacency, state, stack, cycles, titles),
-                    1 => {
-                        if let Some(start) = stack.iter().position(|item| item == next) {
-                            let mut cycle: Vec<String> = stack[start..]
-                                .iter()
-                                .map(|id| titles.get(id).cloned().unwrap_or_else(|| id.to_string()))
-                                .collect();
-                            cycle.sort();
-                            if !cycles.iter().any(|existing| existing == &cycle) {
-                                cycles.push(cycle);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        state.insert(node, 2);
-        stack.pop();
-    }
-    let mut state = HashMap::new();
-    let mut stack = Vec::new();
-    let mut cycles = Vec::new();
-    for id in ids {
-        if state.get(id).copied().unwrap_or(0) == 0 {
-            visit(*id, &adjacency, &mut state, &mut stack, &mut cycles, titles);
-        }
-    }
-    cycles.sort();
-    cycles
-}
-
-#[derive(Default)]
-struct BuildStats {
-    total_tests: i64,
-    passed: i64,
-    failed: i64,
-    blocked: i64,
-    total_defects: i64,
-    blocking_defects: i64,
-    release_count: i64,
-    approved_release: bool,
-    rollback: bool,
-}
-
-#[derive(Serialize, ToSchema)]
-struct VerificationBuild {
-    build: String,
-    total_tests: i64,
-    passed: i64,
-    failed: i64,
-    blocked: i64,
-    pending: i64,
-    total_defects: i64,
-    blocking_defects: i64,
-    release_count: i64,
-    approved_release: bool,
-    rollback: bool,
-    allowed: bool,
-    blockers: Vec<String>,
-}
-
-#[derive(Serialize, ToSchema)]
-struct VerificationRelease {
-    id: Uuid,
-    title: String,
-    status: String,
-    build: String,
-    environment: String,
-    approved: bool,
-    rollback: String,
-}
-
-#[derive(Serialize, ToSchema)]
-struct VerificationReleaseView {
-    view_key: String,
-    generated_at: DateTime<Utc>,
-    builds: Vec<VerificationBuild>,
-    releases: Vec<VerificationRelease>,
-}
-
-#[utoipa::path(get,path="/projects/{id}/extensions/verification_release",params(("view"=String,Query)),responses((status=200,body=VerificationReleaseView),(status=403),(status=404)))]
-async fn verification_release(
-    mut a: Auth,
-    Path(id): Path<Uuid>,
-    Query(query): Query<ExtensionQuery>,
-) -> Result<Json<VerificationReleaseView>> {
-    a = a.require("projects").await?;
-    let loaded = load(&mut a.tx, a.member, a.admin, id)
-        .await?
-        .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not_found", "项目不存在"))?;
-    let Some(view) = view_for(&loaded.def, &query.view) else {
-        return Err(Error::new(StatusCode::NOT_FOUND, "not_found", "视图不存在"));
-    };
-    if !view
-        .extensions
-        .iter()
-        .any(|extension| extension == "verification_release")
-    {
-        return Err(Error::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "视图未绑定验证与发布扩展",
-        ));
-    }
-    if !has_action(view, &loaded.role, "view") {
-        return a
-            .deny("projects.extensions.verification_release", &id.to_string())
-            .await;
-    }
-    let visible = |key: &str| {
-        loaded
-            .def
-            .views
-            .iter()
-            .any(|item| item.key == key && has_action(item, &loaded.role, "view"))
-    };
-    let mut builds: BTreeMap<String, BuildStats> = BTreeMap::new();
-    let mut releases = Vec::new();
-    if visible("tests") {
-        let rows: Vec<Value> = sqlx::query_scalar(
-            "SELECT data FROM records WHERE project_id=$1 AND view_key='tests' AND deleted_at IS NULL",
-        )
-        .bind(id)
-        .fetch_all(&mut *a.tx)
-        .await?;
-        for data in rows {
-            let build = data
-                .get("build")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or("未指定构建")
-                .to_owned();
-            let stats = builds.entry(build).or_default();
-            stats.total_tests += 1;
-            match data.get("result").and_then(Value::as_str) {
-                Some("通过") => stats.passed += 1,
-                Some("失败") => stats.failed += 1,
-                Some("阻塞") => stats.blocked += 1,
-                _ => {}
-            }
-        }
-    }
-    if visible("defects") {
-        let rows: Vec<Value> = sqlx::query_scalar(
-            "SELECT data FROM records WHERE project_id=$1 AND view_key='defects' AND deleted_at IS NULL",
-        )
-        .bind(id)
-        .fetch_all(&mut *a.tx)
-        .await?;
-        for data in rows {
-            let build = data
-                .get("build")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or("未指定构建")
-                .to_owned();
-            let stats = builds.entry(build).or_default();
-            stats.total_defects += 1;
-            if data.get("severity").and_then(Value::as_str) == Some("阻塞") {
-                stats.blocking_defects += 1;
-            }
-        }
-    }
-    if visible("releases") {
-        let rows: Vec<(Uuid, String, String, Value)> = sqlx::query_as(
-            "SELECT id,title,status,data FROM records
-             WHERE project_id=$1 AND view_key='releases' AND deleted_at IS NULL
-             ORDER BY updated_at DESC,id DESC",
-        )
-        .bind(id)
-        .fetch_all(&mut *a.tx)
-        .await?;
-        for (release_id, title, status, data) in rows {
-            let build = data
-                .get("build")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or("未指定构建")
-                .to_owned();
-            let environment = data
-                .get("environment")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let approved = data
-                .get("approved")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let rollback = data
-                .get("rollback")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let stats = builds.entry(build.clone()).or_default();
-            stats.release_count += 1;
-            stats.approved_release |= approved;
-            stats.rollback |= !rollback.trim().is_empty();
-            releases.push(VerificationRelease {
-                id: release_id,
-                title,
-                status,
-                build,
-                environment,
-                approved,
-                rollback,
-            });
-        }
-    }
-    let builds = builds
-        .into_iter()
-        .map(|(build, stats)| {
-            let pending = stats.total_tests - stats.passed - stats.failed - stats.blocked;
-            let mut blockers = Vec::new();
-            if stats.total_tests == 0 {
-                blockers.push("缺少测试用例".to_owned());
-            }
-            if stats.failed > 0 {
-                blockers.push(format!("失败用例 {}", stats.failed));
-            }
-            if stats.blocked > 0 {
-                blockers.push(format!("阻塞用例 {}", stats.blocked));
-            }
-            if pending > 0 {
-                blockers.push(format!("未通过用例 {pending}"));
-            }
-            if stats.blocking_defects > 0 {
-                blockers.push(format!("阻塞缺陷 {}", stats.blocking_defects));
-            }
-            if stats.release_count == 0 {
-                blockers.push("尚未登记发布申请".to_owned());
-            } else if !stats.approved_release {
-                blockers.push("发布申请未批准".to_owned());
-            }
-            if stats.rollback {
-                blockers.push("存在回退记录".to_owned());
-            }
-            VerificationBuild {
-                build,
-                total_tests: stats.total_tests,
-                passed: stats.passed,
-                failed: stats.failed,
-                blocked: stats.blocked,
-                pending,
-                total_defects: stats.total_defects,
-                blocking_defects: stats.blocking_defects,
-                release_count: stats.release_count,
-                approved_release: stats.approved_release,
-                rollback: stats.rollback,
-                allowed: blockers.is_empty(),
-                blockers,
-            }
-        })
-        .collect();
-    let view_key = view.key.clone();
-    a.finish_id("projects.extensions.verification_release", id)
-        .await?;
-    Ok(Json(VerificationReleaseView {
-        view_key,
-        generated_at: Utc::now(),
-        builds,
-        releases,
-    }))
-}
-
-pub(super) async fn release_approval_blockers(
-    tx: &mut Tx,
-    loaded: &Loaded,
-    project_id: Uuid,
-    record_id: Uuid,
-) -> Result<Vec<String>> {
-    let row: Option<(String, Value)> = sqlx::query_as(
-        "SELECT view_key,data FROM records
-         WHERE project_id=$1 AND id=$2 AND deleted_at IS NULL",
-    )
-    .bind(project_id)
-    .bind(record_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some((view_key, data)) = row else {
-        return Ok(Vec::new());
-    };
-    let Some(view) = view_for(&loaded.def, &view_key) else {
-        return Ok(Vec::new());
-    };
-    if !view
-        .extensions
-        .iter()
-        .any(|extension| extension == "verification_release")
-    {
-        return Ok(Vec::new());
-    }
-    let build = data
-        .get("build")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("");
-    if build.is_empty() {
-        return Ok(vec!["发布申请缺少构建标识".to_owned()]);
-    }
-    let mut blockers = Vec::new();
-    let environment = data
-        .get("environment")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    if !environment.is_empty()
-        && let Ok(current_build) = build.parse::<i64>()
-    {
-        let approved: Vec<(Uuid, Value)> = sqlx::query_as(
-            "SELECT id,data FROM records
-             WHERE project_id=$1 AND view_key=$2 AND deleted_at IS NULL
-               AND status='approved' AND data->>'environment'=$3",
-        )
-        .bind(project_id)
-        .bind(&view_key)
-        .bind(environment)
-        .fetch_all(&mut **tx)
-        .await?;
-        for (other_id, other_data) in approved {
-            if other_id == record_id {
-                continue;
-            }
-            let Some(other_build) = other_data
-                .get("build")
-                .and_then(Value::as_str)
-                .and_then(|value| value.trim().parse::<i64>().ok())
-            else {
-                continue;
-            };
-            if other_build > current_build {
-                blockers.push(format!(
-                    "目标环境 {environment} 已有更新构建 {other_build} 获批"
-                ));
-                break;
-            }
-        }
-    }
-    let tests: Vec<Value> = sqlx::query_scalar(
-        "SELECT data FROM records
-         WHERE project_id=$1 AND view_key='tests' AND deleted_at IS NULL AND data->>'build'=$2",
-    )
-    .bind(project_id)
-    .bind(build)
-    .fetch_all(&mut **tx)
-    .await?;
-    let mut passed = 0;
-    let mut failed = 0;
-    let mut blocked = 0;
-    for data in &tests {
-        match data.get("result").and_then(Value::as_str) {
-            Some("通过") => passed += 1,
-            Some("失败") => failed += 1,
-            Some("阻塞") => blocked += 1,
-            _ => {}
-        }
-    }
-    let total = tests.len() as i64;
-    let pending = total - passed - failed - blocked;
-    let blocking_defects: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM records
-         WHERE project_id=$1 AND view_key='defects' AND deleted_at IS NULL
-           AND data->>'build'=$2 AND data->>'severity'='阻塞'",
-    )
-    .bind(project_id)
-    .bind(build)
-    .fetch_one(&mut **tx)
-    .await?;
-    let rollback: bool = sqlx::query_scalar(
-        "SELECT EXISTS(
-           SELECT 1 FROM records
-           WHERE project_id=$1 AND view_key='releases' AND deleted_at IS NULL
-             AND data->>'build'=$2 AND COALESCE(data->>'rollback','')<>''
-         )",
-    )
-    .bind(project_id)
-    .bind(build)
-    .fetch_one(&mut **tx)
-    .await?;
-    if total == 0 {
-        blockers.push("缺少测试用例".to_owned());
-    }
-    if failed > 0 {
-        blockers.push(format!("失败用例 {failed}"));
-    }
-    if blocked > 0 {
-        blockers.push(format!("阻塞用例 {blocked}"));
-    }
-    if pending > 0 {
-        blockers.push(format!("未通过用例 {pending}"));
-    }
-    if blocking_defects > 0 {
-        blockers.push(format!("阻塞缺陷 {blocking_defects}"));
-    }
-    if environment == "生产" {
-        let accepted: bool = sqlx::query_scalar(
-            "SELECT EXISTS(
-               SELECT 1 FROM records
-               WHERE project_id=$1 AND view_key='acceptances' AND deleted_at IS NULL
-                 AND data->>'release'=$2
-                 AND COALESCE((data->>'signed')::boolean,false)
-             )",
-        )
-        .bind(project_id)
-        .bind(record_id.to_string())
-        .fetch_one(&mut **tx)
-        .await?;
-        if !accepted {
-            blockers.push("缺少已签收的客户验收单".to_owned());
-        }
-    }
-    if rollback {
-        blockers.push("存在回退记录".to_owned());
-    }
-    Ok(blockers)
-}
-
-pub(super) async fn change_approval_blockers(
-    tx: &mut Tx,
-    loaded: &Loaded,
-    project_id: Uuid,
-    record_id: Uuid,
-) -> Result<Vec<String>> {
-    let row: Option<(String, Value)> = sqlx::query_as(
-        "SELECT view_key,data FROM records
-         WHERE project_id=$1 AND id=$2 AND deleted_at IS NULL",
-    )
-    .bind(project_id)
-    .bind(record_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some((view_key, data)) = row else {
-        return Ok(Vec::new());
-    };
-    let Some(view) = view_for(&loaded.def, &view_key) else {
-        return Ok(Vec::new());
-    };
-    let has_baseline = view.fields.iter().any(|field| field.key == "baseline");
-    let has_requirement = view.fields.iter().any(|field| field.key == "requirement");
-    if !view
-        .extensions
-        .iter()
-        .any(|extension| extension == "requirement_change")
-        || !has_baseline
-        || !has_requirement
-    {
-        return Ok(Vec::new());
-    }
-    let baseline = data
-        .get("baseline")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    let requirement = data
-        .get("requirement")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    let mut blockers = Vec::new();
-    if baseline.is_empty() || requirement.is_empty() {
-        blockers.push("变更单缺少基线或需求引用".to_owned());
-    } else {
-        let count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM records
-             WHERE project_id=$1 AND view_key=$2 AND deleted_at IS NULL AND id<>$3
-               AND data->>'baseline'=$4 AND data->>'requirement'=$5 AND status='approved'",
-        )
-        .bind(project_id)
-        .bind(&view_key)
-        .bind(record_id)
-        .bind(baseline)
-        .bind(requirement)
-        .fetch_one(&mut **tx)
-        .await?;
-        if count > 0 {
-            blockers.push(format!("同一基线与需求已有 {count} 个已批准变更"));
-        }
-    }
-    if data.get("confirmed").and_then(Value::as_bool) != Some(true) {
-        blockers.push("变更未经双方确认".to_owned());
-    }
-    if data
-        .get("confirmation")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .is_empty()
-    {
-        blockers.push("变更缺少确认凭证".to_owned());
-    }
-    Ok(blockers)
-}
-
-pub(super) async fn requirement_approval_blockers(
-    tx: &mut Tx,
-    loaded: &Loaded,
-    project_id: Uuid,
-    record_id: Uuid,
-) -> Result<Vec<String>> {
-    let row: Option<(String, Value)> = sqlx::query_as(
-        "SELECT view_key,data FROM records
-         WHERE project_id=$1 AND id=$2 AND deleted_at IS NULL",
-    )
-    .bind(project_id)
-    .bind(record_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some((view_key, data)) = row else {
-        return Ok(Vec::new());
-    };
-    let Some(view) = view_for(&loaded.def, &view_key) else {
-        return Ok(Vec::new());
-    };
-    let has_fields = ["source", "effort_days", "cost", "confirmed", "confirmation"]
-        .iter()
-        .all(|key| view.fields.iter().any(|field| field.key == *key));
-    if !view
-        .extensions
-        .iter()
-        .any(|extension| extension == "requirement_change")
-        || !has_fields
-    {
-        return Ok(Vec::new());
-    }
-    let mut blockers = Vec::new();
-    if data
-        .get("source")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .is_empty()
-    {
-        blockers.push("需求未登记来源".to_owned());
-    }
-    if data.get("effort_days").and_then(Value::as_f64).is_none() {
-        blockers.push("需求未登记工期".to_owned());
-    }
-    if data.get("cost").and_then(Value::as_f64).is_none() {
-        blockers.push("需求未登记费用".to_owned());
-    }
-    if data.get("confirmed").and_then(Value::as_bool) != Some(true) {
-        blockers.push("需求未经双方确认".to_owned());
-    }
-    if data
-        .get("confirmation")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .is_empty()
-    {
-        blockers.push("需求缺少确认凭证".to_owned());
-    }
-    Ok(blockers)
-}
-
-pub(super) async fn acceptance_approval_blockers(
-    tx: &mut Tx,
-    loaded: &Loaded,
-    project_id: Uuid,
-    record_id: Uuid,
-) -> Result<Vec<String>> {
-    let row: Option<(String, Value)> = sqlx::query_as(
-        "SELECT view_key,data FROM records
-         WHERE project_id=$1 AND id=$2 AND deleted_at IS NULL",
-    )
-    .bind(project_id)
-    .bind(record_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some((view_key, data)) = row else {
-        return Ok(Vec::new());
-    };
-    let Some(view) = view_for(&loaded.def, &view_key) else {
-        return Ok(Vec::new());
-    };
-    if !view
-        .extensions
-        .iter()
-        .any(|extension| extension == "batch_acceptance")
-    {
-        return Ok(Vec::new());
-    }
-    let text = |key: &str| {
-        data.get(key)
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_owned()
-    };
-    let mut blockers = Vec::new();
-    if text("items").is_empty() {
-        blockers.push("验收单缺少验收项".to_owned());
-    }
-    if !text("leftovers").is_empty() {
-        if text("recheck_date").is_empty() {
-            blockers.push("附条件签收缺少复验日期".to_owned());
-        }
-        if text("remark").is_empty() {
-            blockers.push("附条件签收缺少书面依据".to_owned());
-        }
-    } else if text("remark").is_empty() {
-        blockers.push("验收缺少客户确认凭证".to_owned());
-    }
-    Ok(blockers)
-}
-
-/// Approval gates for the later software-development stages. The template
-/// holds the data, but the workflow must not let a stage be approved while its
-/// required stage result/evidence is still missing.
-pub(super) async fn stage_approval_blockers(
-    tx: &mut Tx,
-    loaded: &Loaded,
-    project_id: Uuid,
-    record_id: Uuid,
-    node_key: &str,
-) -> Result<Vec<String>> {
-    let row: Option<(String, Value)> = sqlx::query_as(
-        "SELECT view_key,data FROM records
-         WHERE project_id=$1 AND id=$2 AND deleted_at IS NULL",
-    )
-    .bind(project_id)
-    .bind(record_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some((view_key, data)) = row else {
-        return Ok(Vec::new());
-    };
-    if view_for(&loaded.def, &view_key).is_none() {
-        return Ok(Vec::new());
-    }
-    let text = |key: &str| {
-        data.get(key)
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_owned()
-    };
-    let checked = |key: &str| data.get(key).and_then(Value::as_bool) == Some(true);
-    let mut blockers = Vec::new();
-    match view_key.as_str() {
-        "initiatives" => {
-            if text("decision") != "通过" {
-                blockers.push("立项决定需为通过".to_owned());
-            }
-        }
-        "tenders" => {
-            if text("final_terms").is_empty() {
-                blockers.push("招标需确认最终条款清单".to_owned());
-            }
-            if text("responses").is_empty() {
-                blockers.push("招标需登记逐条响应与偏差".to_owned());
-            }
-        }
-        "bids" => {
-            if text("receipt").is_empty() {
-                blockers.push("投标需保存递交回执".to_owned());
-            }
-            if !matches!(text("result").as_str(), "中标" | "未中标" | "废标") {
-                blockers.push("投标需登记定标结果".to_owned());
-            }
-        }
-        "designs" => {
-            if text("result") != "通过" {
-                blockers.push("设计评审结论需为通过".to_owned());
-            }
-        }
-        "code_reviews" => {
-            if text("result") != "通过" {
-                blockers.push("代码评审结论需为通过".to_owned());
-            }
-        }
-        "closures" => {
-            if !checked("contract_checked") {
-                blockers.push("结项需核对合同义务".to_owned());
-            }
-            if !checked("acceptance_checked") {
-                blockers.push("结项需核对验收签收".to_owned());
-            }
-            if !checked("payment_checked") {
-                blockers.push("结项需核对款项结清".to_owned());
-            }
-            if !checked("warranty_checked") {
-                blockers.push("结项需核对质保义务".to_owned());
-            }
-            if !checked("work_order_checked") {
-                blockers.push("结项需核对生产工单关闭".to_owned());
-            }
-            if text("summary").is_empty() {
-                blockers.push("结项需填写结项说明".to_owned());
-            }
-        }
-        "contracts" if node_key == "contract_delivery" => {
-            if !matches!(text("stage").as_str(), "已签署" | "履行中" | "完成") {
-                blockers.push("合同尚未签署".to_owned());
-            }
-            if text("signed_date").is_empty() {
-                blockers.push("合同需登记签署日期".to_owned());
-            }
-            if text("payment_terms").is_empty() {
-                blockers.push("合同需登记付款节点".to_owned());
-            }
-        }
-        _ => {}
-    }
-    Ok(blockers)
-}
-
-pub(super) async fn trigger_payment_nodes(
-    tx: &mut Tx,
-    loaded: &Loaded,
-    project_id: Uuid,
-    record_id: Uuid,
-    member: Uuid,
-) -> Result<()> {
-    let row: Option<(String, Value)> = sqlx::query_as(
-        "SELECT view_key,data FROM records
-         WHERE project_id=$1 AND id=$2 AND deleted_at IS NULL",
-    )
-    .bind(project_id)
-    .bind(record_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some((view_key, data)) = row else {
-        return Ok(());
-    };
-    let Some(view) = view_for(&loaded.def, &view_key) else {
-        return Ok(());
-    };
-    if !view
-        .extensions
-        .iter()
-        .any(|extension| extension == "batch_acceptance")
-    {
-        return Ok(());
-    }
-    let batch = data
-        .get("batch")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    if batch.is_empty() {
-        return Ok(());
-    }
-    let all_signed: bool = sqlx::query_scalar(
-        "SELECT NOT EXISTS(
-           SELECT 1 FROM records
-           WHERE project_id=$1 AND view_key=$2 AND deleted_at IS NULL
-             AND data->>'batch'=$3
-             AND NOT COALESCE((data->>'signed')::boolean,false)
-         )",
-    )
-    .bind(project_id)
-    .bind(&view_key)
-    .bind(batch)
-    .fetch_one(&mut **tx)
-    .await?;
-    let plans: Vec<(Uuid, Value)> = sqlx::query_as(
-        "SELECT id,data FROM records
-         WHERE project_id=$1 AND view_key='payments' AND deleted_at IS NULL
-           AND data->>'batch'=$2
-           AND NOT COALESCE((data->>'triggered')::boolean,false)",
-    )
-    .bind(project_id)
-    .bind(batch)
-    .fetch_all(&mut **tx)
-    .await?;
-    for (plan_id, plan) in plans {
-        let condition = plan.get("condition").and_then(Value::as_str).unwrap_or("");
-        let satisfied = match condition {
-            "单条签收" => true,
-            "全批签收" => all_signed,
-            _ => false,
-        };
-        if !satisfied {
-            continue;
-        }
-        let revision: Option<i32> = sqlx::query_scalar(
-            "UPDATE records
-             SET data=data || jsonb_build_object('triggered',true,'triggered_at',to_char(now(),'YYYY-MM-DD')),
-               revision=revision+1,updated_by=$2,updated_at=now()
-             WHERE id=$1 AND project_id=$3 AND deleted_at IS NULL RETURNING revision",
-        )
-        .bind(plan_id)
-        .bind(member)
-        .bind(project_id)
-        .fetch_optional(&mut **tx)
-        .await?;
-        if revision.is_some() {
-            sqlx::query(
-                "INSERT INTO record_revisions(tenant_id,project_id,record_id,revision,view_key,title,body,data,parent_id,status,created_by)
-                 SELECT tenant_id,project_id,id,revision,view_key,title,body,data,parent_id,status,updated_by FROM records WHERE id=$1",
-            )
-            .bind(plan_id)
-            .execute(&mut **tx)
-            .await?;
-        }
-    }
-    Ok(())
-}
-
-pub(super) async fn sign_acceptance_record(
-    tx: &mut Tx,
-    loaded: &Loaded,
-    project_id: Uuid,
-    record_id: Uuid,
-) -> Result<()> {
-    let row: Option<String> = sqlx::query_scalar(
-        "SELECT view_key FROM records
-         WHERE project_id=$1 AND id=$2 AND deleted_at IS NULL",
-    )
-    .bind(project_id)
-    .bind(record_id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some(view_key) = row else {
-        return Ok(());
-    };
-    let Some(view) = view_for(&loaded.def, &view_key) else {
-        return Ok(());
-    };
-    if !view
-        .extensions
-        .iter()
-        .any(|extension| extension == "batch_acceptance")
-    {
-        return Ok(());
-    }
-    sqlx::query(
-        "UPDATE records SET data=data||jsonb_build_object('signed',true)
-         WHERE project_id=$1 AND id=$2 AND deleted_at IS NULL",
-    )
-    .bind(project_id)
-    .bind(record_id)
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
-}
-
 pub(super) async fn archive_blockers(
     tx: &mut Tx,
     loaded: &Loaded,
@@ -1755,24 +767,6 @@ pub(super) async fn archive_blockers(
 ) -> Result<Vec<String>> {
     let mut blockers = Vec::new();
     for view in &loaded.def.views {
-        if view
-            .extensions
-            .iter()
-            .any(|extension| extension == "batch_acceptance")
-        {
-            let unsigned: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM records
-                 WHERE project_id=$1 AND view_key=$2 AND deleted_at IS NULL
-                   AND NOT COALESCE((data->>'signed')::boolean,false)",
-            )
-            .bind(project_id)
-            .bind(&view.key)
-            .fetch_one(&mut **tx)
-            .await?;
-            if unsigned > 0 {
-                blockers.push(format!("验收单仍有 {unsigned} 条未签收"));
-            }
-        }
         if view.key == "closures" {
             let rows: Vec<(String, String, Value)> = sqlx::query_as(
                 "SELECT title,status,data FROM records
@@ -1797,59 +791,6 @@ pub(super) async fn archive_blockers(
                     if data.get(field).and_then(Value::as_bool) != Some(true) {
                         blockers.push(format!("结项申请「{title}」{message}"));
                     }
-                }
-            }
-        }
-        if view
-            .extensions
-            .iter()
-            .any(|extension| extension == "contract_performance")
-        {
-            let rows: Vec<(String, Value)> = sqlx::query_as(
-                "SELECT title,data FROM records
-                 WHERE project_id=$1 AND view_key=$2 AND deleted_at IS NULL",
-            )
-            .bind(project_id)
-            .bind(&view.key)
-            .fetch_all(&mut **tx)
-            .await?;
-            for (title, data) in rows {
-                if data.get("stage").and_then(Value::as_str) != Some("完成") {
-                    blockers.push(format!("合同「{title}」尚未完成履约"));
-                }
-                if data
-                    .get("obligations")
-                    .and_then(Value::as_str)
-                    .is_some_and(|value| !value.trim().is_empty())
-                {
-                    blockers.push(format!("合同「{title}」仍有未履行项"));
-                }
-                if data
-                    .get("handover")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .is_empty()
-                {
-                    blockers.push(format!("合同「{title}」尚未完成移交"));
-                }
-                let receivable = data
-                    .get("receivable")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0);
-                let received = data.get("received").and_then(Value::as_f64).unwrap_or(0.0);
-                if received + 0.000_001 < receivable {
-                    blockers.push(format!("合同「{title}」款项未结清"));
-                }
-                if let Some(until) = data
-                    .get("warranty_until")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    && let Ok(date) = NaiveDate::parse_from_str(until, "%Y-%m-%d")
-                    && date > Utc::now().date_naive()
-                {
-                    blockers.push(format!("合同「{title}」质保未到期"));
                 }
             }
         }
@@ -1885,464 +826,6 @@ pub(super) async fn archive_blockers(
         }
     }
     Ok(blockers)
-}
-
-#[derive(Serialize, ToSchema, Clone)]
-struct ImpactLink {
-    id: Uuid,
-    title: String,
-    view_key: String,
-    kind: String,
-}
-
-type LinkRow = (Uuid, Uuid, String, Uuid, String, String);
-
-async fn project_links(
-    tx: &mut Tx,
-    project_id: Uuid,
-    ids: &[Uuid],
-) -> Result<HashMap<Uuid, Vec<ImpactLink>>> {
-    if ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let links: Vec<LinkRow> = sqlx::query_as(
-        "SELECT l.from_record_id,l.to_record_id,l.kind,o.id,o.title,o.view_key
-         FROM record_links l
-         JOIN records o ON o.id = CASE
-           WHEN l.from_record_id=ANY($2) THEN l.to_record_id
-           ELSE l.from_record_id
-         END
-         WHERE l.project_id=$1
-           AND (l.from_record_id=ANY($2) OR l.to_record_id=ANY($2))",
-    )
-    .bind(project_id)
-    .bind(ids)
-    .fetch_all(&mut **tx)
-    .await?;
-    let mut links_by_record: HashMap<Uuid, Vec<ImpactLink>> = HashMap::new();
-    for (from, to, kind, other_id, title, view_key) in links {
-        let link = ImpactLink {
-            id: other_id,
-            title,
-            view_key,
-            kind,
-        };
-        if ids.contains(&from) {
-            links_by_record.entry(from).or_default().push(ImpactLink {
-                id: link.id,
-                title: link.title.clone(),
-                view_key: link.view_key.clone(),
-                kind: link.kind.clone(),
-            });
-        }
-        if ids.contains(&to) {
-            links_by_record.entry(to).or_default().push(link);
-        }
-    }
-    Ok(links_by_record)
-}
-
-#[derive(Serialize, ToSchema)]
-struct RequirementChangeItem {
-    id: Uuid,
-    title: String,
-    status: String,
-    revision: i32,
-    previous_revision: Option<i32>,
-    changed_fields: Vec<String>,
-    effort_days: Option<Value>,
-    cost: Option<Value>,
-    confirmed: bool,
-    confirmation: String,
-    links: Vec<ImpactLink>,
-}
-
-#[derive(Serialize, ToSchema)]
-struct RequirementChangeView {
-    view_key: String,
-    generated_at: DateTime<Utc>,
-    items: Vec<RequirementChangeItem>,
-}
-
-type RequirementRow = (Uuid, String, String, i32, Value, Option<i32>, Option<Value>);
-
-#[utoipa::path(get,path="/projects/{id}/extensions/requirement_change",params(("view"=String,Query)),responses((status=200,body=RequirementChangeView),(status=403),(status=404)))]
-async fn requirement_change(
-    mut a: Auth,
-    Path(id): Path<Uuid>,
-    Query(query): Query<ExtensionQuery>,
-) -> Result<Json<RequirementChangeView>> {
-    a = a.require("projects").await?;
-    let loaded = load(&mut a.tx, a.member, a.admin, id)
-        .await?
-        .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not_found", "项目不存在"))?;
-    let Some(view) = view_for(&loaded.def, &query.view) else {
-        return Err(Error::new(StatusCode::NOT_FOUND, "not_found", "视图不存在"));
-    };
-    if !view
-        .extensions
-        .iter()
-        .any(|extension| extension == "requirement_change")
-    {
-        return Err(Error::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "视图未绑定需求与变更扩展",
-        ));
-    }
-    if !has_action(view, &loaded.role, "view") {
-        return a
-            .deny("projects.extensions.requirement_change", &id.to_string())
-            .await;
-    }
-    let rows: Vec<RequirementRow> = sqlx::query_as(
-        "SELECT r.id,r.title,r.status,r.revision,r.data,v.revision,v.data
-         FROM records r
-         LEFT JOIN LATERAL (
-           SELECT revision,data FROM record_revisions
-           WHERE record_id=r.id AND revision<r.revision
-           ORDER BY revision DESC LIMIT 1
-         ) v ON true
-         WHERE r.project_id=$1 AND r.view_key=$2 AND r.deleted_at IS NULL
-         ORDER BY r.updated_at DESC,r.id DESC LIMIT 200",
-    )
-    .bind(id)
-    .bind(&view.key)
-    .fetch_all(&mut *a.tx)
-    .await?;
-    let ids: Vec<Uuid> = rows.iter().map(|row| row.0).collect();
-    let mut links_by_record = project_links(&mut a.tx, id, &ids).await?;
-    let mut items = Vec::new();
-    for (record_id, title, status, revision, data, previous_revision, previous_data) in rows {
-        let current = data.as_object();
-        let previous = previous_data.as_ref().and_then(Value::as_object);
-        let mut changed_fields = Vec::new();
-        if let (Some(current), Some(previous)) = (current, previous) {
-            for (key, value) in current {
-                if previous.get(key) != Some(value) {
-                    changed_fields.push(key.clone());
-                }
-            }
-            for key in previous.keys() {
-                if !current.contains_key(key) {
-                    changed_fields.push(key.clone());
-                }
-            }
-            changed_fields.sort();
-            changed_fields.dedup();
-        }
-        items.push(RequirementChangeItem {
-            id: record_id,
-            title,
-            status,
-            revision,
-            previous_revision,
-            changed_fields,
-            effort_days: data
-                .get("effort_days")
-                .cloned()
-                .filter(|value| !value.is_null()),
-            cost: data.get("cost").cloned().filter(|value| !value.is_null()),
-            confirmed: data
-                .get("confirmed")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            confirmation: data
-                .get("confirmation")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned(),
-            links: links_by_record.remove(&record_id).unwrap_or_default(),
-        });
-    }
-    let view_key = view.key.clone();
-    a.finish_id("projects.extensions.requirement_change", id)
-        .await?;
-    Ok(Json(RequirementChangeView {
-        view_key,
-        generated_at: Utc::now(),
-        items,
-    }))
-}
-
-#[derive(Serialize, ToSchema)]
-struct BatchAcceptanceItem {
-    id: Uuid,
-    title: String,
-    status: String,
-    revision: i32,
-    signed: bool,
-    release_id: Option<Uuid>,
-    release_title: Option<String>,
-    items: String,
-    leftovers: String,
-    recheck_date: String,
-    recheck_overdue: bool,
-    remark: String,
-    links: Vec<ImpactLink>,
-}
-
-#[derive(Serialize, ToSchema)]
-struct BatchAcceptanceBatch {
-    batch: String,
-    total: i64,
-    signed: i64,
-    items: Vec<BatchAcceptanceItem>,
-}
-
-#[derive(Serialize, ToSchema)]
-struct BatchAcceptanceView {
-    view_key: String,
-    generated_at: DateTime<Utc>,
-    batches: Vec<BatchAcceptanceBatch>,
-}
-
-type AcceptanceRow = (
-    Uuid,
-    String,
-    String,
-    i32,
-    Value,
-    Option<Uuid>,
-    Option<String>,
-);
-
-#[utoipa::path(get,path="/projects/{id}/extensions/batch_acceptance",params(("view"=String,Query)),responses((status=200,body=BatchAcceptanceView),(status=403),(status=404)))]
-async fn batch_acceptance(
-    mut a: Auth,
-    Path(id): Path<Uuid>,
-    Query(query): Query<ExtensionQuery>,
-) -> Result<Json<BatchAcceptanceView>> {
-    a = a.require("projects").await?;
-    let loaded = load(&mut a.tx, a.member, a.admin, id)
-        .await?
-        .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not_found", "项目不存在"))?;
-    let Some(view) = view_for(&loaded.def, &query.view) else {
-        return Err(Error::new(StatusCode::NOT_FOUND, "not_found", "视图不存在"));
-    };
-    if !view
-        .extensions
-        .iter()
-        .any(|extension| extension == "batch_acceptance")
-    {
-        return Err(Error::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "视图未绑定批次与验收扩展",
-        ));
-    }
-    if !has_action(view, &loaded.role, "view") {
-        return a
-            .deny("projects.extensions.batch_acceptance", &id.to_string())
-            .await;
-    }
-    let rows: Vec<AcceptanceRow> = sqlx::query_as(
-        "SELECT r.id,r.title,r.status,r.revision,r.data,rel.id,rel.title
-         FROM records r
-         LEFT JOIN records rel ON rel.id=NULLIF(r.data->>'release','')::uuid AND rel.project_id=r.project_id
-         WHERE r.project_id=$1 AND r.view_key=$2 AND r.deleted_at IS NULL
-         ORDER BY r.updated_at DESC,r.id DESC",
-    )
-    .bind(id)
-    .bind(&view.key)
-    .fetch_all(&mut *a.tx)
-    .await?;
-    let ids: Vec<Uuid> = rows.iter().map(|row| row.0).collect();
-    let links_by_record = project_links(&mut a.tx, id, &ids).await?;
-    let mut grouped: BTreeMap<String, Vec<BatchAcceptanceItem>> = BTreeMap::new();
-    for (record_id, title, status, revision, data, release_id, release_title) in rows {
-        let batch = data
-            .get("batch")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or("未分批")
-            .to_owned();
-        let recheck_date = data
-            .get("recheck_date")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let recheck_overdue = NaiveDate::parse_from_str(&recheck_date, "%Y-%m-%d")
-            .ok()
-            .is_some_and(|date| date < Utc::now().date_naive());
-        let item = BatchAcceptanceItem {
-            id: record_id,
-            title,
-            status,
-            revision,
-            signed: data.get("signed").and_then(Value::as_bool).unwrap_or(false),
-            release_id,
-            release_title,
-            items: data
-                .get("items")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned(),
-            leftovers: data
-                .get("leftovers")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned(),
-            recheck_date,
-            recheck_overdue,
-            remark: data
-                .get("remark")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned(),
-            links: links_by_record.get(&record_id).cloned().unwrap_or_default(),
-        };
-        grouped.entry(batch).or_default().push(item);
-    }
-    let batches = grouped
-        .into_iter()
-        .map(|(batch, items)| {
-            let signed = items.iter().filter(|item| item.signed).count() as i64;
-            BatchAcceptanceBatch {
-                batch,
-                total: items.len() as i64,
-                signed,
-                items,
-            }
-        })
-        .collect();
-    let view_key = view.key.clone();
-    a.finish_id("projects.extensions.batch_acceptance", id)
-        .await?;
-    Ok(Json(BatchAcceptanceView {
-        view_key,
-        generated_at: Utc::now(),
-        batches,
-    }))
-}
-
-#[derive(Serialize, ToSchema)]
-struct ContractPerformanceItem {
-    id: Uuid,
-    title: String,
-    status: String,
-    revision: i32,
-    stage: String,
-    amount: Option<f64>,
-    receivable: Option<f64>,
-    received: Option<f64>,
-    outstanding: Option<f64>,
-    signed_date: String,
-    warranty_until: String,
-    handover: String,
-    obligations: String,
-    due_date: String,
-    owner: Option<String>,
-    voucher: String,
-}
-
-#[derive(Serialize, ToSchema)]
-struct ContractPerformanceView {
-    view_key: String,
-    generated_at: DateTime<Utc>,
-    total_amount: f64,
-    total_receivable: f64,
-    total_received: f64,
-    total_outstanding: f64,
-    items: Vec<ContractPerformanceItem>,
-}
-
-type ContractRow = (Uuid, String, String, i32, Value, Option<String>);
-
-fn value_text(data: &Value, key: &str) -> String {
-    data.get(key)
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned()
-}
-
-#[utoipa::path(get,path="/projects/{id}/extensions/contract_performance",params(("view"=String,Query)),responses((status=200,body=ContractPerformanceView),(status=403),(status=404)))]
-async fn contract_performance(
-    mut a: Auth,
-    Path(id): Path<Uuid>,
-    Query(query): Query<ExtensionQuery>,
-) -> Result<Json<ContractPerformanceView>> {
-    a = a.require("projects").await?;
-    let loaded = load(&mut a.tx, a.member, a.admin, id)
-        .await?
-        .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not_found", "项目不存在"))?;
-    let Some(view) = view_for(&loaded.def, &query.view) else {
-        return Err(Error::new(StatusCode::NOT_FOUND, "not_found", "视图不存在"));
-    };
-    if !view
-        .extensions
-        .iter()
-        .any(|extension| extension == "contract_performance")
-    {
-        return Err(Error::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "视图未绑定合同履约扩展",
-        ));
-    }
-    if !has_action(view, &loaded.role, "view") {
-        return a
-            .deny("projects.extensions.contract_performance", &id.to_string())
-            .await;
-    }
-    let rows: Vec<ContractRow> = sqlx::query_as(
-        "SELECT r.id,r.title,r.status,r.revision,r.data,m.name
-         FROM records r
-         LEFT JOIN memberships m ON m.id=NULLIF(r.data->>'owner','')::uuid
-         WHERE r.project_id=$1 AND r.view_key=$2 AND r.deleted_at IS NULL
-         ORDER BY r.updated_at DESC,r.id DESC",
-    )
-    .bind(id)
-    .bind(&view.key)
-    .fetch_all(&mut *a.tx)
-    .await?;
-    let mut total_amount = 0.0;
-    let mut total_receivable = 0.0;
-    let mut total_received = 0.0;
-    let mut items = Vec::new();
-    for (record_id, title, status, revision, data, owner) in rows {
-        let amount = data.get("amount").and_then(Value::as_f64);
-        let receivable = data.get("receivable").and_then(Value::as_f64);
-        let received = data.get("received").and_then(Value::as_f64);
-        let outstanding = match (receivable, received) {
-            (Some(receivable), Some(received)) => Some(receivable - received),
-            _ => None,
-        };
-        total_amount += amount.unwrap_or(0.0);
-        total_receivable += receivable.unwrap_or(0.0);
-        total_received += received.unwrap_or(0.0);
-        items.push(ContractPerformanceItem {
-            id: record_id,
-            title,
-            status,
-            revision,
-            stage: value_text(&data, "stage"),
-            amount,
-            receivable,
-            received,
-            outstanding,
-            signed_date: value_text(&data, "signed_date"),
-            warranty_until: value_text(&data, "warranty_until"),
-            handover: value_text(&data, "handover"),
-            obligations: value_text(&data, "obligations"),
-            due_date: value_text(&data, "due_date"),
-            owner,
-            voucher: value_text(&data, "voucher"),
-        });
-    }
-    let view_key = view.key.clone();
-    a.finish_id("projects.extensions.contract_performance", id)
-        .await?;
-    Ok(Json(ContractPerformanceView {
-        view_key,
-        generated_at: Utc::now(),
-        total_amount,
-        total_receivable,
-        total_received,
-        total_outstanding: total_receivable - total_received,
-        items,
-    }))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -2429,9 +912,9 @@ async fn check(
                 });
             }
         }
-        "release_approval" | "change_approval" | "requirement_approval" | "acceptance_approval" => {
+        "code_evidence" => {
             let Some(selected) = input.record_id else {
-                return Err(Error::invalid("审批检查需要记录"));
+                return Err(Error::invalid("检查需要记录"));
             };
             record_id = Some(selected);
             object_type = "record".to_owned();
@@ -2456,30 +939,6 @@ async fn check(
             record_revision = Some(revision);
             link = format!("/projects/{id}/views/{view_key}/records/{selected}");
             let (owner, due_at) = blocker_meta(&data);
-            let applicable = match target.as_str() {
-                "release_approval" => view
-                    .extensions
-                    .iter()
-                    .any(|extension| extension == "verification_release"),
-                "change_approval" => {
-                    view.fields.iter().any(|field| field.key == "baseline")
-                        && view.fields.iter().any(|field| field.key == "requirement")
-                }
-                "requirement_approval" => {
-                    view.extensions
-                        .iter()
-                        .any(|extension| extension == "requirement_change")
-                        && view.fields.iter().any(|field| field.key == "source")
-                }
-                "acceptance_approval" => view
-                    .extensions
-                    .iter()
-                    .any(|extension| extension == "batch_acceptance"),
-                _ => false,
-            };
-            if !applicable {
-                return Err(Error::invalid("检查目标与视图不匹配"));
-            }
             if let Some(expected) = input.expected_revision
                 && expected != revision
             {
@@ -2493,19 +952,9 @@ async fn check(
                     link: link.clone(),
                 });
             }
-            let messages = match target.as_str() {
-                "release_approval" => {
-                    release_approval_blockers(&mut a.tx, &loaded, id, selected).await?
-                }
-                "change_approval" => {
-                    change_approval_blockers(&mut a.tx, &loaded, id, selected).await?
-                }
-                "requirement_approval" => {
-                    requirement_approval_blockers(&mut a.tx, &loaded, id, selected).await?
-                }
-                _ => acceptance_approval_blockers(&mut a.tx, &loaded, id, selected).await?,
-            };
-            for message in messages {
+            for message in
+                super::evidence::hosted_code_evidence_blockers(&mut a.tx, id, selected).await?
+            {
                 blockers.push(CheckBlocker {
                     code: format!("{target}_blocked"),
                     message,
@@ -2706,7 +1155,6 @@ struct ViewSummary {
     description: String,
     display: String,
     allowed_actions: Vec<String>,
-    extensions: Vec<String>,
 }
 
 #[utoipa::path(operation_id = "project_views", get,path="/projects/{id}/views",responses((status=200,body=[ViewSummary]),(status=403)))]
@@ -2726,7 +1174,6 @@ async fn views(mut a: Auth, Path(id): Path<Uuid>) -> Result<Json<Vec<ViewSummary
             description: v.description.clone(),
             display: v.display.clone(),
             allowed_actions: actions(v, &loaded.role),
-            extensions: v.extensions.clone(),
         })
         .collect();
     Ok(Json(list))
@@ -2734,6 +1181,7 @@ async fn views(mut a: Auth, Path(id): Path<Uuid>) -> Result<Json<Vec<ViewSummary
 
 #[derive(Serialize, ToSchema)]
 struct ViewDetail {
+    layouts: Vec<super::template::ObjectLayout>,
     key: String,
     name: String,
     description: String,
@@ -2742,10 +1190,10 @@ struct ViewDetail {
     fields: Vec<super::template::FieldDef>,
     columns: Vec<String>,
     default_columns: Vec<String>,
+    form: Vec<String>,
     preferences: Vec<String>,
     allowed_actions: Vec<String>,
     delete_scope: String,
-    extensions: Vec<String>,
 }
 
 #[utoipa::path(operation_id = "project_view", get,path="/projects/{id}/views/{key}",responses((status=200,body=ViewDetail),(status=403)))]
@@ -2787,6 +1235,7 @@ async fn view(mut a: Auth, Path((id, key)): Path<(Uuid, String)>) -> Result<Json
         allowed.push("delete".into());
     }
     Ok(Json(ViewDetail {
+        layouts: def.layouts.clone(),
         key: def.key.clone(),
         name: def.name.clone(),
         description: def.description.clone(),
@@ -2795,10 +1244,10 @@ async fn view(mut a: Auth, Path((id, key)): Path<(Uuid, String)>) -> Result<Json
         fields: def.fields.clone(),
         columns: def.columns.clone(),
         default_columns: def.default_columns.clone(),
+        form: def.form.clone(),
         preferences,
         allowed_actions: allowed,
         delete_scope: delete_scope(def, &loaded.role),
-        extensions: def.extensions.clone(),
     }))
 }
 

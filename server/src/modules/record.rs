@@ -1,5 +1,5 @@
 use super::project::{Loaded, actions, delete_scope, has_action, load, view_for};
-use super::template::ValidationError;
+use super::template::{ValidationError, html_max_bytes};
 use super::*;
 use axum::body::Body;
 use axum::extract::Query;
@@ -18,6 +18,8 @@ pub fn router() -> OpenApiRouter<App> {
         .routes(routes!(detail, patch, delete))
         .routes(routes!(history))
         .routes(routes!(revision))
+        .routes(routes!(html_content))
+        .routes(routes!(html_agent_session))
         .routes(routes!(links, add_link))
         .routes(routes!(remove_link))
         .routes(routes!(add_comment))
@@ -335,6 +337,26 @@ fn field_errors(errors: Vec<ValidationError>) -> Error {
     )
 }
 
+/// Audit suffix for HTML custom fields. The audit log records field keys and
+/// the resulting revision, never the source content.
+fn html_audit_suffix(
+    view: &super::template::ViewDef,
+    data: &Map<String, Value>,
+    revision: i32,
+) -> String {
+    let keys: Vec<&str> = view
+        .fields
+        .iter()
+        .filter(|field| !field.system && field.kind == "html" && data.contains_key(&field.key))
+        .map(|field| field.key.as_str())
+        .collect();
+    if keys.is_empty() {
+        String::new()
+    } else {
+        format!(" v{revision} html_fields={}", keys.join(","))
+    }
+}
+
 fn readonly(loaded: &Loaded) -> Result<()> {
     if loaded.row.archived {
         return Err(Error::detail(
@@ -347,15 +369,11 @@ fn readonly(loaded: &Loaded) -> Result<()> {
     Ok(())
 }
 
-/// Fields that are written by workflow completion (acceptance sign-off and
-/// payment triggering). Generic record create/update must not be able to forge
-/// them, otherwise approval, archive and payment gates can be skipped.
+/// Fields that are written by workflow completion (payment triggering).
+/// Generic record create/update must not be able to forge them, otherwise
+/// payment gates can be skipped.
 fn controlled_field(view: &super::template::ViewDef, key: &str) -> bool {
     match key {
-        "signed" => view
-            .extensions
-            .iter()
-            .any(|extension| extension == "batch_acceptance"),
         "triggered" | "triggered_at" => view.key == "payments",
         _ => false,
     }
@@ -389,7 +407,7 @@ fn controlled_errors(
 
 /// Validates custom field values against the view definition and fills defaults.
 #[allow(clippy::too_many_arguments)]
-async fn validate_data(
+pub(super) async fn validate_data(
     tx: &mut Tx,
     project_id: Uuid,
     def: &super::template::TemplateDef,
@@ -399,7 +417,7 @@ async fn validate_data(
     current: Option<&Map<String, Value>>,
     creating: bool,
 ) -> Result<Map<String, Value>> {
-    let mut errors = Vec::new();
+    let mut errors = controlled_errors(view, input, creating);
     let mut data = current.cloned().unwrap_or_default();
     for key in input.keys() {
         match view.fields.iter().find(|f| &f.key == key) {
@@ -428,6 +446,16 @@ async fn validate_data(
         {
             data.insert(field.key.clone(), default.clone());
         }
+        if field.kind == "html"
+            && data
+                .get(&field.key)
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.trim().is_empty())
+        {
+            // Blank HTML is empty even when it contains only whitespace. Only
+            // non-empty content is stored verbatim.
+            data.remove(&field.key);
+        }
         let value = data.get(&field.key);
         let missing = match value {
             None | Some(Value::Null) => true,
@@ -444,7 +472,26 @@ async fn validate_data(
             continue;
         }
         let value = value.unwrap();
-        if !super::template::type_ok(field, value) {
+        if field.kind == "html" {
+            if super::html_store::HtmlRef::from_value(value).is_some() {
+                continue;
+            }
+            let Some(text) = value.as_str() else {
+                errors.push(ValidationError {
+                    path: field.key.clone(),
+                    message: format!("{}的值必须是 HTML 文本或文件引用", field.name),
+                });
+                continue;
+            };
+            let max = html_max_bytes(field);
+            if text.len() > max {
+                errors.push(ValidationError {
+                    path: field.key.clone(),
+                    message: format!("{}的 HTML 内容超过 {} 字节上限", field.name, max),
+                });
+                continue;
+            }
+        } else if !super::template::type_ok(field, value) {
             errors.push(ValidationError {
                 path: field.key.clone(),
                 message: format!("{}的值与字段类型或选项不一致", field.name),
@@ -503,169 +550,6 @@ async fn validate_data(
                     path: field.key.clone(),
                     message: format!("{}引用的记录所在视图无权查看", field.name),
                 });
-            } else if let Some(record_id) = record_id
-                && view
-                    .extensions
-                    .iter()
-                    .any(|extension| extension == "iteration_board")
-            {
-                let target_view_key = field.ref_view.as_deref().unwrap_or("");
-                if def.views.iter().any(|candidate| {
-                    candidate.key == target_view_key
-                        && candidate
-                            .extensions
-                            .iter()
-                            .any(|extension| extension == "requirement_change")
-                }) {
-                    let status: Option<String> = sqlx::query_scalar(
-                        "SELECT status FROM records
-                         WHERE id=$1 AND view_key=$2 AND project_id=$3 AND deleted_at IS NULL",
-                    )
-                    .bind(record_id)
-                    .bind(target_view_key)
-                    .bind(project_id)
-                    .fetch_optional(&mut **tx)
-                    .await?;
-                    if status.as_deref() != Some("approved") {
-                        errors.push(ValidationError {
-                            path: field.key.clone(),
-                            message: format!("{}引用的需求尚未通过评审", field.name),
-                        });
-                    }
-                }
-            }
-        }
-    }
-    if view
-        .extensions
-        .iter()
-        .any(|extension| extension == "requirement_change")
-    {
-        let disposition = data
-            .get("disposition")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if matches!(disposition, "已纳入" | "已交付") {
-            if data.get("effort_days").and_then(Value::as_f64).is_none() {
-                errors.push(ValidationError {
-                    path: "effort_days".into(),
-                    message: "纳入批次的需求必须登记工期".into(),
-                });
-            }
-            if data.get("cost").and_then(Value::as_f64).is_none() {
-                errors.push(ValidationError {
-                    path: "cost".into(),
-                    message: "纳入批次的需求必须登记费用".into(),
-                });
-            }
-            if data.get("confirmed").and_then(Value::as_bool) != Some(true) {
-                errors.push(ValidationError {
-                    path: "confirmed".into(),
-                    message: "纳入批次的需求必须完成双方确认".into(),
-                });
-            }
-            if data
-                .get("confirmation")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .is_empty()
-            {
-                errors.push(ValidationError {
-                    path: "confirmation".into(),
-                    message: "纳入批次的需求必须登记确认凭证".into(),
-                });
-            }
-        }
-        if disposition == "已取消" {
-            if data
-                .get("cancel_approval")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .is_empty()
-            {
-                errors.push(ValidationError {
-                    path: "cancel_approval".into(),
-                    message: "取消需求必须登记批准凭证".into(),
-                });
-            }
-            if data.get("cancel_confirmed").and_then(Value::as_bool) != Some(true) {
-                errors.push(ValidationError {
-                    path: "cancel_confirmed".into(),
-                    message: "取消需求必须确认".into(),
-                });
-            }
-            if data.get("cancel_code_checked").and_then(Value::as_bool) != Some(true) {
-                errors.push(ValidationError {
-                    path: "cancel_code_checked".into(),
-                    message: "取消需求必须核对已合并代码".into(),
-                });
-            }
-            if data.get("cancel_switch_checked").and_then(Value::as_bool) != Some(true) {
-                errors.push(ValidationError {
-                    path: "cancel_switch_checked".into(),
-                    message: "取消需求必须核对功能开关".into(),
-                });
-            }
-            if data.get("cancel_shared_retained").and_then(Value::as_bool) != Some(true) {
-                errors.push(ValidationError {
-                    path: "cancel_shared_retained".into(),
-                    message: "取消需求必须确认共用接口已保留".into(),
-                });
-            }
-            if data
-                .get("cancel_regression")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .is_empty()
-            {
-                errors.push(ValidationError {
-                    path: "cancel_regression".into(),
-                    message: "取消需求必须登记共用接口回归结果".into(),
-                });
-            }
-        }
-    }
-    if view
-        .extensions
-        .iter()
-        .any(|extension| extension == "requirement_change")
-        && def
-            .views
-            .iter()
-            .any(|candidate| candidate.key == "acceptances")
-        && data.get("disposition").and_then(Value::as_str) == Some("已交付")
-    {
-        let batch = data
-            .get("batch")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
-        if batch.is_empty() {
-            errors.push(ValidationError {
-                path: "batch".into(),
-                message: "已交付需求必须绑定批次".into(),
-            });
-        } else {
-            let accepted: bool = sqlx::query_scalar(
-                "SELECT EXISTS(
-                   SELECT 1 FROM records
-                   WHERE project_id=$1 AND view_key='acceptances' AND deleted_at IS NULL
-                     AND data->>'batch'=$2
-                     AND COALESCE((data->>'signed')::boolean,false)
-                 )",
-            )
-            .bind(project_id)
-            .bind(batch)
-            .fetch_one(&mut **tx)
-            .await?;
-            if !accepted {
-                errors.push(ValidationError {
-                    path: "disposition".into(),
-                    message: "已交付需求缺少已签收的验收单".into(),
-                });
             }
         }
     }
@@ -673,6 +557,80 @@ async fn validate_data(
         return Err(field_errors(errors));
     }
     Ok(data)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn externalize_html_data(
+    tx: &mut Tx,
+    tenant: Uuid,
+    project_id: Uuid,
+    record_id: Uuid,
+    view: &super::template::ViewDef,
+    data: &mut Map<String, Value>,
+    actor: Option<Uuid>,
+    run_id: Option<Uuid>,
+) -> Result<()> {
+    for field in view.fields.iter().filter(|field| field.kind == "html") {
+        let Some(value) = data.get(&field.key).cloned() else {
+            continue;
+        };
+        if let Some(text) = value.as_str() {
+            if text.trim().is_empty() {
+                data.remove(&field.key);
+                continue;
+            }
+            let reference = super::html_store::save_record_version(
+                tx,
+                tenant,
+                project_id,
+                record_id,
+                &field.key,
+                text.as_bytes(),
+                actor,
+                run_id,
+            )
+            .await?;
+            data.insert(field.key.clone(), reference.into_value());
+            continue;
+        }
+        let reference = super::html_store::HtmlRef::from_value(&value)
+            .ok_or_else(|| Error::invalid("HTML 字段必须是文本或有效的文件引用"))?;
+        let expected_path = format!("record-html/{record_id}/{}.html", field.key);
+        let valid: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+               SELECT 1 FROM record_html_documents d
+               JOIN record_html_document_versions v ON v.document_id=d.id AND v.tenant_id=d.tenant_id
+               WHERE d.tenant_id=$1 AND d.project_id=$2 AND d.record_id=$3 AND d.field_key=$4
+                 AND d.id=$5 AND v.id=$6 AND d.path=$7
+             )",
+        )
+        .bind(tenant)
+        .bind(project_id)
+        .bind(record_id)
+        .bind(&field.key)
+        .bind(reference.document_id)
+        .bind(reference.version_id)
+        .bind(&expected_path)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !valid || reference.path != expected_path {
+            return Err(Error::invalid("HTML 文件引用不属于当前记录字段"));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn without_inline_html(
+    view: &super::template::ViewDef,
+    data: &Map<String, Value>,
+) -> Map<String, Value> {
+    let mut output = data.clone();
+    for field in view.fields.iter().filter(|field| field.kind == "html") {
+        if output.get(&field.key).is_some_and(Value::is_string) {
+            output.remove(&field.key);
+        }
+    }
+    output
 }
 
 fn validate_required_title(view: &super::template::ViewDef, title: &str) -> Result<()> {
@@ -753,44 +711,122 @@ struct RecordMutation {
 #[utoipa::path(operation_id = "record_create", post,path="/projects/{id}/views/{key}/records",request_body=RecordInput,responses((status=200,body=RecordMutation),(status=403),(status=422)))]
 async fn create(
     mut a: Auth,
+    axum::extract::State(app): axum::extract::State<App>,
     Path((project_id, key)): Path<(Uuid, String)>,
     Json(input): Json<RecordInput>,
 ) -> Result<Json<RecordMutation>> {
     a = a.require("projects").await?;
-    let loaded = load(&mut a.tx, a.member, a.admin, project_id)
+    let created = create_record_core(
+        &mut a,
+        project_id,
+        &key,
+        input.title,
+        input.body,
+        input.data,
+        input.parent_id,
+    )
+    .await?;
+    let pool = a.pool.clone();
+    let (tenant, member, admin) = (a.tenant, a.member, a.admin);
+    let request_id = a
+        .finish_id(
+            "records.create",
+            format!("{project_id}/{}{}", created.record_id, created.audit_suffix),
+        )
+        .await?;
+    if super::workflow::process_record_event(
+        &pool,
+        tenant,
+        member,
+        admin,
+        created.event,
+        app.git_root(),
+    )
+    .await
+    .is_err()
+    {
+        tracing::error!("record create event processing failed");
+    }
+    Ok(Json(RecordMutation {
+        request_id,
+        record_id: created.record_id,
+        revision: 1,
+    }))
+}
+
+pub(crate) struct RecordCreated {
+    pub(crate) record_id: Uuid,
+    pub(crate) audit_suffix: String,
+    pub(crate) event: super::workflow::RecordEvent,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn create_record_core(
+    a: &mut Auth,
+    project_id: Uuid,
+    key: &str,
+    title: String,
+    body: String,
+    data: Map<String, Value>,
+    parent_id: Option<Uuid>,
+) -> Result<RecordCreated> {
+    let request_id = a.request_id();
+    create_record_with_actor(
+        &mut a.tx, a.member, a.admin, request_id, project_id, key, title, body, data, parent_id,
+    )
+    .await
+}
+
+/// Shared transactional implementation for browser, repository-issue and MCP
+/// record creation. The caller owns the transaction, audit and post-commit
+/// event processing so all entry points retain their original semantics.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn create_record_with_actor(
+    tx: &mut Tx,
+    member: Uuid,
+    admin: bool,
+    request_id: Uuid,
+    project_id: Uuid,
+    key: &str,
+    title: String,
+    body: String,
+    data: Map<String, Value>,
+    parent_id: Option<Uuid>,
+) -> Result<RecordCreated> {
+    let loaded = load(tx, member, admin, project_id)
         .await?
         .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not_found", "项目不存在"))?;
-    let Some(view) = view_for(&loaded.def, &key) else {
-        return a
-            .deny("records.create", &format!("{project_id}/{key}"))
-            .await;
+    let Some(view) = view_for(&loaded.def, key) else {
+        return Err(Error::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "项目视图不存在",
+        ));
     };
     if !has_action(view, &loaded.role, "create") {
-        return a
-            .deny("records.create", &format!("{project_id}/{key}"))
-            .await;
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "当前项目角色不能在该视图创建记录",
+        ));
     }
     readonly(&loaded)?;
-    validate_required_title(view, &input.title)?;
-    let invalid = controlled_errors(view, &input.data, true);
-    if !invalid.is_empty() {
-        return Err(field_errors(invalid));
-    }
-    let data = validate_data(
-        &mut a.tx,
+    validate_required_title(view, &title)?;
+    let mut data = validate_data(
+        tx,
         project_id,
         &loaded.def,
         view,
         &loaded.role,
-        &input.data,
+        &data,
         None,
         true,
     )
     .await?;
-    if let Some(parent) = input.parent_id {
-        check_parent(&mut a.tx, project_id, &key, parent, None).await?;
+    if let Some(parent) = parent_id {
+        check_parent(tx, project_id, key, parent, None).await?;
     }
-    let title = input.title.trim();
+    let title = title.trim();
     if title.chars().count() > 200 {
         return Err(field_errors(vec![ValidationError {
             path: "title".into(),
@@ -798,66 +834,33 @@ async fn create(
         }]));
     }
     let event_old = super::workflow::default_event_data(view);
-    let event_new = super::workflow::event_data(&data, title, &input.body, "draft");
-    let pool = a.pool.clone();
-    let (tenant, member, admin) = (a.tenant, a.member, a.admin);
-    let record_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO records(tenant_id,project_id,view_key,title,body,data,parent_id,created_by,updated_by)
-         VALUES(current_tenant(),$1,$2,$3,$4,$5,$6,$7,$7) RETURNING id",
-    )
-    .bind(project_id)
-    .bind(&key)
-    .bind(title)
-    .bind(&input.body)
-    .bind(Value::Object(data))
-    .bind(input.parent_id)
-    .bind(a.member)
-    .fetch_one(&mut *a.tx)
+    let record_id = record_service::Writer {
+        project: project_id,
+        member,
+        run: None,
+    }
+    .create(tx, view, title, &body, &mut data, parent_id)
     .await?;
-    sqlx::query(
-        "INSERT INTO record_revisions(tenant_id,project_id,record_id,revision,view_key,title,body,data,parent_id,status,created_by)
-         SELECT tenant_id,project_id,id,revision,view_key,title,body,data,parent_id,status,created_by FROM records WHERE id=$1",
-    )
-    .bind(record_id)
-    .execute(&mut *a.tx)
-    .await?;
-    sqlx::query("UPDATE projects SET updated_at=now() WHERE id=$1")
-        .bind(project_id)
-        .execute(&mut *a.tx)
-        .await?;
-    super::workflow::attach_output(
-        &mut a.tx,
-        &loaded.def,
-        &loaded,
-        record_id,
-        &key,
-        a.member,
-        a.admin,
-    )
-    .await?;
-    let request_id = a
-        .finish_id("records.create", format!("{project_id}/{record_id}"))
-        .await?;
+    let audit_suffix = html_audit_suffix(view, &data, 1);
+    let event_new = super::workflow::event_data(&data, title, &body, "draft");
+    // Optional project-configured automatic planning for this record view.
+    // Runs in a savepoint so a planning problem never blocks record creation.
+    super::plan::auto_plan_new_record(tx, &loaded, member, request_id, record_id, key).await;
+    super::workflow::attach_output(tx, &loaded.def, &loaded, record_id, key, member, admin).await?;
     let event = super::workflow::RecordEvent {
         event_id: Uuid::new_v4(),
         project_id,
-        view_key: key,
+        view_key: key.to_owned(),
         record_id,
         kind: "create".into(),
         old: event_old,
         new: event_new,
     };
-    if super::workflow::process_record_event(&pool, tenant, member, admin, event)
-        .await
-        .is_err()
-    {
-        eprintln!("record create event processing failed");
-    }
-    Ok(Json(RecordMutation {
-        request_id,
+    Ok(RecordCreated {
         record_id,
-        revision: 1,
-    }))
+        audit_suffix,
+        event,
+    })
 }
 
 #[utoipa::path(operation_id = "record_detail", get,path="/projects/{id}/records/{record}",responses((status=200,body=RecordSummary),(status=403),(status=404)))]
@@ -882,65 +885,99 @@ async fn detail(
 }
 
 #[derive(Deserialize, ToSchema)]
-struct RecordPatch {
-    expected_revision: i32,
-    title: Option<String>,
-    body: Option<String>,
+pub(crate) struct RecordPatch {
+    pub(crate) expected_revision: i32,
+    pub(crate) title: Option<String>,
+    pub(crate) body: Option<String>,
     #[serde(default)]
-    data: Option<Map<String, Value>>,
+    pub(crate) data: Option<Map<String, Value>>,
     #[serde(default)]
-    parent_id: Option<Option<Uuid>>,
+    pub(crate) parent_id: Option<Option<Uuid>>,
+}
+
+pub(crate) struct RecordUpdated {
+    pub(crate) record_id: Uuid,
+    pub(crate) revision: i32,
+    pub(crate) audit_suffix: String,
+    pub(crate) event: super::workflow::RecordEvent,
 }
 
 #[utoipa::path(operation_id = "record_patch", patch,path="/projects/{id}/records/{record}",request_body=RecordPatch,responses((status=200,body=RecordMutation),(status=403),(status=409),(status=422)))]
 async fn patch(
     mut a: Auth,
+    axum::extract::State(app): axum::extract::State<App>,
     Path((project_id, record_id)): Path<(Uuid, Uuid)>,
     Json(input): Json<RecordPatch>,
 ) -> Result<Json<RecordMutation>> {
     a = a.require("projects").await?;
-    let Some((row, loaded)) =
-        record_project(&mut a.tx, a.member, a.admin, project_id, record_id).await?
+    let updated =
+        match update_record_with_actor(&mut a.tx, a.member, a.admin, project_id, record_id, input)
+            .await
+        {
+            Err(error) if record_update_denied(&error) => {
+                return a.deny("records.update", &record_id.to_string()).await;
+            }
+            outcome => outcome?,
+        };
+    let pool = a.pool.clone();
+    let (tenant, member, admin) = (a.tenant, a.member, a.admin);
+    let request_id = a
+        .finish_id(
+            "records.update",
+            format!("{project_id}/{record_id}{}", updated.audit_suffix),
+        )
+        .await?;
+    if super::workflow::process_record_event(
+        &pool,
+        tenant,
+        member,
+        admin,
+        updated.event,
+        app.git_root(),
+    )
+    .await
+    .is_err()
+    {
+        tracing::error!("record update event processing failed");
+    }
+    Ok(Json(RecordMutation {
+        request_id,
+        record_id: updated.record_id,
+        revision: updated.revision,
+    }))
+}
+
+fn update_access_denied() -> Error {
+    Error::new(StatusCode::FORBIDDEN, "forbidden", "当前账号没有此权限")
+}
+
+fn record_update_denied(error: &Error) -> bool {
+    error.0 == StatusCode::FORBIDDEN && error.1 == "forbidden" && error.2 == "当前账号没有此权限"
+}
+
+/// Shared transactional implementation for browser and MCP record updates.
+/// Callers perform their own audit and process the returned event after commit.
+pub(crate) async fn update_record_with_actor(
+    tx: &mut Tx,
+    member: Uuid,
+    admin: bool,
+    project_id: Uuid,
+    record_id: Uuid,
+    input: RecordPatch,
+) -> Result<RecordUpdated> {
+    let Some((row, loaded)) = record_project(tx, member, admin, project_id, record_id).await?
     else {
-        return a.deny("records.update", &record_id.to_string()).await;
+        return Err(update_access_denied());
     };
     let Some(view) = view_for(&loaded.def, &row.view_key) else {
-        return a.deny("records.update", &record_id.to_string()).await;
+        return Err(update_access_denied());
     };
-    let flow_access = super::workflow::record_flow_access(
-        &mut a.tx,
-        &loaded.def,
-        &loaded,
-        record_id,
-        &row.view_key,
-        "update",
-        a.member,
-        a.admin,
-    )
-    .await?;
-    let can_update = match flow_access {
-        super::workflow::RecordFlowAccess::NotInFlow => has_action(view, &loaded.role, "update"),
-        super::workflow::RecordFlowAccess::Allowed => true,
-        super::workflow::RecordFlowAccess::Denied => false,
-    };
-    if !can_update {
-        return a.deny("records.update", &record_id.to_string()).await;
+    if !record_service::editable(tx, &loaded, view, record_id, member, admin).await? {
+        return Err(update_access_denied());
     }
     readonly(&loaded)?;
-    if view
-        .extensions
-        .iter()
-        .any(|extension| extension == "batch_acceptance")
-        && row.data.get("signed").and_then(Value::as_bool) == Some(true)
-    {
-        return Err(Error::new(
-            StatusCode::CONFLICT,
-            "conflict",
-            "已签收验收单不可修改，请新建增补批次",
-        ));
-    }
     if input.expected_revision != row.revision {
-        let current = summary(row, &loaded, a.member);
+        let current = summary(row, &loaded, member);
         return Err(Error::detail(
             StatusCode::CONFLICT,
             "conflict",
@@ -956,17 +993,11 @@ async fn patch(
             message: "标题不能超过 200 个字符".into(),
         }]));
     }
-    if let Some(values) = &input.data {
-        let invalid = controlled_errors(view, values, false);
-        if !invalid.is_empty() {
-            return Err(field_errors(invalid));
-        }
-    }
     let current_data = row.data.as_object().cloned().unwrap_or_default();
-    let data = match &input.data {
+    let mut data = match &input.data {
         Some(values) => {
             validate_data(
-                &mut a.tx,
+                tx,
                 project_id,
                 &loaded.def,
                 view,
@@ -979,7 +1010,7 @@ async fn patch(
         }
         None => {
             validate_data(
-                &mut a.tx,
+                tx,
                 project_id,
                 &loaded.def,
                 view,
@@ -992,53 +1023,36 @@ async fn patch(
         }
     };
     let new_body = input.body.unwrap_or_else(|| row.body.clone());
-    let event_old = super::workflow::event_data(&current_data, &row.title, &row.body, &row.status);
-    let event_new = super::workflow::event_data(&data, &title, &new_body, &row.status);
-    let pool = a.pool.clone();
-    let (tenant, member, admin) = (a.tenant, a.member, a.admin);
     let parent_id = match input.parent_id {
         Some(parent) => {
             if let Some(parent) = parent {
-                check_parent(
-                    &mut a.tx,
-                    project_id,
-                    &row.view_key,
-                    parent,
-                    Some(record_id),
-                )
-                .await?;
+                check_parent(tx, project_id, &row.view_key, parent, Some(record_id)).await?;
             }
             parent
         }
         None => row.parent_id,
     };
-    sqlx::query(
-        "UPDATE records SET title=$1,body=$2,data=$3,parent_id=$4,revision=revision+1,updated_by=$5,updated_at=now()
-         WHERE id=$6 AND project_id=$7",
+    let revision = record_service::Writer {
+        project: project_id,
+        member,
+        run: None,
+    }
+    .update(
+        tx,
+        record_id,
+        input.expected_revision,
+        view,
+        &mut data,
+        record_service::Edit {
+            title: Some(title.trim()),
+            body: Some(&new_body),
+            parent: Some(parent_id),
+        },
     )
-    .bind(title.trim())
-    .bind(&new_body)
-    .bind(Value::Object(data))
-    .bind(parent_id)
-    .bind(a.member)
-    .bind(record_id)
-    .bind(project_id)
-    .execute(&mut *a.tx)
     .await?;
-    sqlx::query(
-        "INSERT INTO record_revisions(tenant_id,project_id,record_id,revision,view_key,title,body,data,parent_id,status,created_by)
-         SELECT tenant_id,project_id,id,revision,view_key,title,body,data,parent_id,status,updated_by FROM records WHERE id=$1",
-    )
-    .bind(record_id)
-    .execute(&mut *a.tx)
-    .await?;
-    sqlx::query("UPDATE projects SET updated_at=now() WHERE id=$1")
-        .bind(project_id)
-        .execute(&mut *a.tx)
-        .await?;
-    let request_id = a
-        .finish_id("records.update", format!("{project_id}/{record_id}"))
-        .await?;
+    let audit_suffix = html_audit_suffix(view, &data, revision);
+    let event_old = super::workflow::event_data(&current_data, &row.title, &row.body, &row.status);
+    let event_new = super::workflow::event_data(&data, &title, &new_body, &row.status);
     let event = super::workflow::RecordEvent {
         event_id: Uuid::new_v4(),
         project_id,
@@ -1048,17 +1062,12 @@ async fn patch(
         old: event_old,
         new: event_new,
     };
-    if super::workflow::process_record_event(&pool, tenant, member, admin, event)
-        .await
-        .is_err()
-    {
-        eprintln!("record update event processing failed");
-    }
-    Ok(Json(RecordMutation {
-        request_id,
+    Ok(RecordUpdated {
         record_id,
-        revision: row.revision + 1,
-    }))
+        revision,
+        audit_suffix,
+        event,
+    })
 }
 
 #[utoipa::path(operation_id = "record_delete", delete,path="/projects/{id}/records/{record}",responses((status=200,body=Change),(status=403)))]
@@ -1084,18 +1093,6 @@ async fn delete(
         return a.deny("records.delete", &record_id.to_string()).await;
     }
     readonly(&loaded)?;
-    if view
-        .extensions
-        .iter()
-        .any(|extension| extension == "batch_acceptance")
-        && row.data.get("signed").and_then(Value::as_bool) == Some(true)
-    {
-        return Err(Error::new(
-            StatusCode::CONFLICT,
-            "conflict",
-            "已签收验收单不可删除",
-        ));
-    }
     let linked: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM records WHERE parent_id=$1 AND deleted_at IS NULL)",
     )
@@ -1113,18 +1110,13 @@ async fn delete(
             json!({}),
         ));
     }
-    sqlx::query(
-        "UPDATE records SET deleted_at=now(),updated_by=$1,updated_at=now() WHERE id=$2 AND project_id=$3",
-    )
-    .bind(a.member)
-    .bind(record_id)
-    .bind(project_id)
-    .execute(&mut *a.tx)
+    record_service::Writer {
+        project: project_id,
+        member: a.member,
+        run: None,
+    }
+    .delete(&mut a.tx, record_id)
     .await?;
-    sqlx::query("UPDATE projects SET updated_at=now() WHERE id=$1")
-        .bind(project_id)
-        .execute(&mut *a.tx)
-        .await?;
     a.finish("records.delete", format!("{project_id}/{record_id}"))
         .await
 }
@@ -1210,6 +1202,210 @@ async fn revision(
     found
         .map(Json)
         .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not_found", "记录版本不存在"))
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct HtmlContentQuery {
+    revision: Option<i32>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct HtmlContentView {
+    record_id: Uuid,
+    field_key: String,
+    revision: i32,
+    document_id: Option<Uuid>,
+    version_id: Option<Uuid>,
+    path: Option<String>,
+    sha256: String,
+    size: i64,
+    content: String,
+}
+
+async fn html_value_bytes(
+    tx: &mut Tx,
+    project_id: Uuid,
+    record_id: Uuid,
+    field_key: &str,
+    value: Option<&Value>,
+) -> Result<(Option<super::html_store::HtmlRef>, Vec<u8>, String, i64)> {
+    let Some(value) = value else {
+        let bytes = Vec::new();
+        return Ok((None, bytes, super::html_store::sha256(&[]), 0));
+    };
+    let (reference, bytes, expected_sha, expected_size) = if let Some(text) = value.as_str() {
+        // Compatibility for installations that have not run the owner migration
+        // yet. New writes never take this branch.
+        (
+            None,
+            text.as_bytes().to_vec(),
+            super::html_store::sha256(text.as_bytes()),
+            text.len() as i64,
+        )
+    } else {
+        let reference = super::html_store::HtmlRef::from_value(value)
+            .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not_found", "HTML 文件引用无效"))?;
+        let metadata: Option<(String, String, i64)> = sqlx::query_as(
+            "SELECT v.storage_key,v.sha256,v.size FROM record_html_documents d
+             JOIN record_html_document_versions v ON v.document_id=d.id AND v.tenant_id=d.tenant_id
+             WHERE d.tenant_id=current_tenant() AND d.project_id=$1 AND d.record_id=$2
+               AND d.field_key=$3 AND d.id=$4 AND v.id=$5 AND d.path=$6",
+        )
+        .bind(project_id)
+        .bind(record_id)
+        .bind(field_key)
+        .bind(reference.document_id)
+        .bind(reference.version_id)
+        .bind(&reference.path)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let Some((storage_key, sha256, size)) = metadata else {
+            return Err(Error::new(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "HTML 文件版本不存在",
+            ));
+        };
+        let bytes = super::html_store::read(&storage_key).await?;
+        (Some(reference), bytes, sha256, size)
+    };
+    if bytes.len() as i64 != expected_size || super::html_store::sha256(&bytes) != expected_sha {
+        return Err(Error::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "html_content_corrupt",
+            "HTML 文件校验失败",
+        ));
+    }
+    Ok((reference, bytes, expected_sha, expected_size))
+}
+
+#[utoipa::path(operation_id="record_html_content",get,path="/projects/{id}/records/{record}/html/{fieldKey}",params(("id"=Uuid,Path),("record"=Uuid,Path),("fieldKey"=String,Path),HtmlContentQuery),responses((status=200,body=HtmlContentView),(status=403),(status=404)))]
+async fn html_content(
+    mut a: Auth,
+    Path((project_id, record_id, field_key)): Path<(Uuid, Uuid, String)>,
+    Query(query): Query<HtmlContentQuery>,
+) -> Result<Json<HtmlContentView>> {
+    a = a.require("projects").await?;
+    let Some((row, loaded)) =
+        record_project(&mut a.tx, a.member, a.admin, project_id, record_id).await?
+    else {
+        return a.deny("records.read", record_id.to_string()).await;
+    };
+    let Some(view) = view_for(&loaded.def, &row.view_key) else {
+        return a.deny("records.read", record_id.to_string()).await;
+    };
+    if !has_action(view, &loaded.role, "view") {
+        return a.deny("records.read", record_id.to_string()).await;
+    }
+    if !view
+        .fields
+        .iter()
+        .any(|field| field.key == field_key && field.kind == "html" && !field.system)
+    {
+        return Err(Error::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "HTML 字段不存在",
+        ));
+    }
+    let (number, data) = if let Some(number) = query.revision {
+        let data: Value = sqlx::query_scalar(
+            "SELECT data FROM record_revisions WHERE tenant_id=current_tenant()
+             AND project_id=$1 AND record_id=$2 AND revision=$3",
+        )
+        .bind(project_id)
+        .bind(record_id)
+        .bind(number)
+        .fetch_optional(&mut *a.tx)
+        .await?
+        .ok_or_else(|| Error::new(StatusCode::NOT_FOUND, "not_found", "记录版本不存在"))?;
+        (number, data)
+    } else {
+        (row.revision, row.data.clone())
+    };
+    let value = data.get(&field_key).cloned();
+    let (reference, bytes, expected_sha, expected_size) =
+        html_value_bytes(&mut a.tx, project_id, record_id, &field_key, value.as_ref()).await?;
+    let content = String::from_utf8(bytes).map_err(|_| {
+        Error::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "html_content_corrupt",
+            "HTML 文件不是有效的 UTF-8 文本",
+        )
+    })?;
+    Ok(Json(HtmlContentView {
+        record_id,
+        field_key,
+        revision: number,
+        document_id: reference.as_ref().map(|value| value.document_id),
+        version_id: reference.as_ref().map(|value| value.version_id),
+        path: reference.map(|value| value.path),
+        sha256: expected_sha,
+        size: expected_size,
+        content,
+    }))
+}
+
+#[utoipa::path(operation_id="record_html_agent_session",post,path="/projects/{id}/records/{record}/html/{fieldKey}/agent-session",params(("id"=Uuid,Path),("record"=Uuid,Path),("fieldKey"=String,Path)),responses((status=200,body=super::agent_workspace::RecordHtmlSessionView),(status=403),(status=404),(status=409),(status=422)))]
+async fn html_agent_session(
+    mut a: Auth,
+    Path((project_id, record_id, field_key)): Path<(Uuid, Uuid, String)>,
+) -> Result<Json<super::agent_workspace::RecordHtmlSessionView>> {
+    a = a.require("projects").await?;
+    let Some((row, loaded)) =
+        record_project(&mut a.tx, a.member, a.admin, project_id, record_id).await?
+    else {
+        return a.deny("records.update", record_id.to_string()).await;
+    };
+    let Some(view) = view_for(&loaded.def, &row.view_key) else {
+        return a.deny("records.update", record_id.to_string()).await;
+    };
+    let Some(field) = view
+        .fields
+        .iter()
+        .find(|field| field.key == field_key && field.kind == "html" && !field.system)
+    else {
+        return Err(Error::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "HTML 字段不存在",
+        ));
+    };
+    let can_update =
+        record_service::editable(&mut a.tx, &loaded, view, record_id, a.member, a.admin).await?;
+    if !can_update {
+        return a.deny("records.update", record_id.to_string()).await;
+    }
+    readonly(&loaded)?;
+    let (_, bytes, _, _) = html_value_bytes(
+        &mut a.tx,
+        project_id,
+        record_id,
+        &field_key,
+        row.data.get(&field_key),
+    )
+    .await?;
+    let session = super::agent_workspace::create_record_html_session(
+        &mut a,
+        project_id,
+        record_id,
+        &field_key,
+        &field.name,
+        &row.title,
+        row.revision,
+        &bytes,
+    )
+    .await?;
+    a.finish_audit(
+        "records.html.agent_session.create",
+        format!(
+            "{project_id}/{record_id}/{field_key}/{}",
+            session.session_id
+        ),
+    )
+    .await?;
+    Ok(Json(session))
 }
 
 #[derive(Serialize, ToSchema, FromRow)]

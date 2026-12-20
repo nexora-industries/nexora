@@ -334,14 +334,26 @@ struct StreamEvent {
     created_at: DateTime<Utc>,
 }
 
-async fn next_event(pool: &sqlx::PgPool, tenant: Uuid, after: i64) -> Result<Option<StreamEvent>> {
+async fn next_event(
+    pool: &sqlx::PgPool,
+    tenant: Uuid,
+    after: i64,
+    digest: &[u8],
+) -> Result<Option<StreamEvent>> {
     let mut tx = pool.begin().await?;
     scope(&mut tx, tenant).await?;
     let row: Option<StreamEvent> = sqlx::query_as(
-        "SELECT id,kind,project_id,payload,created_at FROM events
-         WHERE id>$1 ORDER BY id LIMIT 1",
+        "WITH active_session AS (
+            SELECT 1 FROM sessions WHERE token_hash=$2 AND expires_at>now()
+         )
+         (SELECT id,kind,project_id,payload,created_at FROM events
+          WHERE id>$1 AND EXISTS(SELECT FROM active_session) ORDER BY id LIMIT 1)
+         UNION ALL
+         SELECT $1,'session_revoked',NULL,'{}'::jsonb,now()
+         WHERE NOT EXISTS(SELECT FROM active_session)",
     )
     .bind(after)
+    .bind(digest)
     .fetch_optional(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -375,10 +387,16 @@ async fn event_stream(
     } else {
         latest_event_id(&a.pool, a.tenant).await?
     };
+    let digest = a.session_digest();
     drop(a);
-    let stream = unfold((pool, tenant, last), |(pool, tenant, last)| async move {
+    let stream = unfold(Some((pool, tenant, last, digest)), |state| async move {
+        let (pool, tenant, last, digest) = state?;
         loop {
-            match next_event(&pool, tenant, last).await {
+            match next_event(&pool, tenant, last, &digest).await {
+                Ok(Some(event)) if event.kind == "session_revoked" => {
+                    let sse = SseEvent::default().event("session_revoked").data("{}");
+                    return Some((Ok::<SseEvent, Infallible>(sse), None));
+                }
                 Ok(Some(event)) => {
                     let data = serde_json::to_string(&json!({
                         "id":event.id,
@@ -392,7 +410,10 @@ async fn event_stream(
                         .id(event.id.to_string())
                         .event(event.kind.clone())
                         .data(data);
-                    return Some((Ok::<SseEvent, Infallible>(sse), (pool, tenant, event.id)));
+                    return Some((
+                        Ok::<SseEvent, Infallible>(sse),
+                        Some((pool, tenant, event.id, digest)),
+                    ));
                 }
                 Ok(None) => tokio::time::sleep(Duration::from_secs(2)).await,
                 Err(_) => tokio::time::sleep(Duration::from_secs(5)).await,

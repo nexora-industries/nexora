@@ -26,4 +26,7 @@ INSERT INTO membership_roles(tenant_id,membership_id,role_id)
   JOIN roles r ON r.tenant_id=t.id AND r.name=CASE WHEN u.username='chen' THEN '协作成员' ELSE '租户管理员' END
   WHERE (t.code,u.username) IN (('atlas','lin'),('atlas','chen'),('pine','zhou'),('pine','chen'))
   AND r.scope='tenant' ON CONFLICT DO NOTHING;
+INSERT INTO calendar_days(tenant_id,date,name,day_type)
+  SELECT t.id,r.date,r.name,r.day_type FROM tenants t CROSS JOIN calendar_reference r
+  WHERE t.code IN ('atlas','pine') ON CONFLICT (tenant_id,date) DO NOTHING;
 COMMIT;

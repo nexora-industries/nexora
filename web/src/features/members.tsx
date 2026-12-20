@@ -1,11 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { Building2, Plus } from "lucide-react";
+import { Bot, Building2, Plus } from "lucide-react";
 import { useState } from "react";
 import { labels } from "../app/nav";
 import { Badge, Feedback, field, Modal, RecordFilters, Table } from "../components/common";
 import { Button } from "../components/ui/button";
 import { api, type Models, useOptions, useSave } from "../lib/api";
 import { taskStatusLabels } from "../lib/fields";
+import { AgentSessionPanel } from "./agent-workspaces";
+import "./members.css";
 
 export type Props = { me: Models["Profile"] };
 export function Permissions({ items }: { items: string[] }) {
@@ -69,10 +71,26 @@ export function Tenants({ me }: Props) {
     queryFn: async () => (await api.GET("/api/v1/tenants")).data,
   });
   const [modal, set] = useState<"add" | Models["Tenant"]>();
-  const save = useSave(() => set(undefined));
+  const save = useSave(() => set(undefined), ["tenants"], ["users"]);
   const can = me.permissions.includes("tenants.manage");
   const [search, setSearch] = useState("");
   const [state, setState] = useState("all");
+  const [agentOpen, setAgentOpen] = useState(false);
+  const [agentSessionId, setAgentSessionId] = useState<string>();
+  const defaultWorkspace = useQuery({
+    queryKey: ["agent-workspace-default", me.membership_id],
+    enabled: agentOpen,
+    staleTime: Infinity,
+    queryFn: async () => {
+      const result = (
+        await api.POST("/api/v1/agent-workspaces/resolve", {
+          body: { input: "default" },
+        })
+      ).data;
+      if (!result?.workspace) throw new Error("默认工作空间解析结果无效");
+      return result.workspace;
+    },
+  });
   const rows = list.data?.filter(
     (t) =>
       (state === "all" || t.active === (state === "enabled")) &&
@@ -83,50 +101,82 @@ export function Tenants({ me }: Props) {
     set(m);
   }
   return (
-    <>
-      <div className="record-tools">
-        <RecordFilters
-          subject="租户"
-          placeholder="搜索租户名称或标识"
-          search={search}
-          onSearch={setSearch}
-          filter={state}
-          onFilter={setState}
-          count={rows?.length}
-        />
-        {can && (
-          <Button className="ml-auto" onClick={() => open("add")}>
-            <Plus size={16} />
-            新增租户
-          </Button>
-        )}
+    <div className={`tenants-page${agentOpen ? " agent-open" : ""}`}>
+      <div className="tenants-content">
+        <div className="record-tools">
+          <RecordFilters
+            subject="租户"
+            placeholder="搜索租户名称或标识"
+            search={search}
+            onSearch={setSearch}
+            filter={state}
+            onFilter={setState}
+            count={rows?.length}
+          />
+          <div className="tenant-tools-actions">
+            {can && (
+              <Button onClick={() => open("add")}>
+                <Plus size={16} />
+                新增租户
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              aria-expanded={agentOpen}
+              aria-controls="tenant-agent-panel"
+              onClick={() => setAgentOpen((value) => !value)}
+            >
+              <Bot size={16} />
+              {agentOpen ? "收起智能体" : "显示智能体"}
+            </Button>
+          </div>
+        </div>
+        <Feedback error={list.error} loading={list.isPending} />
+        <Table kind="tenants" heads={["租户名称", "租户标识", "状态", "操作"]} empty={rows?.length === 0}>
+          {rows?.map((t) => (
+            <tr key={t.id}>
+              <td>
+                <span className="record-icon">
+                  <Building2 size={17} />
+                </span>
+                {t.name} {t.id === me.tenant_id && <span className="tag">当前</span>}
+              </td>
+              <td>{t.code}</td>
+              <td>
+                <Badge active={t.active} />
+              </td>
+              <td>
+                {can && !t.platform ? (
+                  <Button variant={t.active ? "danger" : "link"} onClick={() => open(t)}>
+                    {t.active ? "停用" : "启用"}
+                  </Button>
+                ) : (
+                  "—"
+                )}
+              </td>
+            </tr>
+          ))}
+        </Table>
       </div>
-      <Feedback error={list.error} loading={list.isPending} />
-      <Table kind="tenants" heads={["租户名称", "租户标识", "状态", "操作"]} empty={rows?.length === 0}>
-        {rows?.map((t) => (
-          <tr key={t.id}>
-            <td>
-              <span className="record-icon">
-                <Building2 size={17} />
-              </span>
-              {t.name} {t.id === me.tenant_id && <span className="tag">当前</span>}
-            </td>
-            <td>{t.code}</td>
-            <td>
-              <Badge active={t.active} />
-            </td>
-            <td>
-              {can && !t.platform ? (
-                <Button variant={t.active ? "danger" : "link"} onClick={() => open(t)}>
-                  {t.active ? "停用" : "启用"}
-                </Button>
-              ) : (
-                "—"
-              )}
-            </td>
-          </tr>
-        ))}
-      </Table>
+      {agentOpen && defaultWorkspace.data ? (
+        <AgentSessionPanel
+          key={defaultWorkspace.data.id}
+          workspaceId={defaultWorkspace.data.id}
+          sessionId={agentSessionId}
+          onClose={() => setAgentOpen(false)}
+          onSessionCreated={setAgentSessionId}
+        />
+      ) : null}
+      {agentOpen && !defaultWorkspace.data ? (
+        <aside id="tenant-agent-panel" className="agent-session-panel aw-page" aria-label="智能体会话">
+          <Feedback error={defaultWorkspace.error} loading={defaultWorkspace.isPending} />
+          {defaultWorkspace.isError ? (
+            <Button variant="outline" onClick={() => void defaultWorkspace.refetch()}>
+              重新解析默认工作空间
+            </Button>
+          ) : null}
+        </aside>
+      ) : null}
       {modal === "add" ? (
         <Modal
           title="新增租户"
@@ -184,12 +234,12 @@ export function Tenants({ me }: Props) {
           </Modal>
         )
       )}
-    </>
+    </div>
   );
 }
 
 type Member = Models["Member"];
-type Editor = { mode: "edit" | "assign" | "preview"; user: Member };
+type Editor = { mode: "edit" | "assign" | "preview" | "cost"; user: Member };
 export function useMembers() {
   return useQuery({
     queryKey: ["users"],
@@ -201,7 +251,7 @@ export function Users({ me }: Props) {
   const [modal, set] = useState<"add" | Editor>();
   const [search, filter] = useState("");
   const [state, setState] = useState("all");
-  const save = useSave(() => set(undefined));
+  const save = useSave(() => set(undefined), ["tenants"], ["users"]);
   const can = me.permissions.includes("users.manage");
   const assign = me.permissions.includes("users.assign");
   const options = useOptions(modal !== undefined && modal !== "add" && modal.mode === "assign");
@@ -230,6 +280,27 @@ export function Users({ me }: Props) {
     if (!modal) return;
     if (modal === "add") return save.mutate(() => api.POST("/api/v1/users", { body: account(d) }));
     const params = { path: { id: modal.user.id } };
+    if (modal.mode === "cost") {
+      const priceText = field(d, "labor_cost_price");
+      if (priceText === "") {
+        return save.mutate(async () => {
+          throw new Error("请填写人工成本单价");
+        });
+      }
+      return save.mutate(() =>
+        api.PUT("/api/v1/memberships/{id}/labor-cost", {
+          params,
+          body: {
+            price: Number(priceText),
+            currency: field(d, "labor_cost_currency") || "CNY",
+            unit: field(d, "labor_cost_unit") || "小时",
+            effective_from: field(d, "labor_cost_effective_from")
+              ? new Date(field(d, "labor_cost_effective_from")).toISOString()
+              : null,
+          },
+        }),
+      );
+    }
     if (modal.mode === "assign")
       return save.mutate(() =>
         api.PUT("/api/v1/memberships/{id}/roles", {
@@ -284,7 +355,7 @@ export function Users({ me }: Props) {
       <Feedback error={list.error} loading={list.isPending} />
       <Table
         kind="members"
-        heads={["成员", "账号", "租户角色", "状态", "操作"]}
+        heads={["成员", "账号", "租户角色", "人工成本", "状态", "操作"]}
         empty={rows?.length === 0}
       >
         {rows?.map((u) => {
@@ -308,6 +379,15 @@ export function Users({ me }: Props) {
                   : "未分配"}
               </td>
               <td>
+                {u.labor_cost_price === undefined || u.labor_cost_price === null ? (
+                  <span className="muted">未设置</span>
+                ) : (
+                  <>
+                    {u.labor_cost_price} {u.labor_cost_currency} / {u.labor_cost_unit}
+                  </>
+                )}
+              </td>
+              <td>
                 <Badge active={u.active} />
               </td>
               <td>
@@ -318,6 +398,11 @@ export function Users({ me }: Props) {
                   {editable && assign && (
                     <Button variant="link" onClick={() => open({ mode: "assign", user: u })}>
                       分配角色
+                    </Button>
+                  )}
+                  {can && (
+                    <Button variant="link" onClick={() => open({ mode: "cost", user: u })}>
+                      人工成本
                     </Button>
                   )}
                   {editable && can && (
@@ -336,7 +421,7 @@ export function Users({ me }: Props) {
           title={
             modal === "add"
               ? "新增成员"
-              : { preview: "有效权限", edit: "编辑成员", assign: "分配角色" }[modal.mode] +
+              : { preview: "有效权限", edit: "编辑成员", assign: "分配角色", cost: "人工成本" }[modal.mode] +
                 " · " +
                 modal.user.name
           }
@@ -349,6 +434,45 @@ export function Users({ me }: Props) {
             <AccountFields />
           ) : modal.mode === "preview" ? (
             <Permissions items={modal.user.permissions} />
+          ) : modal.mode === "cost" ? (
+            <>
+              <p className="muted">
+                人工成本在用户管理中按成员设置，工时按工作日期匹配当时生效的成员成本；保存新值会保留旧版本，既有已确认工时按日期重算，不重复记账。
+              </p>
+              <div className="form-grid two">
+                <label>
+                  每小时成本
+                  <input
+                    required
+                    name="labor_cost_price"
+                    type="number"
+                    min="0"
+                    step="0.000001"
+                    defaultValue={modal.user.labor_cost_price ?? ""}
+                  />
+                </label>
+                <label>
+                  币种
+                  <input
+                    name="labor_cost_currency"
+                    maxLength={3}
+                    defaultValue={modal.user.labor_cost_currency ?? "CNY"}
+                  />
+                </label>
+                <label>
+                  单位
+                  <input
+                    name="labor_cost_unit"
+                    defaultValue={modal.user.labor_cost_unit ?? "小时"}
+                  />
+                </label>
+                <label>
+                  生效时间（留空为现在）
+                  <input name="labor_cost_effective_from" type="datetime-local" />
+                </label>
+              </div>
+              <p className="muted">未设置或币种不匹配的工时显示“待计价”，不会自动按零计算。</p>
+            </>
           ) : modal.mode === "edit" ? (
             <>
               <label>

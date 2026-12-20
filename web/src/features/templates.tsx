@@ -1,9 +1,9 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   ArrowDown,
-  ArrowLeft,
   ArrowUp,
   Check,
+  ChevronDown,
   Copy,
   PlayCircle,
   Plus,
@@ -14,9 +14,11 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { TemplateLayout } from "../app/template-layout";
 import { Feedback, field, Modal, RecordFilters, Table } from "../components/common";
+import { useConfirm } from "../components/dialog-provider";
 import { Button } from "../components/ui/button";
 import { api, type Models, useSave } from "../lib/api";
 import {
@@ -25,11 +27,13 @@ import {
   displayModes,
   fieldTypes,
   formatTime,
+  htmlPreviewModes,
+  maxHtmlBytes,
   roles,
   roleLabels,
 } from "../lib/fields";
 import type { Props } from "./members";
-import { FlowDesigner, type TemplateDraft } from "./flow-designer";
+import { FlowDesigner, JsonEditor, type TemplateDraft } from "./flow-designer";
 
 type FieldDef = Models["FieldDef"];
 type ViewDef = Models["ViewDef"];
@@ -43,6 +47,7 @@ function normalize(def: Models["TemplateDef"] | undefined): Def {
       fields: view.fields ?? [],
       columns: view.columns ?? [],
       default_columns: view.default_columns ?? [],
+      form: view.form ?? [],
       permissions: view.permissions ?? {},
       delete_scope: view.delete_scope ?? {},
     })),
@@ -65,6 +70,8 @@ function normalize(def: Models["TemplateDef"] | undefined): Def {
         terminal: Boolean(node.terminal),
         join: Boolean(node.join),
         due_hours: node.due_hours ?? null,
+        plan_days: node.plan_days ?? null,
+        plan_role: node.plan_role ?? null,
         instructions: node.instructions ?? "",
         executor: node.executor ?? null,
         views: (node.views ?? []).map((grant) => ({
@@ -72,16 +79,35 @@ function normalize(def: Models["TemplateDef"] | undefined): Def {
           actions: grant.actions ?? [],
           scope: grant.scope ?? "all",
         })),
+        maps: node.maps ?? [],
       })),
       edges: (flow.edges ?? []).map((edge) => ({
         ...edge,
         kind: edge.kind ?? "normal",
         condition: edge.condition ?? null,
         label: edge.label ?? "",
+        subflow_range: edge.subflow_range ?? null,
+        on_cancel: edge.on_cancel ?? null,
+      })),
+      ranges: (flow.ranges ?? []).map((range) => ({
+        ...range,
+        description: range.description ?? "",
+        input: range.input
+          ? {
+              ...range.input,
+              required: range.input.required ?? true,
+              multiple: range.input.multiple ?? false,
+            }
+          : null,
+        node_keys: range.node_keys ?? [],
+        exits: range.exits ?? [],
+        preconditions: range.preconditions ?? null,
+        result: range.result ?? null,
       })),
     })),
     triggers: (def?.triggers ?? []).map((trigger) => ({
       ...trigger,
+      range_key: trigger.range_key ?? "full",
       enabled: trigger.enabled ?? true,
       roles: trigger.roles ?? [],
       members: trigger.members ?? [],
@@ -113,28 +139,54 @@ function defaultText(field: FieldDef) {
   return String(field.default);
 }
 
+function maxBytesText(field: FieldDef) {
+  const validation = field.validation;
+  if (validation && typeof validation === "object" && "max_bytes" in validation) {
+    const value = (validation as { max_bytes?: unknown }).max_bytes;
+    return typeof value === "number" ? String(value) : "";
+  }
+  return "";
+}
+
 export function Templates({ me }: Props) {
   const navigate = useNavigate();
   const list = useQuery({
     queryKey: ["templates"],
     queryFn: async () => (await api.GET("/api/v1/templates")).data,
   });
-  const save = useSave();
+  const save = useSave(undefined, ["templates"], ["template"]);
+  const confirm = useConfirm();
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const pageSize = 10;
   const rows = list.data?.filter((t) =>
     `${t.name} ${t.description}`.toLowerCase().includes(search.trim().toLowerCase()),
   );
+  const totalPages = Math.max(1, Math.ceil((rows?.length ?? 0) / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const pageRows = rows?.slice((currentPage - 1) * pageSize, currentPage * pageSize) ?? [];
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages);
+  }, [page, totalPages]);
   const [modal, setModal] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [importError, setImportError] = useState("");
   return (
     <>
-      <div className="page-head">
-        <div>
-          <h1>模板配置</h1>
-          <p className="muted">模板决定项目的导航、视图字段、权限和流程，修改模板不会影响已绑定项目的快照。</p>
-        </div>
-        <div className="row gap-2">
+      <div className="record-tools">
+        <RecordFilters
+          subject="模板"
+          placeholder="搜索模板名称或说明"
+          search={search}
+          onSearch={(value) => {
+            setSearch(value);
+            setPage(1);
+          }}
+          filter="all"
+          onFilter={() => {}}
+          count={rows?.length}
+        />
+        <div className="ml-auto flex gap-2">
           <Button
             variant="outline"
             onClick={() => {
@@ -151,20 +203,9 @@ export function Templates({ me }: Props) {
           </Button>
         </div>
       </div>
-      <div className="record-tools">
-        <RecordFilters
-          subject="模板"
-          placeholder="搜索模板名称或说明"
-          search={search}
-          onSearch={setSearch}
-          filter="all"
-          onFilter={() => {}}
-          count={rows?.length}
-        />
-      </div>
       <Feedback error={list.error} loading={list.isPending} />
-      <Table kind="templates" heads={["模板", "说明", "视图", "版本", "更新时间", "操作"]} empty={rows?.length === 0}>
-        {rows?.map((t) => (
+      <Table kind="templates" heads={["模板", "说明", "视图", "版本", "更新时间", "操作"]} empty={pageRows.length === 0}>
+        {pageRows.map((t) => (
           <tr key={t.id}>
             <td>
               <strong>{t.name}</strong>
@@ -178,7 +219,7 @@ export function Templates({ me }: Props) {
               <div className="row gap-2">
                 <Button
                   variant="link"
-                  onClick={() => navigate(`/templates/${t.id}/edit`)}
+                  onClick={() => navigate(`/templates/${t.id}/edit/views`)}
                   title="编辑模板"
                 >
                   编辑
@@ -194,8 +235,14 @@ export function Templates({ me }: Props) {
                   variant="link"
                   className="negative"
                   title="删除模板"
-                  onClick={() => {
-                    if (!window.confirm(`确认删除模板「${t.name}」？已绑定项目仍保留快照。`)) return;
+                  onClick={async () => {
+                    const confirmed = await confirm({
+                      title: `确认删除模板「${t.name}」？`,
+                      description: "已绑定项目仍保留快照。",
+                      confirmText: "删除模板",
+                      destructive: true,
+                    });
+                    if (!confirmed) return;
                     save.mutate(() =>
                       api.DELETE("/api/v1/templates/{id}", { params: { path: { id: t.id } } }),
                     );
@@ -208,6 +255,28 @@ export function Templates({ me }: Props) {
           </tr>
         ))}
       </Table>
+      {rows && rows.length > 0 && (
+        <div className="pagination flex justify-end items-center gap-3">
+          <span className="muted text-sm mr-auto">
+            第 {currentPage} / {totalPages} 页
+          </span>
+          <Button
+            variant="outline"
+            disabled={currentPage <= 1}
+            onClick={() => setPage(currentPage - 1)}
+          >
+            上一页
+          </Button>
+          {currentPage}
+          <Button
+            variant="outline"
+            disabled={currentPage >= totalPages}
+            onClick={() => setPage(currentPage + 1)}
+          >
+            下一页
+          </Button>
+        </div>
+      )}
       <Feedback error={save.error} />
       {modal && (
         <Modal
@@ -340,6 +409,9 @@ function FieldRow({
           } else {
             next.options = [];
           }
+          next.ref_view = type === "record" ? field.ref_view : undefined;
+          next.html_preview = type === "html" ? field.html_preview : undefined;
+          next.validation = type === "html" ? field.validation : undefined;
           onSave(next);
         }}
       >
@@ -382,6 +454,47 @@ function FieldRow({
           onChange={(e) => onSave({ ...field, ref_view: e.target.value || null })}
         />
       )}
+      {field.type === "html" && (
+        <label className="inline-default">
+          预览方式
+          <select
+            aria-label="预览方式"
+            value={field.html_preview === "interactive" ? "interactive" : "static"}
+            onChange={(e) =>
+              onSave({
+                ...field,
+                html_preview: e.target.value === "interactive" ? "interactive" : undefined,
+              })
+            }
+          >
+            {htmlPreviewModes.map((mode) => (
+              <option key={mode.value} value={mode.value}>
+                {mode.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {field.type === "html" && (
+        <label className="inline-default">
+          字节上限
+          <input
+            aria-label="字节上限"
+            type="number"
+            min={1}
+            max={maxHtmlBytes}
+            placeholder={String(maxHtmlBytes)}
+            value={maxBytesText(field)}
+            onChange={(e) => {
+              const raw = e.target.value.trim();
+              onSave({
+                ...field,
+                validation: raw ? { max_bytes: Number(raw) } : undefined,
+              });
+            }}
+          />
+        </label>
+      )}
       {field.type !== "list" && (
         // biome-ignore lint/a11y/noLabelWithoutControl: the input depends on the field type
         <label className="inline-default">
@@ -407,6 +520,14 @@ function FieldRow({
                 </option>
               ))}
             </select>
+          ) : field.type === "html" ? (
+            <textarea
+              className="textarea"
+              rows={2}
+              placeholder="可粘贴 HTML"
+              value={defaultText(field)}
+              onChange={(e) => onSave({ ...field, default: parseDefault(field, e.target.value) })}
+            />
           ) : (
             <input
               placeholder={field.type === "multiselect" ? "用逗号分隔" : ""}
@@ -418,6 +539,14 @@ function FieldRow({
       )}
     </div>
   );
+}
+
+// Keep editable names out of React keys so typing does not remount the input.
+const layoutKeys = new WeakMap<Models["ObjectLayout"], string>();
+function layoutKey(layout: Models["ObjectLayout"]) {
+  const key = layoutKeys.get(layout) ?? crypto.randomUUID();
+  layoutKeys.set(layout, key);
+  return key;
 }
 
 function ViewDesigner({
@@ -432,6 +561,19 @@ function ViewDesigner({
   const fields = view.fields ?? [];
   const columns = view.columns ?? [];
   const defaults = view.default_columns ?? [];
+  const form = view.form ?? [];
+  const customFields = fields.filter((field) => !field.system);
+  const customFieldEntries = fields
+    .map((field, index) => ({ field, index }))
+    .filter(({ field }) => !field.system);
+  const systemFieldEntries = fields
+    .map((field, index) => ({ field, index }))
+    .filter(({ field }) => field.system);
+  const systemFieldNames = systemFieldEntries.map(({ field }) => field.name || field.key);
+  const systemFieldPreview =
+    systemFieldNames.slice(0, 5).join("、") +
+    (systemFieldNames.length > 5 ? ` 等 ${systemFieldNames.length} 个字段` : "");
+  const formKeys = form.length ? form : customFields.map((field) => field.key);
   const permissions = view.permissions ?? {};
   const deleteScope = view.delete_scope ?? {};
 
@@ -445,6 +587,16 @@ function ViewDesigner({
       default_columns: rename
         ? defaults.map((c) => (c === old.key ? next.key : c))
         : defaults,
+      form: rename ? form.map((key) => (key === old.key ? next.key : key)) : form,
+    });
+  }
+  function toggleFormField(key: string) {
+    const selected = new Set(formKeys);
+    if (selected.has(key)) selected.delete(key);
+    else selected.add(key);
+    onChange({
+      ...view,
+      form: customFields.map((field) => field.key).filter((item) => selected.has(item)),
     });
   }
   function addField() {
@@ -457,6 +609,15 @@ function ViewDesigner({
     onChange({
       ...view,
       fields: [...fields, { key, name: "新字段", type: "text", system: false, required: false }],
+    });
+  }
+  function removeField(index: number, key: string) {
+    onChange({
+      ...view,
+      fields: fields.filter((_, fieldIndex) => fieldIndex !== index),
+      columns: columns.filter((column) => column !== key),
+      default_columns: defaults.filter((column) => column !== key),
+      form: form.filter((formKey) => formKey !== key),
     });
   }
   function moveColumn(index: number, offset: number) {
@@ -481,45 +642,162 @@ function ViewDesigner({
   const addable = fields.filter((f) => f.type !== "list" && !columns.includes(f.key));
   return (
     <div className="view-designer">
-      <div className="form-grid two">
-        <label>
-          视图名称
-          <input
-            value={view.name}
-            onChange={(e) => onChange({ ...view, name: e.target.value })}
-          />
-        </label>
-        <label>
-          视图标识
-          <input
-            className="mono"
-            value={view.key}
-            onChange={(e) => onChange({ ...view, key: e.target.value })}
-          />
-        </label>
-        <label className="span-2">
-          视图说明
-          <textarea
-            rows={2}
-            value={view.description ?? ""}
-            onChange={(e) => onChange({ ...view, description: e.target.value })}
-          />
-        </label>
-        <label>
-          默认展示方式
-          <select
-            value={view.display}
-            onChange={(e) => onChange({ ...view, display: e.target.value })}
-          >
-            {displayModes.map((d) => (
-              <option key={d.value} value={d.value}>
-                {d.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
+      <section className="design-section">
+        <h2>基础信息</h2>
+        <div className="form-grid two">
+          <label>
+            视图名称
+            <input
+              value={view.name}
+              onChange={(e) => onChange({ ...view, name: e.target.value })}
+            />
+          </label>
+          <label>
+            视图标识
+            <input
+              className="mono"
+              value={view.key}
+              onChange={(e) => onChange({ ...view, key: e.target.value })}
+            />
+          </label>
+          <label className="span-2">
+            视图说明
+            <textarea
+              rows={2}
+              value={view.description ?? ""}
+              onChange={(e) => onChange({ ...view, description: e.target.value })}
+            />
+          </label>
+          <label>
+            默认展示方式
+            <select
+              value={view.display}
+              onChange={(e) => onChange({ ...view, display: e.target.value })}
+            >
+              {displayModes.map((d) => (
+                <option key={d.value} value={d.value}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </section>
 
+      <section className="design-section">
+        <div className="section-head">
+          <h2>同一业务对象的其他视图</h2>
+          <Button
+            variant="outline"
+            onClick={() =>
+              onChange({
+                ...view,
+                layouts: [
+                  ...(view.layouts ?? []),
+                  {
+                    name: "布局 " + ((view.layouts?.length ?? 0) + 1),
+                    display: view.display ?? "list",
+                    columns: [],
+                    create_form: [],
+                    edit_form: [],
+                  },
+                ],
+              })
+            }
+          >
+            新增布局
+          </Button>
+        </div>
+        <p className="muted text-sm">
+          共享记录、流程和权限。未指定列或表单时沿用默认配置。隐藏字段仅影响展示。
+        </p>
+        {(view.layouts ?? []).map((layout, index) => {
+          const key = layoutKey(layout);
+          const update = (patch: Partial<Models["ObjectLayout"]>) => {
+            const next = { ...layout, ...patch };
+            layoutKeys.set(next, key);
+            onChange({ ...view, layouts: view.layouts?.map((item) => (item === layout ? next : item)) });
+          };
+          return (
+            <fieldset key={key} className="grid gap-2 p-3 rounded border">
+              <div className="row gap-2">
+                <input
+                  aria-label="布局名称"
+                  value={layout.name}
+                  onChange={(e) => update({ name: e.target.value })}
+                />
+                <select
+                  aria-label="布局展示方式"
+                  value={layout.display}
+                  onChange={(e) => update({ display: e.target.value })}
+                >
+                  {displayModes.map((mode) => (
+                    <option key={mode.value} value={mode.value}>
+                      {mode.label}
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  variant="outline"
+                  onClick={() =>
+                    onChange({ ...view, layouts: view.layouts?.filter((_, i) => i !== index) })
+                  }
+                >
+                  删除布局
+                </Button>
+              </div>
+              {(["columns", "create_form", "edit_form"] as const).map((kind) => (
+                <details key={kind}>
+                  <summary>
+                    {{ columns: "显示列", create_form: "新建表单", edit_form: "编辑表单" }[kind]} ·{" "}
+                    {layout[kind]?.length || "默认"}
+                  </summary>
+                  <div className="flex flex-wrap gap-3">
+                    {view.fields
+                      ?.filter((field) =>
+                        kind === "columns" ? columns.includes(field.key) : !field.system,
+                      )
+                      .map((field) => {
+                        const selected = layout[kind] ?? [];
+                        return (
+                          <label key={field.key} className="row gap-1">
+                            <input
+                              type="checkbox"
+                              checked={selected.includes(field.key)}
+                              onChange={(e) =>
+                                update({
+                                  [kind]: e.target.checked
+                                    ? [...selected, field.key]
+                                    : selected.filter((k) => k !== field.key),
+                                })
+                              }
+                            />
+                            {field.name}
+                          </label>
+                        );
+                      })}
+                  </div>
+                </details>
+              ))}
+            </fieldset>
+          );
+        })}
+        <details>
+          <summary>审批条件</summary>
+          <p className="muted text-sm">
+            每条规则指定字段和阻塞提示。可选 node 限制节点，one_of 限制允许值，省略允许值时要求非空。
+          </p>
+          <JsonEditor
+            key={JSON.stringify(view.approval_rules)}
+            label="审批规则 JSON"
+            value={view.approval_rules}
+            placeholder='[{"field":"result","one_of":["通过"],"message":"请确认评审结论"}]'
+            onChange={(value) =>
+              onChange({ ...view, approval_rules: value as ViewDef["approval_rules"] })
+            }
+          />
+        </details>
+      </section>
       <section className="design-section">
         <div className="section-head">
           <h2>字段</h2>
@@ -529,26 +807,68 @@ function ViewDesigner({
           </Button>
         </div>
         <p className="muted text-sm">
-          系统字段由平台维护，创建、复制和更新模板时必须完整保留；模板只能调整名称、必填与展示。
+          自定义字段可直接维护；系统字段默认折叠，展开后可调整名称、必填与展示。
         </p>
+        {systemFieldEntries.length > 0 && (
+          <details className="field-group">
+            <summary>
+              <span>系统字段</span>
+              <span className="tag">{systemFieldEntries.length}</span>
+              <span className="field-group-preview">{systemFieldPreview}</span>
+              <ChevronDown size={15} className="field-group-arrow" />
+            </summary>
+            <p className="muted text-sm">
+              系统字段由平台维护，创建、复制和更新模板时必须完整保留；模板只能调整名称、必填与展示。
+            </p>
+            <div className="field-list">
+              {systemFieldEntries.map(({ field: f, index: i }) => (
+                <FieldRow
+                  key={`${f.key}-${i}`}
+                  field={f}
+                  index={i}
+                  system
+                  onSave={(next) => saveField(i, next)}
+                  onRemove={() => removeField(i, f.key)}
+                />
+              ))}
+            </div>
+          </details>
+        )}
         <div className="field-list">
-          {fields.map((f, i) => (
-            <FieldRow
-              key={`${f.key}-${i}`}
-              field={f}
-              index={i}
-              system={Boolean(f.system)}
-              onSave={(next) => saveField(i, next)}
-              onRemove={() =>
-                onChange({
-                  ...view,
-                  fields: fields.filter((_, index) => index !== i),
-                  columns: columns.filter((c) => c !== f.key),
-                  default_columns: defaults.filter((c) => c !== f.key),
-                })
-              }
-            />
+          {customFieldEntries.length === 0 ? (
+            <p className="muted text-sm">暂无自定义字段</p>
+          ) : (
+            customFieldEntries.map(({ field: f, index: i }) => (
+              <FieldRow
+                key={`${f.key}-${i}`}
+                field={f}
+                index={i}
+                system={false}
+                onSave={(next) => saveField(i, next)}
+                onRemove={() => removeField(i, f.key)}
+              />
+            ))
+          )}
+        </div>
+      </section>
+
+      <section className="design-section">
+        <h2>表单</h2>
+        <p className="muted text-sm">
+          选择新增和编辑记录时显示的自定义字段；未配置时显示全部自定义字段。
+        </p>
+        <div className="check-columns">
+          {customFields.map((field) => (
+            <label key={field.key} className="inline-check">
+              <input
+                type="checkbox"
+                checked={formKeys.includes(field.key)}
+                onChange={() => toggleFormField(field.key)}
+              />
+              {field.name}
+            </label>
           ))}
+          {customFields.length === 0 && <span className="muted text-sm">暂无自定义字段</span>}
         </div>
       </section>
 
@@ -675,14 +995,23 @@ function ViewDesigner({
   );
 }
 
-export function TemplateEditor({ templateId }: { me: Props["me"]; templateId: string }) {
+export function TemplateEditor({
+  me,
+  templateId,
+  section,
+}: {
+  me: Props["me"];
+  templateId: string;
+  section: "views" | "flow";
+}) {
   const detail = useQuery({
     queryKey: ["template", templateId],
     queryFn: async () =>
       (await api.GET("/api/v1/templates/{id}", { params: { path: { id: templateId } } })).data,
   });
-  const save = useSave();
-  const publishMode = useSave();
+  const save = useSave(undefined, ["templates"], ["template"]);
+  const publishMode = useSave(undefined, ["templates"], ["template"]);
+  const confirm = useConfirm();
   const check = useMutation({
     mutationFn: async (draft: Def) =>
       (
@@ -693,11 +1022,14 @@ export function TemplateEditor({ templateId }: { me: Props["me"]; templateId: st
       ).data,
   });
   const simulate = useMutation({
-    mutationFn: async (flowKey?: string) =>
+    mutationFn: async ({ flowKey, rangeKey }: { flowKey?: string; rangeKey?: string }) =>
       (
         await api.POST("/api/v1/templates/{id}/simulate", {
           params: { path: { id: templateId } },
-          body: flowKey ? { flow_key: flowKey } : {},
+          body: {
+            ...(flowKey ? { flow_key: flowKey } : {}),
+            ...(rangeKey && rangeKey !== "full" ? { range_key: rangeKey } : {}),
+          },
         })
       ).data,
   });
@@ -713,8 +1045,37 @@ export function TemplateEditor({ templateId }: { me: Props["me"]; templateId: st
   const [history, setHistory] = useState<Def[]>([]);
   const [future, setFuture] = useState<Def[]>([]);
   const [active, setActive] = useState(0);
-  const [flowIndex, setFlowIndex] = useState(0);
-  const [tab, setTab] = useState<"views" | "flow">("views");
+  const [selectedNode, setSelectedNode] = useState<string | null>(null);
+  const [selectedRange, setSelectedRange] = useState<string | null>(null);
+  const [requestedFlow, setRequestedFlow] = useState(0);
+  const flowIndex = draft?.flows[requestedFlow] ? requestedFlow : 0;
+  function switchFlow(index: number) {
+    setRequestedFlow(index);
+    setSelectedRange(null);
+    setSelectedNode(null);
+  }
+  function addSubflow() {
+    if (!draft) return;
+    let n = draft.flows.length;
+    while (draft.flows.some((f) => f.key === "subflow_" + n)) n++;
+    mutate((current) => ({
+      ...current,
+      flows: [
+        ...current.flows,
+        {
+          key: "subflow_" + n,
+          name: "子流程 " + n,
+          reusable: true,
+          nodes: [],
+          edges: [],
+          ranges: [],
+          start: null,
+          input: null,
+        },
+      ],
+    }));
+    switchFlow(draft.flows.length);
+  }
 
   useEffect(() => {
     if (detail.data && !draft) setDraft(normalize(detail.data.draft as Models["TemplateDef"]));
@@ -744,6 +1105,7 @@ export function TemplateEditor({ templateId }: { me: Props["me"]; templateId: st
       key = `view_${n}`;
     }
     const next: ViewDef = {
+      approval_rules: [],
       key,
       name: "新视图",
       description: "",
@@ -751,6 +1113,7 @@ export function TemplateEditor({ templateId }: { me: Props["me"]; templateId: st
       fields: systemFields.map((f) => ({ ...f })),
       columns: ["title", "status", "updated_at"],
       default_columns: ["title", "status"],
+      form: [],
       permissions: {
         owner: [...actions],
         editor: ["view", "create", "update", "submit", "return"],
@@ -812,42 +1175,164 @@ export function TemplateEditor({ templateId }: { me: Props["me"]; templateId: st
     setDraft(next);
     setActive(Math.min(active, next.views.length - 1));
   }
-
-  if (detail.isPending) return <Feedback error={null} loading />;
-  if (detail.isError) return <Feedback error={detail.error} />;
-  if (!draft || !view || !detail.data)
+  function selectView(key: string) {
+    if (!draft) return;
+    const index = draft.views.findIndex((item) => item.key === key);
+    if (index >= 0) {
+      setActive(index);
+    }
+  }
+  function selectRange(key: string | null) {
+    setSelectedRange(key);
+    setSelectedNode(null);
+  }
+  function addFlowRange() {
+    if (!draft) return;
+    const flow = draft.flows[flowIndex];
+    if (!flow) return;
+    const taken = new Set((flow.ranges ?? []).map((range) => range.key));
+    let n = 1;
+    let key = `range_${n}`;
+    while (taken.has(key)) {
+      n += 1;
+      key = `range_${n}`;
+    }
+    mutate((current) => ({
+      ...current,
+      flows: current.flows.map((item, index) =>
+        index === flowIndex
+          ? {
+              ...item,
+              ranges: [
+                ...(item.ranges ?? []),
+                {
+                  key,
+                  name: "新运行范围",
+                  description: "",
+                  start: item.start ?? item.nodes?.[0]?.key ?? "",
+                  input: item.input ? { ...item.input } : null,
+                  node_keys: (item.nodes ?? []).map((node) => node.key),
+                  exits: [],
+                  preconditions: null,
+                  result: null,
+                },
+              ],
+            }
+          : item,
+      ),
+    }));
+    setSelectedNode(null);
+    setSelectedRange(key);
+  }
+  const templateViews = (draft?.views ?? []).map((item) => ({
+    key: item.key,
+    name: item.name || item.key,
+  }));
+  const flowRanges = (draft?.flows[flowIndex]?.ranges ?? []).map((range) => ({
+    key: range.key,
+    name: range.name || range.key,
+  }));
+  function layout(content: ReactNode) {
     return (
+      <TemplateLayout
+        me={me}
+        templateId={templateId}
+        template={detail.data}
+        views={templateViews}
+        activeView={view?.key}
+        ranges={flowRanges}
+        selectedRange={selectedRange}
+        tab={section}
+        canRemoveView={(draft?.views.length ?? 0) > 1}
+        onView={selectView}
+        onAddView={addView}
+        onCopyView={copyView}
+        onRemoveView={removeView}
+        onMoveView={moveView}
+        onSelectRange={selectRange}
+        onAddRange={addFlowRange}
+      >
+        {content}
+      </TemplateLayout>
+    );
+  }
+
+  if (detail.isPending) return layout(<Feedback error={null} loading />);
+  if (detail.isError) return layout(<Feedback error={detail.error} />);
+  if (!draft || !view || !detail.data)
+    return layout(
       <div className="empty">
         <h2>模板不存在</h2>
         <Link to="/templates">返回模板列表</Link>
-      </div>
+      </div>,
     );
-  return (
-    <>
+  return layout(
+    <div className="template-editor-page">
       <div className="page-head editor-head">
-        <div className="row gap-3">
-          <Button variant="outline" asChild>
-            <Link to="/templates">
-              <ArrowLeft size={16} />
-              返回
-            </Link>
-          </Button>
-          <div>
-            <h1>{detail.data.name}</h1>
-            <p className="muted text-sm">
-              版本 {detail.data.version} · 更新于 {formatTime(detail.data.updated_at)}
-              {detail.data.publish_enabled ? " · 已启用发布管理" : ""}
-            </p>
-          </div>
+        <div className="editor-heading">
+          <h1>{detail.data.name}</h1>
+          <span className="muted text-xs">
+            版本 {detail.data.version} · 更新于 {formatTime(detail.data.updated_at)}
+          </span>
         </div>
-        <div className="row gap-2 wrap">
-          <Button variant="outline" disabled={history.length === 0} onClick={undo} title="撤销">
+        <div className="editor-actions">
+          {section !== "views" && draft.flows.length > 0 && (
+            <>
+              <select
+                aria-label="切换流程图"
+                value={flowIndex}
+                onChange={(e) => switchFlow(Number(e.target.value))}
+              >
+                {draft.flows.map((f, i) => (
+                  <option value={i} key={f.key}>
+                    {i === 0 ? "主图" : "子图"} · {f.name}
+                  </option>
+                ))}
+              </select>
+              <Button variant="outline" onClick={addSubflow}>
+                新增子流程
+              </Button>
+              {flowIndex > 0 && (
+                <Button
+                  variant="outline"
+                  disabled={
+                    draft.flows.some((f) =>
+                      f.edges?.some((e) => e.subflow === draft.flows[flowIndex].key),
+                    ) || draft.triggers.some((t) => t.target_flow === draft.flows[flowIndex].key)
+                  }
+                  onClick={() => {
+                    mutate((current) => ({
+                      ...current,
+                      flows: current.flows.filter((_, i) => i !== flowIndex),
+                    }));
+                    switchFlow(0);
+                  }}
+                >
+                  移除子流程
+                </Button>
+              )}
+            </>
+          )}
+
+          <Button
+            variant="ghost"
+            className="editor-icon-button"
+            aria-label="撤销"
+            disabled={history.length === 0}
+            onClick={undo}
+            title="撤销"
+          >
             <Undo2 size={15} />
-            撤销
           </Button>
-          <Button variant="outline" disabled={future.length === 0} onClick={redo} title="重做">
+          <Button
+            variant="ghost"
+            className="editor-icon-button"
+            aria-label="重做"
+            disabled={future.length === 0}
+            onClick={redo}
+            title="重做"
+          >
             <Redo2 size={15} />
-            重做
           </Button>
           <Button variant="outline" onClick={() => check.mutate(draft)}>
             <Check size={15} />
@@ -855,23 +1340,32 @@ export function TemplateEditor({ templateId }: { me: Props["me"]; templateId: st
           </Button>
           <Button
             variant="outline"
-            onClick={() => simulate.mutate(draft.flows[flowIndex]?.key)}
+            onClick={() =>
+              simulate.mutate({
+                flowKey: draft.flows[flowIndex]?.key,
+                rangeKey: selectedRange ?? "full",
+              })
+            }
           >
             <PlayCircle size={15} />
             测试
           </Button>
           <Button
             variant="outline"
-            onClick={() => {
-              if (window.confirm("发布后将固定当前配置作为项目可绑定的快照，继续？"))
-                publish.mutate();
+            onClick={async () => {
+              const confirmed = await confirm({
+                title: "发布模板？",
+                description: "发布后将固定当前配置作为项目可绑定的快照。",
+                confirmText: "发布",
+              });
+              if (confirmed) publish.mutate();
             }}
           >
             <Send size={15} />
             发布
           </Button>
           <Button
-            variant="outline"
+            variant="ghost"
             disabled={publishMode.isPending}
             onClick={() =>
               publishMode.mutate(() =>
@@ -900,22 +1394,6 @@ export function TemplateEditor({ templateId }: { me: Props["me"]; templateId: st
           </Button>
         </div>
       </div>
-      <div className="tabs">
-        <button
-          type="button"
-          className={tab === "views" ? "active" : ""}
-          onClick={() => setTab("views")}
-        >
-          视图设计
-        </button>
-        <button
-          type="button"
-          className={tab === "flow" ? "active" : ""}
-          onClick={() => setTab("flow")}
-        >
-          流程设计
-        </button>
-      </div>
       <Feedback error={save.error ?? detail.error} />
       <Feedback error={publishMode.error} />
       {check.data && (
@@ -934,6 +1412,14 @@ export function TemplateEditor({ templateId }: { me: Props["me"]; templateId: st
       {simulate.data && (
         <div className="notice">
           <strong>模拟结果</strong>
+          <p className="muted text-sm">
+            范围：{simulate.data.range_name}（{simulate.data.range_key}） · 入口：
+            {simulate.data.entry_node_name}
+            {simulate.data.exits.length > 0 &&
+              ` · 出口：${simulate.data.exits
+                .map((exit) => `${exit.node}${exit.action === "*" ? "" : `/${exit.action}`}`)
+                .join("、")}`}
+          </p>
           <ul>
             {simulate.data.steps.map((step, index) => {
               const item = step as {
@@ -941,11 +1427,20 @@ export function TemplateEditor({ templateId }: { me: Props["me"]; templateId: st
                 node_name?: string;
                 executor?: string;
                 terminal?: boolean;
+                is_exit?: boolean;
+                exit_actions?: string[];
+                actions?: string[];
               };
               return (
                 <li key={item.node_key ?? index}>
                   {index + 1}. {item.node_name} · {item.executor}
-                  {item.terminal ? "（终止）" : ""}
+                  {item.actions && item.actions.length > 0 && (
+                    <span className="tag">动作：{item.actions.join("、")}</span>
+                  )}
+                  {item.is_exit || item.terminal ? "（出口）" : ""}
+                  {item.exit_actions && item.exit_actions.length > 0
+                    ? ` 完成动作：${item.exit_actions.join("、")}`
+                    : ""}
                 </li>
               );
             })}
@@ -953,73 +1448,45 @@ export function TemplateEditor({ templateId }: { me: Props["me"]; templateId: st
               <li key={w}>{w}</li>
             ))}
           </ul>
+          {simulate.data.outputs.length > 0 && (
+            <p className="muted text-sm">
+              模拟输出节点：
+              {simulate.data.outputs
+                .map((output) => {
+                  const item = output as { node_name?: string; node_key?: string };
+                  return item.node_name ?? item.node_key ?? "";
+                })
+                .join("、")}
+            </p>
+          )}
+          {simulate.data.writeback ? (
+            <p className="muted text-sm">
+              写回结果：<code>{JSON.stringify(simulate.data.writeback)}</code>
+            </p>
+          ) : null}
           <p className="muted text-sm">不写入正式记录，也不调用外部工具。</p>
         </div>
       )}
       <Feedback error={simulate.error} />
       {publish.data && <p className="notice ok">已发布为版本快照。</p>}
       <Feedback error={publish.error} />
-      {tab === "views" ? (
-        <div className="designer-layout">
-          <aside className="view-list-panel">
-            <div className="row justify-between mb-3">
-              <strong>视图列表</strong>
-              <Button variant="outline" onClick={addView}>
-                <Plus size={15} />
-                新增视图
-              </Button>
-            </div>
-            <ul className="view-list">
-              {draft.views.map((item, index) => (
-                <li
-                  key={item.key}
-                  className={index === active ? "active" : ""}
-                  draggable
-                  onDragStart={(e) => e.dataTransfer.setData("text/view-index", String(index))}
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    const from = Number(e.dataTransfer.getData("text/view-index"));
-                    if (!Number.isNaN(from)) moveView(from, index);
-                  }}
-                >
-                  <button type="button" onClick={() => setActive(index)}>
-                    {item.name || item.key}
-                    <span className="muted mono">{item.key}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-            <div className="row gap-2 mt-3 wrap">
-              <Button variant="outline" onClick={copyView}>
-                <Copy size={15} />
-                复制视图
-              </Button>
-              <Button
-                variant="outline"
-                className="negative"
-                disabled={draft.views.length <= 1}
-                onClick={removeView}
-              >
-                <Trash2 size={15} />
-                删除视图
-              </Button>
-            </div>
-            <p className="muted text-sm mt-3">拖动视图可调整项目内导航顺序。</p>
-          </aside>
-          <section className="view-detail-panel">
-            <ViewDesigner view={view} views={draft.views} onChange={updateView} />
-          </section>
-        </div>
+      {section === "views" ? (
+        <section className="view-detail-panel">
+          <ViewDesigner view={view} views={draft.views} onChange={updateView} />
+        </section>
       ) : (
         <FlowDesigner
+          key={flowIndex}
+          flowIndex={flowIndex}
           templateId={templateId}
           draft={draft}
-          flowIndex={flowIndex}
-          setFlowIndex={setFlowIndex}
           onChange={mutate}
+          selectedNode={selectedNode}
+          selectedRange={selectedRange}
+          onSelectNode={setSelectedNode}
+          onSelectRange={setSelectedRange}
         />
       )}
-    </>
+    </div>,
   );
 }

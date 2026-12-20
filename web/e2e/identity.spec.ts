@@ -2,10 +2,15 @@ import { expect, type Page, test } from "@playwright/test";
 
 async function login(page: Page, tenant: string, user: string) {
   await page.goto("/");
-  await page.getByPlaceholder("请输入租户标识").fill(tenant);
   await page.getByPlaceholder("请输入账号").fill(user);
   await page.getByPlaceholder("请输入密码").fill("Nexora-demo-42");
   await page.getByRole("button", { name: "登录", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: /你好/ }).or(page.getByText("该账号关联多个租户")),
+  ).toBeVisible();
+  if (await page.getByText("该账号关联多个租户").isVisible()) {
+    await page.getByRole("button", { name: new RegExp(tenant) }).click();
+  }
   await expect(page.getByRole("heading", { name: /你好/ })).toBeVisible();
 }
 test("独立租户、直接访问拒绝并留痕、角色授权同步", async ({ page, browser }) => {
@@ -82,8 +87,7 @@ test("新建角色、成员，分配角色并停用成员", async ({ page, brows
   const guest = await browser.newPage();
   try {
     await guest.goto("/");
-    await guest.getByPlaceholder("请输入租户标识").fill("atlas");
-    await guest.getByPlaceholder("请输入账号").fill(user);
+      await guest.getByPlaceholder("请输入账号").fill(user);
     await guest.getByPlaceholder("请输入密码").fill("Nexora-demo-42");
     await guest.getByRole("button", { name: "登录", exact: true }).click();
     await expect(guest.getByText("暂无可用菜单")).toBeVisible();

@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Monitor, Moon, Palette, Sparkles, Sun } from "lucide-react";
+import { Check, Monitor, Moon, Sparkles, Sun, SunMoon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 const modes = [
@@ -48,13 +48,26 @@ export function ThemePicker() {
       <button
         type="button"
         className="theme-trigger"
+        data-theme-mode={theme.mode}
         aria-label="切换主题"
         popoverTarget="theme-panel"
         title="切换主题"
       >
-        <Palette size={17} />
-        <span>主题</span>
-        <ChevronDown size={13} />
+        {theme.mode === "light" && (
+          <span className="theme-celestial theme-sun" aria-hidden="true">
+            <Sun size={23} />
+          </span>
+        )}
+        {theme.mode === "dark" && (
+          <span className="theme-celestial theme-moon" aria-hidden="true">
+            <Moon size={22} />
+          </span>
+        )}
+        {theme.mode === "system" && (
+          <span className="theme-celestial theme-auto" aria-hidden="true">
+            <SunMoon size={23} />
+          </span>
+        )}
       </button>
       <div popover="auto" id="theme-panel">
         <h2>外观设置</h2>

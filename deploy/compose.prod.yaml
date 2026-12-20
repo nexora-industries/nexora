@@ -19,10 +19,24 @@ services:
       retries: 20
     restart: unless-stopped
 
-  api:
+  migrate:
     build: *server-build
     environment:
       DATABASE_URL: postgres://${NEXORA_DB_USER:-postgres}:${NEXORA_DB_PASSWORD}@db:5432/${NEXORA_DB_NAME:-nexora}
+      NEXORA_APP_DATABASE_URL: ${NEXORA_APP_DATABASE_URL:?set NEXORA_APP_DATABASE_URL}
+      NEXORA_ENV: production
+      NEXORA_MIGRATE_ONLY: "1"
+      NEXORA_WORKSPACE_ROOT: /data/nexora-workspaces
+    volumes:
+      - nexora-workspaces:/data/nexora-workspaces
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build: *server-build
+    environment:
       NEXORA_APP_DATABASE_URL: ${NEXORA_APP_DATABASE_URL:?set NEXORA_APP_DATABASE_URL}
       NEXORA_HTTP_ADDR: 0.0.0.0:3000
       NEXORA_ENV: production
@@ -36,21 +50,75 @@ services:
       NEXORA_OIDC_CLIENT_ID: ${NEXORA_OIDC_CLIENT_ID:-}
       NEXORA_OIDC_CLIENT_SECRET: ${NEXORA_OIDC_CLIENT_SECRET:-}
       NEXORA_OIDC_REDIRECT_URI: ${NEXORA_OIDC_REDIRECT_URI:-}
+      NEXORA_GIT_ROOT: /data/nexora-git
+      NEXORA_WORKSPACE_ROOT: /data/nexora-workspaces
+      NEXORA_ENV_SECRET_KEY: ${NEXORA_ENV_SECRET_KEY:?set NEXORA_ENV_SECRET_KEY}
+      NEXORA_GIT_HTTP_BASE: ${NEXORA_GIT_HTTP_BASE:-http://localhost:8080/git}
+      NEXORA_SSH_ADDR: 0.0.0.0:2222
+      NEXORA_GIT_SSH_BASE: ${NEXORA_GIT_SSH_BASE:-ssh://git@localhost:2222}
+      # finish runs in the API process; it returns the container to the warm
+      # idle pool using the same TTL/cap settings as the worker sweep.
+      NEXORA_AGENT_WARM_IDLE_SECONDS: ${NEXORA_AGENT_WARM_IDLE_SECONDS:-300}
+      NEXORA_AGENT_WARM_MAX: ${NEXORA_AGENT_WARM_MAX:-4}
+      # The API builds workspace-session RunSpecs with the manager MCP URL;
+      # keep this aligned with the worker so the container can reach /mcp.
+      NEXORA_AGENT_MANAGER_URL: ${NEXORA_AGENT_MANAGER_URL:-http://api:3000}
+    volumes:
+      - nexora-git:/data/nexora-git
+      - nexora-workspaces:/data/nexora-workspaces
+    ports:
+      - "${NEXORA_SSH_PORT:-2222}:2222"
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
     restart: unless-stopped
 
   worker:
     build: *server-build
     entrypoint: ["nexora-worker"]
     environment:
-      DATABASE_URL: postgres://${NEXORA_DB_USER:-postgres}:${NEXORA_DB_PASSWORD}@db:5432/${NEXORA_DB_NAME:-nexora}
       NEXORA_APP_DATABASE_URL: ${NEXORA_APP_DATABASE_URL:?set NEXORA_APP_DATABASE_URL}
       NEXORA_WORKER_POLL_MS: ${NEXORA_WORKER_POLL_MS:-5000}
+      NEXORA_GIT_ROOT: /data/nexora-git
+      NEXORA_WORKSPACE_ROOT: /data/nexora-workspaces
+      NEXORA_EXECUTION_ROOT: /data/nexora-execution
+      NEXORA_ENV_SECRET_KEY: ${NEXORA_ENV_SECRET_KEY:?set NEXORA_ENV_SECRET_KEY}
+      # Every agent run is scheduled into its own Docker container from the
+      # worker. Build nexora-agent-runtime separately, mount the host docker
+      # socket, and keep the host workspace path aligned with the bind mount.
+      NEXORA_AGENT_IMAGE: ${NEXORA_AGENT_IMAGE:-nexora-agent-runtime:local}
+      NEXORA_AGENT_DOCKER_NETWORK: ${NEXORA_AGENT_DOCKER_NETWORK:-nexora}
+      NEXORA_AGENT_MANAGER_URL: ${NEXORA_AGENT_MANAGER_URL:-http://api:3000}
+      NEXORA_AGENT_WORKSPACE_ROOT: /data/nexora-agent-workspaces
+      NEXORA_AGENT_WORKSPACE_HOST_ROOT: ${NEXORA_AGENT_WORKSPACE_HOST_ROOT:-/var/lib/nexora/agent-workspaces}
+      NEXORA_AGENT_LOG_ROOT: /data/nexora-agent-logs
+      NEXORA_AGENT_LOG_HOST_ROOT: ${NEXORA_AGENT_LOG_HOST_ROOT:-/var/lib/nexora/agent-logs}
+      NEXORA_LOG_RETENTION_DAYS: ${NEXORA_LOG_RETENTION_DAYS:-7}
+      RUST_LOG: ${NEXORA_AGENT_RUST_LOG:-info}
+      NEXORA_AGENT_WARM_IDLE_SECONDS: ${NEXORA_AGENT_WARM_IDLE_SECONDS:-300}
+      NEXORA_AGENT_WARM_MAX: ${NEXORA_AGENT_WARM_MAX:-4}
+    volumes:
+      - nexora-git:/data/nexora-git
+      - nexora-workspaces:/data/nexora-workspaces
+      - nexora-execution:/data/nexora-execution
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${NEXORA_AGENT_WORKSPACE_HOST_ROOT:-/var/lib/nexora/agent-workspaces}:/data/nexora-agent-workspaces
+      - ${NEXORA_AGENT_LOG_HOST_ROOT:-/var/lib/nexora/agent-logs}:/data/nexora-agent-logs
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   runner:
@@ -58,15 +126,49 @@ services:
     entrypoint: ["nexora-runner"]
     profiles: ["runner"]
     environment:
-      DATABASE_URL: postgres://${NEXORA_DB_USER:-postgres}:${NEXORA_DB_PASSWORD}@db:5432/${NEXORA_DB_NAME:-nexora}
       NEXORA_APP_DATABASE_URL: ${NEXORA_APP_DATABASE_URL:?set NEXORA_APP_DATABASE_URL}
       NEXORA_TENANT_CODE: ${NEXORA_TENANT_CODE:-}
       NEXORA_RUNNER_ID: ${NEXORA_RUNNER_ID:-}
-      NEXORA_RUNNER_ADAPTER: ${NEXORA_RUNNER_ADAPTER:-simulate}
+      NEXORA_ENV: production
+      NEXORA_RUNNER_ADAPTER: ${NEXORA_RUNNER_ADAPTER:?set NEXORA_RUNNER_ADAPTER to docker, k8s or vm}
       NEXORA_RUNNER_POLL_MS: ${NEXORA_RUNNER_POLL_MS:-1000}
+      NEXORA_GIT_ROOT: /data/nexora-git
+      NEXORA_EXECUTION_ROOT: /data/nexora-execution
+      NEXORA_ENV_SECRET_KEY: ${NEXORA_ENV_SECRET_KEY:?set NEXORA_ENV_SECRET_KEY}
+      NEXORA_RUNNER_HOST_EXECUTION_ROOT: ${NEXORA_RUNNER_HOST_EXECUTION_ROOT:-}
+      NEXORA_RUNNER_HOST_GIT_ROOT: ${NEXORA_RUNNER_HOST_GIT_ROOT:-}
+    volumes:
+      - nexora-execution:/data/nexora-execution
+      - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  backup:
+    image: pgvector/pgvector:pg17
+    profiles: ["backup"]
+    environment:
+      PGHOST: db
+      PGUSER: ${NEXORA_DB_USER:-postgres}
+      PGPASSWORD: ${NEXORA_DB_PASSWORD:?set NEXORA_DB_PASSWORD}
+      PGDATABASE: ${NEXORA_DB_NAME:-nexora}
+      NEXORA_BACKUP_DIR: /backups
+      NEXORA_BACKUP_GIT_ROOT: /data/nexora-git
+      NEXORA_BACKUP_INTERVAL_SECONDS: ${NEXORA_BACKUP_INTERVAL_SECONDS:-86400}
+      NEXORA_BACKUP_RETENTION_DAYS: ${NEXORA_BACKUP_RETENTION_DAYS:-14}
+      NEXORA_BACKUP_OFFSITE_DIR: ${NEXORA_BACKUP_OFFSITE_DIR:-}
+    volumes:
+      - nexora-git:/data/nexora-git:ro
+      - nexora-backups:/backups
+      - nexora-backups-offsite:/offsite
+      - ../ops/code-backup-loop.sh:/usr/local/bin/code-backup-loop.sh:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["sh", "/usr/local/bin/code-backup-loop.sh"]
     restart: unless-stopped
 
   web:
@@ -76,8 +178,24 @@ services:
     ports:
       - "${NEXORA_HTTP_PORT:-8080}:80"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
     restart: unless-stopped
+
+networks:
+  default:
+    name: ${NEXORA_DOCKER_NETWORK:-nexora}
 
 volumes:
   nexora-db:
+  nexora-git:
+  nexora-workspaces:
+  nexora-execution:
+  nexora-backups:
+  nexora-backups-offsite:

@@ -1,0 +1,21 @@
+{
+  "protocol_version": 1,
+  "attempt": 1,
+  "commit_id": "0a000000-0000-0000-0000-00000000001e",
+  "changes": [
+    {
+      "path": "notes/hello.md",
+      "action": "upsert",
+      "base_version": null,
+      "content": "hello\n",
+      "content_type": "text/plain"
+    },
+    {
+      "path": "old.txt",
+      "action": "delete",
+      "base_version": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "content": null,
+      "content_type": null
+    }
+  ]
+}

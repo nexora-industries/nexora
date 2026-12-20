@@ -1,9 +1,11 @@
 use super::*;
 use chrono::{DateTime, Utc};
+use std::collections::HashSet;
 
 pub fn router() -> OpenApiRouter<App> {
     OpenApiRouter::new()
         .routes(routes!(knowledge_bases, knowledge_base_create))
+        .routes(routes!(knowledge_base_grants, knowledge_base_grants_update))
         .routes(routes!(documents, document_create))
         .routes(routes!(document_versions, document_version_create))
         .routes(routes!(document_reindex))
@@ -13,6 +15,7 @@ pub fn router() -> OpenApiRouter<App> {
 #[derive(FromRow, Clone)]
 struct BaseRow {
     project_id: Option<Uuid>,
+    created_by: Option<Uuid>,
 }
 
 async fn member_role(
@@ -42,7 +45,7 @@ async fn load_base(
     write: bool,
 ) -> Result<Option<BaseRow>> {
     let row: Option<BaseRow> =
-        sqlx::query_as("SELECT kb.project_id FROM knowledge_bases kb WHERE kb.id=$1")
+        sqlx::query_as("SELECT kb.project_id,kb.created_by FROM knowledge_bases kb WHERE kb.id=$1")
             .bind(id)
             .fetch_optional(&mut **tx)
             .await?;
@@ -56,11 +59,64 @@ async fn load_base(
         if write && !matches!(role.as_str(), "owner" | "editor") {
             return Ok(None);
         }
+    } else if !admin && base.created_by != Some(member) {
+        let access: Option<String> = sqlx::query_scalar(
+            "SELECT access FROM knowledge_base_grants
+             WHERE knowledge_base_id=$1 AND membership_id=$2",
+        )
+        .bind(id)
+        .bind(member)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let allowed = match access.as_deref() {
+            Some("edit") => true,
+            Some("view") => !write,
+            _ => false,
+        };
+        if !allowed {
+            return Ok(None);
+        }
     }
     Ok(Some(base))
 }
 
-#[derive(Serialize, ToSchema, FromRow)]
+pub(super) async fn can_access_base(
+    tx: &mut Tx,
+    member: Uuid,
+    admin: bool,
+    id: Uuid,
+    write: bool,
+) -> Result<bool> {
+    Ok(load_base(tx, member, admin, id, write).await?.is_some())
+}
+
+pub(super) async fn member_is_admin(tx: &mut Tx, member: Uuid) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(
+           SELECT 1 FROM membership_roles mr
+           JOIN roles r ON r.id=mr.role_id
+           WHERE mr.membership_id=$1 AND r.builtin AND r.scope='tenant'
+         )",
+    )
+    .bind(member)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+#[derive(FromRow)]
+struct BaseListRow {
+    id: Uuid,
+    name: String,
+    description: String,
+    project_id: Option<Uuid>,
+    project_name: Option<String>,
+    document_count: i64,
+    created_by: Option<Uuid>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, ToSchema)]
 struct KnowledgeBaseSummary {
     id: Uuid,
     name: String,
@@ -68,6 +124,8 @@ struct KnowledgeBaseSummary {
     project_id: Option<Uuid>,
     project_name: Option<String>,
     document_count: i64,
+    can_edit: bool,
+    can_manage: bool,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -75,10 +133,10 @@ struct KnowledgeBaseSummary {
 #[utoipa::path(get,path="/knowledge-bases",responses((status=200,body=[KnowledgeBaseSummary]),(status=403)))]
 async fn knowledge_bases(mut a: Auth) -> Result<Json<Vec<KnowledgeBaseSummary>>> {
     a = a.require("knowledge").await?;
-    let rows: Vec<KnowledgeBaseSummary> = sqlx::query_as(
+    let rows: Vec<BaseListRow> = sqlx::query_as(
         "SELECT kb.id,kb.name,kb.description,kb.project_id,p.name project_name,
            (SELECT count(*) FROM documents d WHERE d.knowledge_base_id=kb.id) document_count,
-           kb.created_at,kb.updated_at
+           kb.created_by,kb.created_at,kb.updated_at
          FROM knowledge_bases kb LEFT JOIN projects p ON p.id=kb.project_id
          ORDER BY kb.project_id NULLS FIRST,kb.name",
     )
@@ -86,14 +144,29 @@ async fn knowledge_bases(mut a: Auth) -> Result<Json<Vec<KnowledgeBaseSummary>>>
     .await?;
     let mut list = Vec::new();
     for base in rows {
-        if let Some(project_id) = base.project_id
-            && member_role(&mut a.tx, a.member, a.admin, project_id)
-                .await?
-                .is_none()
+        if load_base(&mut a.tx, a.member, a.admin, base.id, false)
+            .await?
+            .is_none()
         {
             continue;
         }
-        list.push(base);
+        let can_edit = load_base(&mut a.tx, a.member, a.admin, base.id, true)
+            .await?
+            .is_some();
+        let can_manage =
+            base.project_id.is_none() && (a.admin || base.created_by == Some(a.member));
+        list.push(KnowledgeBaseSummary {
+            id: base.id,
+            name: base.name,
+            description: base.description,
+            project_id: base.project_id,
+            project_name: base.project_name,
+            document_count: base.document_count,
+            can_edit,
+            can_manage,
+            created_at: base.created_at,
+            updated_at: base.updated_at,
+        });
     }
     Ok(Json(list))
 }
@@ -132,12 +205,13 @@ async fn knowledge_base_create(
         }
     }
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO knowledge_bases(tenant_id,project_id,name,description)
-         VALUES(current_tenant(),$1,$2,$3) RETURNING id",
+        "INSERT INTO knowledge_bases(tenant_id,project_id,name,description,created_by)
+         VALUES(current_tenant(),$1,$2,$3,$4) RETURNING id",
     )
     .bind(input.project_id)
     .bind(name)
     .bind(input.description.trim())
+    .bind(a.member)
     .fetch_one(&mut *a.tx)
     .await?;
     let request_id = a
@@ -150,6 +224,137 @@ async fn knowledge_base_create(
         request_id,
         knowledge_base_id: id,
     }))
+}
+
+#[derive(Serialize, ToSchema, FromRow)]
+struct KnowledgeGrant {
+    membership_id: Uuid,
+    name: String,
+    username: String,
+    access: String,
+}
+
+#[derive(Serialize, ToSchema)]
+struct KnowledgeGrantView {
+    knowledge_base_id: Uuid,
+    can_manage: bool,
+    grants: Vec<KnowledgeGrant>,
+}
+
+async fn tenant_base_management(tx: &mut Tx, member: Uuid, admin: bool, id: Uuid) -> Result<()> {
+    let row: Option<(Option<Uuid>, Option<Uuid>)> =
+        sqlx::query_as("SELECT project_id,created_by FROM knowledge_bases WHERE id=$1")
+            .bind(id)
+            .fetch_optional(&mut **tx)
+            .await?;
+    let Some((project_id, created_by)) = row else {
+        return Err(Error::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "知识库不存在",
+        ));
+    };
+    if project_id.is_some() {
+        return Err(Error::invalid("项目知识库沿用项目成员授权"));
+    }
+    if !admin && created_by != Some(member) {
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "只有创建者或租户管理员可以管理知识库授权",
+        ));
+    }
+    Ok(())
+}
+
+#[utoipa::path(get,path="/knowledge-bases/{id}/grants",responses((status=200,body=KnowledgeGrantView),(status=403),(status=404),(status=422)))]
+async fn knowledge_base_grants(
+    mut a: Auth,
+    Path(id): Path<Uuid>,
+) -> Result<Json<KnowledgeGrantView>> {
+    a = a.require("knowledge").await?;
+    if let Err(error) = tenant_base_management(&mut a.tx, a.member, a.admin, id).await {
+        if error.0 == StatusCode::FORBIDDEN {
+            return a.deny("knowledge.grants", &id.to_string()).await;
+        }
+        return Err(error);
+    }
+    let grants: Vec<KnowledgeGrant> = sqlx::query_as(
+        "SELECT g.membership_id,m.name,u.username,g.access
+         FROM knowledge_base_grants g
+         JOIN memberships m ON m.id=g.membership_id
+         JOIN users u ON u.id=m.user_id
+         WHERE g.knowledge_base_id=$1
+         ORDER BY m.name,u.username",
+    )
+    .bind(id)
+    .fetch_all(&mut *a.tx)
+    .await?;
+    Ok(Json(KnowledgeGrantView {
+        knowledge_base_id: id,
+        can_manage: true,
+        grants,
+    }))
+}
+
+#[derive(Deserialize, ToSchema)]
+struct KnowledgeGrantInput {
+    membership_id: Uuid,
+    access: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+struct KnowledgeGrantUpdate {
+    grants: Vec<KnowledgeGrantInput>,
+}
+
+#[utoipa::path(put,path="/knowledge-bases/{id}/grants",request_body=KnowledgeGrantUpdate,responses((status=200,body=Change),(status=403),(status=404),(status=422)))]
+async fn knowledge_base_grants_update(
+    mut a: Auth,
+    Path(id): Path<Uuid>,
+    Json(input): Json<KnowledgeGrantUpdate>,
+) -> Result<Json<Change>> {
+    a = a.require("knowledge").await?;
+    if let Err(error) = tenant_base_management(&mut a.tx, a.member, a.admin, id).await {
+        if error.0 == StatusCode::FORBIDDEN {
+            return a.deny("knowledge.grants", &id.to_string()).await;
+        }
+        return Err(error);
+    }
+    let mut seen = HashSet::new();
+    for grant in &input.grants {
+        if !matches!(grant.access.as_str(), "view" | "edit") {
+            return Err(Error::invalid("授权级别只能是查看或编辑"));
+        }
+        if !seen.insert(grant.membership_id) {
+            return Err(Error::invalid("同一成员只能有一条授权"));
+        }
+        let active: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT FROM memberships WHERE id=$1 AND active)")
+                .bind(grant.membership_id)
+                .fetch_one(&mut *a.tx)
+                .await?;
+        if !active {
+            return Err(Error::invalid("被授权成员不存在或已停用"));
+        }
+    }
+    sqlx::query("DELETE FROM knowledge_base_grants WHERE knowledge_base_id=$1")
+        .bind(id)
+        .execute(&mut *a.tx)
+        .await?;
+    for grant in &input.grants {
+        sqlx::query(
+            "INSERT INTO knowledge_base_grants(tenant_id,knowledge_base_id,membership_id,access)
+             VALUES(current_tenant(),$1,$2,$3)",
+        )
+        .bind(id)
+        .bind(grant.membership_id)
+        .bind(&grant.access)
+        .execute(&mut *a.tx)
+        .await?;
+    }
+    a.finish("knowledge.grants", format!("{id} {}", input.grants.len()))
+        .await
 }
 
 #[derive(Serialize, ToSchema, FromRow)]
@@ -224,7 +429,12 @@ fn split_chunks(content: &str) -> Vec<String> {
     chunks
 }
 
-async fn insert_chunks(tx: &mut Tx, document_id: Uuid, version: i32, content: &str) -> Result<i64> {
+pub(super) async fn insert_chunks(
+    tx: &mut Tx,
+    document_id: Uuid,
+    version: i32,
+    content: &str,
+) -> Result<i64> {
     let chunks = split_chunks(content);
     for (position, chunk) in chunks.iter().enumerate() {
         sqlx::query(
@@ -283,25 +493,8 @@ async fn document_create(
     } else {
         content_type
     };
-    let document_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO documents(tenant_id,knowledge_base_id,name,content_type,content,version,created_by)
-         VALUES(current_tenant(),$1,$2,$3,$4,1,$5) RETURNING id",
-    )
-    .bind(id)
-    .bind(name)
-    .bind(content_type)
-    .bind(&input.content)
-    .bind(a.member)
-    .fetch_one(&mut *a.tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO document_versions(tenant_id,document_id,version,content)
-         VALUES(current_tenant(),$1,1,$2)",
-    )
-    .bind(document_id)
-    .bind(&input.content)
-    .execute(&mut *a.tx)
-    .await?;
+    let document_id =
+        create_document(&mut a.tx, id, name, content_type, &input.content, a.member).await?;
     let chunk_count = insert_chunks(&mut a.tx, document_id, 1, &input.content).await?;
     let request_id = a
         .finish_id("knowledge.document", format!("{id}/{document_id} v1"))
@@ -375,34 +568,7 @@ async fn document_version_create(
     if input.content.trim().is_empty() || input.content.len() > 2 * 1024 * 1024 {
         return Err(Error::invalid("文档内容不能为空且不能超过 2MB"));
     }
-    let current: Option<i32> = sqlx::query_scalar(
-        "SELECT version FROM documents WHERE id=$1 AND knowledge_base_id=$2 FOR UPDATE",
-    )
-    .bind(document_id)
-    .bind(id)
-    .fetch_optional(&mut *a.tx)
-    .await?;
-    let Some(version) = current else {
-        return Err(Error::new(StatusCode::NOT_FOUND, "not_found", "文档不存在"));
-    };
-    let next = version + 1;
-    sqlx::query(
-        "INSERT INTO document_versions(tenant_id,document_id,version,content)
-         VALUES(current_tenant(),$1,$2,$3)",
-    )
-    .bind(document_id)
-    .bind(next)
-    .bind(&input.content)
-    .execute(&mut *a.tx)
-    .await?;
-    sqlx::query(
-        "UPDATE documents SET content=$1,version=$2,status='indexed',updated_at=now() WHERE id=$3",
-    )
-    .bind(&input.content)
-    .bind(next)
-    .bind(document_id)
-    .execute(&mut *a.tx)
-    .await?;
+    let next = revise_document(&mut a.tx, id, document_id, None, &input.content).await?;
     let chunk_count = insert_chunks(&mut a.tx, document_id, next, &input.content).await?;
     let request_id = a
         .finish_id("knowledge.version", format!("{id}/{document_id} v{next}"))
@@ -544,4 +710,39 @@ async fn knowledge_query(
         hits,
         query: query.to_owned(),
     }))
+}
+
+pub(super) async fn create_document(
+    tx: &mut Tx,
+    base: Uuid,
+    name: &str,
+    kind: &str,
+    content: &str,
+    member: Uuid,
+) -> Result<Uuid> {
+    let id=sqlx::query_scalar("INSERT INTO documents(tenant_id,knowledge_base_id,name,content_type,content,version,created_by)
+         VALUES(current_tenant(),$1,$2,$3,$4,1,$5) RETURNING id")
+    .bind(base).bind(name).bind(kind).bind(content).bind(member).fetch_one(&mut **tx).await?;
+    save_version(tx, id, 1, content).await?;
+    Ok(id)
+}
+
+pub(super) async fn revise_document(
+    tx: &mut Tx,
+    base: Uuid,
+    id: Uuid,
+    name: Option<&str>,
+    content: &str,
+) -> Result<i32> {
+    let version=sqlx::query_scalar("UPDATE documents SET name=COALESCE($3,name),content=$4,version=version+1,status='indexed',updated_at=now()
+   WHERE id=$1 AND knowledge_base_id=$2 RETURNING version").bind(id).bind(base).bind(name).bind(content)
+    .fetch_optional(&mut **tx).await?.ok_or_else(||Error::new(StatusCode::NOT_FOUND,"not_found","知识文档不存在"))?;
+    save_version(tx, id, version, content).await?;
+    Ok(version)
+}
+
+async fn save_version(tx: &mut Tx, id: Uuid, version: i32, content: &str) -> Result<()> {
+    sqlx::query("INSERT INTO document_versions(tenant_id,document_id,version,content) VALUES(current_tenant(),$1,$2,$3)")
+    .bind(id).bind(version).bind(content).execute(&mut **tx).await?;
+    Ok(())
 }

@@ -1,3 +1,4 @@
+use crate::modules::jobs;
 use serde_json::{Value, json};
 use sqlx::postgres::PgPool;
 use std::env;
@@ -10,7 +11,7 @@ async fn set_tenant(
     tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
     tenant: Uuid,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("SELECT set_config('nexora.tenant_id',$1,true)")
+    sqlx::query("SELECT set_config('nexora.tenant_id',$1,true),pg_advisory_xact_lock_shared(824617289045617293)")
         .bind(tenant.to_string())
         .execute(&mut **tx)
         .await?;
@@ -23,6 +24,7 @@ pub struct LeasedJob {
     pub kind: String,
     pub payload: Value,
     pub lease_token: Uuid,
+    pub attempt: i32,
     pub pool_kind: String,
     pub quota_cpu: f64,
     pub quota_memory_mb: i32,
@@ -34,6 +36,15 @@ pub async fn lease(
     pool: &PgPool,
     tenant: Uuid,
     runner_id: Uuid,
+) -> Result<Option<LeasedJob>, sqlx::Error> {
+    lease_next(pool, tenant, runner_id, false).await
+}
+
+async fn lease_next(
+    pool: &PgPool,
+    tenant: Uuid,
+    runner_id: Uuid,
+    simulation: bool,
 ) -> Result<Option<LeasedJob>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant).await?;
@@ -71,30 +82,32 @@ pub async fn lease(
         tx.commit().await?;
         return Ok(None);
     }
-    let job: Option<(Uuid, String, Value)> = sqlx::query_as(
-        "SELECT id,kind,payload FROM jobs WHERE pool_id=$1 AND status='queued'
-         ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED",
+    let job: Option<(Uuid, String, Value, i32)> = sqlx::query_as(
+        "SELECT j.id,j.kind,j.payload,j.attempts FROM jobs j
+         WHERE j.pool_id=$1 AND j.status='queued'
+           AND (NOT $2 OR j.kind IN ('agent_tool','shell'))
+           AND (j.kind<>'deployment' OR EXISTS(
+             SELECT 1 FROM deployments d
+             WHERE d.tenant_id=j.tenant_id AND d.id::text=j.payload->>'deployment_id'
+               AND d.status='running' AND d.execution_job_id=j.id
+               AND d.execution_attempt=j.attempts+1
+               AND j.created_at + COALESCE((j.payload->>'timeout_seconds')::int,300)
+                 * interval '1 second' > now()))
+         ORDER BY j.created_at,j.id LIMIT 1 FOR UPDATE OF j SKIP LOCKED",
     )
     .bind(pool_id)
+    .bind(simulation)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((job_id, job_kind, payload)) = job else {
+    let Some((job_id, job_kind, payload, attempts)) = job else {
         tx.commit().await?;
         return Ok(None);
     };
     let token = Uuid::new_v4();
-    let leased = sqlx::query(
-        "UPDATE jobs SET status='leased',runner_id=$1,attempts=attempts+1,lease_token=$2,
-           lease_expires_at=now() + interval '30 seconds',started_at=COALESCE(started_at,now()),updated_at=now()
-         WHERE id=$3 AND status='queued'",
-    )
-    .bind(runner_id)
-    .bind(token)
-    .bind(job_id)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if leased == 0 {
+    if jobs::claim(&mut tx, job_id, runner_id, token)
+        .await?
+        .is_none()
+    {
         tx.commit().await?;
         return Ok(None);
     }
@@ -109,6 +122,7 @@ pub async fn lease(
         kind: job_kind,
         payload,
         lease_token: token,
+        attempt: attempts + 1,
         pool_kind: kind,
         quota_cpu,
         quota_memory_mb,
@@ -124,17 +138,11 @@ pub async fn heartbeat(
 ) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant).await?;
-    let updated = sqlx::query(
-        "UPDATE jobs SET lease_expires_at=now() + interval '30 seconds',updated_at=now()
-         WHERE id=$1 AND runner_id=$2 AND lease_token=$3 AND status IN ('leased','running')
-           AND lease_expires_at > now()",
-    )
-    .bind(job_id)
-    .bind(runner_id)
-    .bind(lease_token)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
+    let updated = u64::from(
+        jobs::heartbeat(&mut tx, job_id, runner_id, lease_token)
+            .await?
+            .is_some(),
+    );
     tx.commit().await?;
     Ok(updated > 0)
 }
@@ -149,19 +157,29 @@ pub async fn complete(
 ) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant).await?;
-    let updated = sqlx::query(
-        "UPDATE jobs SET status='completed',result=$1,error=NULL,lease_token=NULL,
-           lease_expires_at=NULL,completed_at=now(),updated_at=now()
-         WHERE id=$2 AND runner_id=$3 AND lease_token=$4 AND status IN ('leased','running')
+    let current: Option<(Value, i32)> = sqlx::query_as(
+        "SELECT payload,attempts FROM jobs
+         WHERE id=$1 AND runner_id=$2 AND lease_token=$3 AND status IN ('leased','running')
            AND lease_expires_at > now()",
     )
-    .bind(result)
     .bind(job_id)
     .bind(runner_id)
     .bind(lease_token)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
+    .fetch_optional(&mut *tx)
+    .await?;
+    let result = if let Some((payload, attempt)) = current {
+        attest_receipt(runner_id, job_id, attempt, &payload, result)
+            .map_err(sqlx::Error::Protocol)?
+    } else {
+        // Preserve idempotent / stale-receipt behavior: the guarded update below
+        // rejects it without requiring a receipt from an expired execution.
+        result
+    };
+    let updated = u64::from(
+        jobs::complete(&mut tx, job_id, runner_id, lease_token, &result, None)
+            .await?
+            .is_some(),
+    );
     sqlx::query(
         "INSERT INTO job_logs(tenant_id,job_id,level,message) VALUES(current_tenant(),$1,$2,$3)",
     )
@@ -188,19 +206,11 @@ pub async fn fail(
 ) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     set_tenant(&mut tx, tenant).await?;
-    let updated = sqlx::query(
-        "UPDATE jobs SET status='failed',error=$1,lease_token=NULL,lease_expires_at=NULL,
-           completed_at=now(),updated_at=now()
-         WHERE id=$2 AND runner_id=$3 AND lease_token=$4 AND status IN ('leased','running')
-           AND lease_expires_at > now()",
-    )
-    .bind(error)
-    .bind(job_id)
-    .bind(runner_id)
-    .bind(lease_token)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
+    let updated = u64::from(
+        jobs::fail(&mut tx, job_id, runner_id, lease_token, error)
+            .await?
+            .is_some(),
+    );
     if updated > 0 {
         sqlx::query(
             "INSERT INTO job_logs(tenant_id,job_id,level,message) VALUES(current_tenant(),$1,'error',$2)",
@@ -212,6 +222,70 @@ pub async fn fail(
     }
     tx.commit().await?;
     Ok(updated > 0)
+}
+
+/// Resolve deployment variables only after a valid lease. Values stay in the
+/// runner's memory and are never written back to the durable job payload.
+pub async fn inject_deployment_secrets(
+    pool: &PgPool,
+    tenant: Uuid,
+    git_root: &std::path::Path,
+    runner_id: Uuid,
+    adapter: &str,
+    job: &mut LeasedJob,
+) -> Result<(), String> {
+    if job.kind != "deployment" {
+        return Ok(());
+    }
+    if adapter != "docker" {
+        return Err("包含环境变量的部署目前仅支持 Docker 执行适配器".to_owned());
+    }
+    let deployment_id = job
+        .payload
+        .get("deployment_id")
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or_else(|| "部署任务缺少目标标识".to_owned())?;
+    let key = crate::modules::deploy::secret_key_at(git_root)
+        .map_err(|_| "无法读取部署环境密钥".to_owned())?;
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    set_tenant(&mut tx, tenant)
+        .await
+        .map_err(|error| error.to_string())?;
+    let variables: Vec<(String, String)> = sqlx::query_as(
+        "SELECT v.key,
+           CASE WHEN v.secret THEN pgp_sym_decrypt(v.encrypted_value,$5) ELSE v.value END
+         FROM jobs j
+         JOIN deployments d ON d.tenant_id=j.tenant_id AND d.execution_job_id=j.id
+           AND d.execution_attempt=j.attempts AND d.status='running'
+         JOIN environment_variables v ON v.tenant_id=d.tenant_id AND v.environment_id=d.environment_id
+         WHERE j.tenant_id=current_tenant() AND j.id=$1 AND j.lease_token=$2
+           AND j.runner_id=$3 AND j.status IN ('leased','running')
+           AND d.id=$4
+         ORDER BY v.key",
+    )
+    .bind(job.id)
+    .bind(job.lease_token)
+    .bind(runner_id)
+    .bind(deployment_id)
+    .bind(key)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    let payload = job
+        .payload
+        .as_object_mut()
+        .ok_or_else(|| "部署任务载荷必须是 JSON 对象".to_owned())?;
+    let env = payload
+        .entry("env")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| "部署环境变量格式无效".to_owned())?;
+    for (key, value) in variables {
+        env.insert(key, Value::String(value));
+    }
+    Ok(())
 }
 
 pub fn simulate(job: &LeasedJob) -> Result<Value, String> {
@@ -232,6 +306,50 @@ pub fn simulate(job: &LeasedJob) -> Result<Value, String> {
     }))
 }
 
+fn attest_receipt(
+    runner_id: Uuid,
+    job_id: Uuid,
+    attempt: i32,
+    payload: &Value,
+    mut result: Value,
+) -> Result<Value, String> {
+    let object = result
+        .as_object_mut()
+        .ok_or_else(|| "执行结果必须是 JSON 对象".to_owned())?;
+    if object
+        .get("adapter")
+        .and_then(Value::as_str)
+        .is_none_or(|adapter| adapter.trim().is_empty() || adapter == "simulate")
+    {
+        return Err("执行结果缺少真实适配器身份".to_owned());
+    }
+    if object.get("exit_code").and_then(Value::as_i64).is_none() {
+        return Err("执行结果缺少退出码".to_owned());
+    }
+    object.insert("runner_id".into(), json!(runner_id));
+    object.insert("job_id".into(), json!(job_id));
+    object.insert("attempt".into(), json!(attempt));
+    for key in [
+        "deployment_id",
+        "deployment_attempt",
+        "environment_sequence",
+        "commit_oid",
+        "pipeline_job_id",
+        "pipeline_run_id",
+    ] {
+        if let Some(value) = payload.get(key) {
+            object.insert(key.to_owned(), value.clone());
+        }
+    }
+    Ok(result)
+}
+
+/// Bind a real adapter result to the leased job, runner, attempt and immutable
+/// business target. Simulated receipts intentionally never pass through here.
+pub fn attest_result(job: &LeasedJob, runner_id: Uuid, result: Value) -> Result<Value, String> {
+    attest_receipt(runner_id, job.id, job.attempt, &job.payload, result)
+}
+
 fn job_command(payload: &Value) -> Vec<String> {
     if let Some(Value::Array(items)) = payload.get("command") {
         return items
@@ -250,6 +368,44 @@ fn job_command(payload: &Value) -> Vec<String> {
     vec!["true".into()]
 }
 
+fn runner_host_workspace(workspace: &str) -> String {
+    let container_root =
+        std::env::var("NEXORA_EXECUTION_ROOT").or_else(|_| std::env::var("NEXORA_GIT_ROOT"));
+    let host_root = std::env::var("NEXORA_RUNNER_HOST_EXECUTION_ROOT")
+        .or_else(|_| std::env::var("NEXORA_RUNNER_HOST_GIT_ROOT"));
+    let (Ok(container_root), Ok(host_root)) = (container_root, host_root) else {
+        return workspace.to_owned();
+    };
+    let container_root = container_root.trim_end_matches('/');
+    let host_root = host_root.trim_end_matches('/');
+    if container_root.is_empty() || host_root.is_empty() {
+        return workspace.to_owned();
+    }
+    if workspace == container_root {
+        return host_root.to_owned();
+    }
+    workspace
+        .strip_prefix(&format!("{container_root}/"))
+        .map(|suffix| format!("{host_root}/{suffix}"))
+        .unwrap_or_else(|| workspace.to_owned())
+}
+
+fn redact_job_output(job: &LeasedJob, mut text: String) -> String {
+    if job.kind != "deployment" {
+        return text;
+    }
+    if let Some(envs) = job.payload.get("env").and_then(Value::as_object) {
+        for value in envs
+            .values()
+            .filter_map(Value::as_str)
+            .filter(|value| !value.is_empty())
+        {
+            text = text.replace(value, "[已脱敏]");
+        }
+    }
+    text
+}
+
 pub async fn execute_docker(job: &LeasedJob) -> Result<Value, String> {
     let image = job
         .payload
@@ -262,7 +418,7 @@ pub async fn execute_docker(job: &LeasedJob) -> Result<Value, String> {
         .get("timeout_seconds")
         .and_then(Value::as_u64)
         .unwrap_or(30)
-        .clamp(1, 300);
+        .clamp(1, 86_400);
     let container = format!("nexora-job-{}", job.id.simple());
     let mut command = Command::new("docker");
     command
@@ -272,6 +428,10 @@ pub async fn execute_docker(job: &LeasedJob) -> Result<Value, String> {
         .arg(&container)
         .arg("--network")
         .arg("none")
+        .arg("--cap-drop")
+        .arg("ALL")
+        .arg("--security-opt")
+        .arg("no-new-privileges")
         .arg("--pids-limit")
         .arg("128");
     if job.quota_memory_mb > 0 {
@@ -281,6 +441,32 @@ pub async fn execute_docker(job: &LeasedJob) -> Result<Value, String> {
     }
     if job.quota_cpu > 0.0 {
         command.arg("--cpus").arg(format!("{:.2}", job.quota_cpu));
+    }
+    if let Some(workspace) = job
+        .payload
+        .get("workspace")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+    {
+        let target = job
+            .payload
+            .get("workspace_target")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty() && value.starts_with('/'))
+            .unwrap_or("/workspace");
+        let workspace = runner_host_workspace(workspace);
+        command
+            .arg("--volume")
+            .arg(format!("{workspace}:{target}"))
+            .arg("--workdir")
+            .arg(target);
+    }
+    if let Some(envs) = job.payload.get("env").and_then(Value::as_object) {
+        for (key, value) in envs {
+            if let Some(value) = value.as_str() {
+                command.arg("--env").arg(format!("{key}={value}"));
+            }
+        }
     }
     command
         .arg(image)
@@ -307,8 +493,8 @@ pub async fn execute_docker(job: &LeasedJob) -> Result<Value, String> {
             return Err("任务执行超时".to_owned());
         }
     };
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    let stdout = redact_job_output(job, String::from_utf8_lossy(&output.stdout).to_string());
+    let stderr = redact_job_output(job, String::from_utf8_lossy(&output.stderr).to_string());
     let exit_code = output.status.code().unwrap_or(-1);
     if !output.status.success() {
         return Err(format!("容器退出状态 {exit_code}：{}", stderr.trim()));
@@ -563,12 +749,23 @@ pub async fn tick(
     tenant: Uuid,
     runner_id: Uuid,
 ) -> Result<Option<Uuid>, sqlx::Error> {
-    let Some(job) = lease(pool, tenant, runner_id).await? else {
+    let Some(job) = lease_next(pool, tenant, runner_id, true).await? else {
         return Ok(None);
     };
     match simulate(&job) {
         Ok(result) => {
-            complete(pool, tenant, runner_id, job.id, job.lease_token, result).await?;
+            // Simulation is restricted at lease time to generic jobs. It cannot
+            // issue production receipts or consume deployment and CI jobs.
+            let mut tx = pool.begin().await?;
+            set_tenant(&mut tx, tenant).await?;
+            if jobs::complete(&mut tx, job.id, runner_id, job.lease_token, &result, None)
+                .await?
+                .is_some()
+            {
+                sqlx::query("INSERT INTO job_logs(tenant_id,job_id,message) VALUES(current_tenant(),$1,'模拟执行节点回传结果')")
+                    .bind(job.id).execute(&mut *tx).await?;
+            }
+            tx.commit().await?;
         }
         Err(error) => {
             fail(pool, tenant, runner_id, job.id, job.lease_token, &error).await?;

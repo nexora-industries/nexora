@@ -17,6 +17,9 @@
     .sky-twinkle {
       animation: sky-twinkle 4.8s ease-in-out infinite;
     }
+    .login-card-shooting-star {
+      animation: login-card-shooting 10s ease-in-out 1.2s infinite;
+    }
     .sky-dial {
       transform-origin: 300px 185px;
       animation: sky-turn 160s linear infinite;
@@ -52,6 +55,23 @@
     .sky-reticle {
       animation: sky-turn 26s linear reverse infinite;
     }
+  }
+}
+
+@keyframes login-card-shooting {
+  0%,
+  12% {
+    opacity: 0;
+    transform: translate3d(-70px, 30px, 0) rotate(-24deg);
+  }
+  18%,
+  32% {
+    opacity: 0.72;
+  }
+  48%,
+  100% {
+    opacity: 0;
+    transform: translate3d(480px, -170px, 0) rotate(-24deg);
   }
 }
 

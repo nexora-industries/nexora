@@ -46,6 +46,79 @@ fn non_negative(value: f64, message: &'static str) -> Result<f64> {
     Ok(value)
 }
 
+/// 资源成本由资源维护者按每个资源池独立设置，写入带生效区间的版本化费率。
+/// `/costs/settings` 只负责人工角色等费率，不再重复配置资源成本。
+async fn set_resource_cost(
+    tx: &mut Tx,
+    pool_id: Uuid,
+    pool_name: &str,
+    member: Uuid,
+    price: f64,
+    currency: &str,
+    unit: &str,
+) -> Result<()> {
+    let price = non_negative(price, "资源成本不能为负数")?;
+    let currency = currency.trim().to_uppercase();
+    if currency.len() != 3 || !currency.chars().all(|c| c.is_ascii_uppercase()) {
+        return Err(Error::invalid("资源成本币种应为三个大写字母"));
+    }
+    let unit = unit.trim();
+    let unit = if unit.is_empty() { "小时" } else { unit };
+    if unit.chars().count() > 40 {
+        return Err(Error::invalid("资源成本单位最多 40 个字符"));
+    }
+    let latest: Option<(Uuid, f64, String, String)> = sqlx::query_as(
+        "SELECT id,price::float8,currency,unit FROM cost_rates
+         WHERE kind='resource' AND rate_key=$1 ORDER BY effective_from DESC,version DESC LIMIT 1",
+    )
+    .bind(pool_id.to_string())
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((_, latest_price, latest_currency, latest_unit)) = &latest
+        && (*latest_price - price).abs() < 0.000001
+        && latest_currency == &currency
+        && latest_unit == unit
+    {
+        return Ok(());
+    }
+    let now = Utc::now();
+    if let Some((latest_id, _, _, _)) = &latest {
+        sqlx::query(
+            "UPDATE cost_rates SET effective_to=$2
+             WHERE id=$1 AND (effective_to IS NULL OR effective_to>$2)",
+        )
+        .bind(latest_id)
+        .bind(now)
+        .execute(&mut **tx)
+        .await?;
+    }
+    let version: i32 = sqlx::query_scalar(
+        "SELECT COALESCE(max(version),0)+1 FROM cost_rates WHERE kind='resource' AND rate_key=$1",
+    )
+    .bind(pool_id.to_string())
+    .fetch_one(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO cost_rates(tenant_id,kind,rate_key,name,unit,currency,price,effective_from,effective_to,version,note,created_by)
+         VALUES(current_tenant(),'resource',$1,$2,$3,$4,$5::numeric,$6,NULL,$7,'由资源与节点页面按资源设置',$8)",
+    )
+    .bind(pool_id.to_string())
+    .bind(format!("{pool_name} · 资源成本"))
+    .bind(unit)
+    .bind(&currency)
+    .bind(round_money(price))
+    .bind(now)
+    .bind(version)
+    .bind(member)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+fn round_money(value: f64) -> String {
+    format!("{value:.6}")
+}
+
 type PoolRowTuple = (
     String,
     String,
@@ -77,6 +150,10 @@ struct PoolSummary {
     runner_count: i64,
     queued_jobs: i64,
     active_jobs: i64,
+    cost_price: Option<f64>,
+    cost_currency: Option<String>,
+    cost_unit: Option<String>,
+    cost_effective_from: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -91,8 +168,15 @@ async fn resource_pools(mut a: Auth) -> Result<Json<Vec<PoolSummary>>> {
                (SELECT count(*) FROM runners r WHERE r.pool_id=p.id) runner_count,
                (SELECT count(*) FROM jobs j WHERE j.pool_id=p.id AND j.status='queued') queued_jobs,
                (SELECT count(*) FROM jobs j WHERE j.pool_id=p.id AND j.status IN ('leased','running')) active_jobs,
-               p.created_at,p.updated_at
-             FROM resource_pools p ORDER BY p.name",
+               rc.price AS cost_price,rc.currency AS cost_currency,rc.unit AS cost_unit,
+               rc.effective_from AS cost_effective_from,p.created_at,p.updated_at
+             FROM resource_pools p
+             LEFT JOIN LATERAL (
+               SELECT cr.price::float8 AS price,cr.currency,cr.unit,cr.effective_from
+               FROM cost_rates cr WHERE cr.kind='resource' AND cr.rate_key=p.id::text
+               ORDER BY cr.effective_from DESC,cr.version DESC LIMIT 1
+             ) rc ON true
+             ORDER BY p.name",
         )
         .fetch_all(&mut *a.tx)
         .await?,
@@ -117,6 +201,12 @@ struct PoolInput {
     quota_disk_mb: Option<i32>,
     #[serde(default)]
     max_concurrent: Option<i32>,
+    #[serde(default)]
+    cost_price: Option<f64>,
+    #[serde(default)]
+    cost_currency: Option<String>,
+    #[serde(default)]
+    cost_unit: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -153,6 +243,18 @@ async fn pool_create(mut a: Auth, Json(input): Json<PoolInput>) -> Result<Json<P
     .bind(max_concurrent)
     .fetch_one(&mut *a.tx)
     .await?;
+    if let Some(price) = input.cost_price {
+        set_resource_cost(
+            &mut a.tx,
+            id,
+            name,
+            a.member,
+            price,
+            input.cost_currency.as_deref().unwrap_or("CNY"),
+            input.cost_unit.as_deref().unwrap_or("小时"),
+        )
+        .await?;
+    }
     let request_id = a.finish_id("resources.pool.create", id).await?;
     Ok(Json(PoolMutation {
         request_id,
@@ -172,6 +274,9 @@ struct PoolPatch {
     quota_disk_mb: Option<i32>,
     max_concurrent: Option<i32>,
     active: Option<bool>,
+    cost_price: Option<f64>,
+    cost_currency: Option<String>,
+    cost_unit: Option<String>,
 }
 
 #[utoipa::path(patch,path="/resource-pools/{id}",request_body=PoolPatch,responses((status=200,body=Change),(status=403),(status=404),(status=422)))]
@@ -234,6 +339,18 @@ async fn pool_update(
     .bind(id)
     .execute(&mut *a.tx)
     .await?;
+    if let Some(price) = input.cost_price {
+        set_resource_cost(
+            &mut a.tx,
+            id,
+            &name,
+            a.member,
+            price,
+            input.cost_currency.as_deref().unwrap_or("CNY"),
+            input.cost_unit.as_deref().unwrap_or("小时"),
+        )
+        .await?;
+    }
     a.finish("resources.pool.update", id).await
 }
 
@@ -414,6 +531,23 @@ struct JobSummary {
     completed_at: Option<DateTime<Utc>>,
 }
 
+fn sanitize_job(mut job: JobSummary) -> JobSummary {
+    if job.kind == "deployment" {
+        if let Some(payload) = job.payload.as_object_mut() {
+            payload.remove("env");
+        }
+        if let Some(result) = job.result.as_mut().and_then(Value::as_object_mut) {
+            for key in ["stdout", "stderr", "logs"] {
+                result.remove(key);
+            }
+        }
+        if job.error.is_some() {
+            job.error = Some("部署执行未成功，请在部署记录中查看已脱敏日志".to_owned());
+        }
+    }
+    job
+}
+
 async fn job_by_id(tx: &mut Tx, id: Uuid) -> Result<Option<JobSummary>> {
     Ok(sqlx::query_as(
         "SELECT j.id,j.project_id,j.pool_id,j.runner_id,r.name runner_name,j.kind,j.status,
@@ -423,30 +557,8 @@ async fn job_by_id(tx: &mut Tx, id: Uuid) -> Result<Option<JobSummary>> {
     )
     .bind(id)
     .fetch_optional(&mut **tx)
-    .await?)
-}
-
-async fn expire_jobs(tx: &mut Tx, pool_id: Uuid) -> Result<()> {
-    let expired: Vec<Uuid> = sqlx::query_scalar(
-        "UPDATE jobs SET status='uncertain',
-           error=COALESCE(error,'租约过期，结果待核对'),lease_token=NULL,lease_expires_at=NULL,updated_at=now()
-         WHERE pool_id=$1 AND status IN ('leased','running')
-           AND lease_expires_at IS NOT NULL AND lease_expires_at < now()
-         RETURNING id",
-    )
-    .bind(pool_id)
-    .fetch_all(&mut **tx)
-    .await?;
-    for id in expired {
-        sqlx::query(
-            "INSERT INTO job_logs(tenant_id,job_id,level,message)
-             VALUES(current_tenant(),$1,'warn','租约过期，任务标记为待核对')",
-        )
-        .bind(id)
-        .execute(&mut **tx)
-        .await?;
-    }
-    Ok(())
+    .await?
+    .map(sanitize_job))
 }
 
 #[utoipa::path(get,path="/resource-pools/{id}/jobs",responses((status=200,body=[JobSummary]),(status=403),(status=404)))]
@@ -463,9 +575,9 @@ async fn jobs(mut a: Auth, Path(id): Path<Uuid>) -> Result<Json<Vec<JobSummary>>
             "资源池不存在",
         ));
     }
-    expire_jobs(&mut a.tx, id).await?;
+    super::jobs::expire(&mut a.tx, Some(id)).await?;
     Ok(Json(
-        sqlx::query_as(
+        sqlx::query_as::<_, JobSummary>(
             "SELECT j.id,j.project_id,j.pool_id,j.runner_id,r.name runner_name,j.kind,j.status,
                j.payload,j.result,j.attempts,j.max_attempts,j.lease_expires_at,j.receipt_key,j.error,
                j.created_at,j.updated_at,j.started_at,j.completed_at
@@ -474,7 +586,10 @@ async fn jobs(mut a: Auth, Path(id): Path<Uuid>) -> Result<Json<Vec<JobSummary>>
         )
         .bind(id)
         .fetch_all(&mut *a.tx)
-        .await?,
+        .await?
+        .into_iter()
+        .map(sanitize_job)
+        .collect::<Vec<_>>(),
     ))
 }
 
@@ -529,16 +644,14 @@ async fn job_create(
     if !(1..=10).contains(&max_attempts) {
         return Err(Error::invalid("最大尝试次数应为 1 到 10"));
     }
-    let job_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO jobs(tenant_id,project_id,pool_id,kind,payload,max_attempts)
-         VALUES(current_tenant(),$1,$2,$3,$4,$5) RETURNING id",
+    let job_id: Uuid = super::jobs::enqueue(
+        &mut a.tx,
+        input.project_id,
+        id,
+        kind,
+        &payload,
+        max_attempts,
     )
-    .bind(input.project_id)
-    .bind(id)
-    .bind(kind)
-    .bind(payload)
-    .bind(max_attempts)
-    .fetch_one(&mut *a.tx)
     .await?;
     sqlx::query(
         "INSERT INTO job_logs(tenant_id,job_id,message) VALUES(current_tenant(),$1,'任务进入执行队列')",
@@ -581,7 +694,7 @@ async fn job_lease(
             "执行任务不存在",
         ));
     };
-    expire_jobs(&mut a.tx, pool_id).await?;
+    super::jobs::expire(&mut a.tx, Some(pool_id)).await?;
     let pool: Option<(bool, i32)> =
         sqlx::query_as("SELECT active,max_concurrent FROM resource_pools WHERE id=$1 FOR UPDATE")
             .bind(pool_id)
@@ -627,16 +740,8 @@ async fn job_lease(
         ));
     }
     let token = Uuid::new_v4();
-    let lease_expires_at: Option<DateTime<Utc>> = sqlx::query_scalar(
-        "UPDATE jobs SET status='leased',runner_id=$1,attempts=attempts+1,lease_token=$2,
-           lease_expires_at=now() + interval '30 seconds',started_at=COALESCE(started_at,now()),updated_at=now()
-         WHERE id=$3 AND status='queued' RETURNING lease_expires_at",
-    )
-    .bind(input.runner_id)
-    .bind(token)
-    .bind(id)
-    .fetch_optional(&mut *a.tx)
-    .await?;
+    let lease_expires_at: Option<DateTime<Utc>> =
+        super::jobs::claim(&mut a.tx, id, input.runner_id, token).await?;
     let Some(lease_expires_at) = lease_expires_at else {
         return Err(Error::new(
             StatusCode::CONFLICT,
@@ -693,17 +798,9 @@ async fn job_heartbeat(
             "执行任务不存在",
         ));
     };
-    expire_jobs(&mut a.tx, pool_id).await?;
-    let lease_expires_at: Option<DateTime<Utc>> = sqlx::query_scalar(
-        "UPDATE jobs SET lease_expires_at=now() + interval '30 seconds',updated_at=now()
-         WHERE id=$1 AND runner_id=$2 AND lease_token=$3 AND status IN ('leased','running')
-           AND lease_expires_at > now() RETURNING lease_expires_at",
-    )
-    .bind(id)
-    .bind(input.runner_id)
-    .bind(input.lease_token)
-    .fetch_optional(&mut *a.tx)
-    .await?;
+    super::jobs::expire(&mut a.tx, Some(pool_id)).await?;
+    let lease_expires_at: Option<DateTime<Utc>> =
+        super::jobs::heartbeat(&mut a.tx, id, input.runner_id, input.lease_token).await?;
     let Some(lease_expires_at) = lease_expires_at else {
         return Err(Error::new(
             StatusCode::CONFLICT,
@@ -767,19 +864,15 @@ async fn job_complete(
     if receipt_key.is_some_and(|key| key.chars().count() > 200) {
         return Err(Error::invalid("回执标识不能超过 200 个字符"));
     }
-    expire_jobs(&mut a.tx, pool_id).await?;
-    let updated: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE jobs SET status='completed',result=$1,receipt_key=COALESCE($2,receipt_key),error=NULL,
-           lease_token=NULL,lease_expires_at=NULL,completed_at=now(),updated_at=now()
-         WHERE id=$3 AND runner_id=$4 AND lease_token=$5 AND status IN ('leased','running')
-           AND lease_expires_at > now() RETURNING id",
+    super::jobs::expire(&mut a.tx, Some(pool_id)).await?;
+    let updated: Option<Uuid> = super::jobs::complete(
+        &mut a.tx,
+        id,
+        input.runner_id,
+        input.lease_token,
+        &input.result,
+        receipt_key,
     )
-    .bind(&input.result)
-    .bind(receipt_key)
-    .bind(id)
-    .bind(input.runner_id)
-    .bind(input.lease_token)
-    .fetch_optional(&mut *a.tx)
     .await?;
     if updated.is_none() {
         return Err(Error::new(
@@ -832,23 +925,13 @@ async fn job_fail(
             "执行任务不存在",
         ));
     };
-    expire_jobs(&mut a.tx, pool_id).await?;
+    super::jobs::expire(&mut a.tx, Some(pool_id)).await?;
     let error = input.error.trim();
     if error.is_empty() || error.chars().count() > 500 {
         return Err(Error::invalid("失败原因应为 1 到 500 个字符"));
     }
-    let updated: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE jobs SET status='failed',error=$1,lease_token=NULL,lease_expires_at=NULL,
-           completed_at=now(),updated_at=now()
-         WHERE id=$2 AND runner_id=$3 AND lease_token=$4 AND status IN ('leased','running')
-           AND lease_expires_at > now() RETURNING id",
-    )
-    .bind(error)
-    .bind(id)
-    .bind(input.runner_id)
-    .bind(input.lease_token)
-    .fetch_optional(&mut *a.tx)
-    .await?;
+    let updated: Option<Uuid> =
+        super::jobs::fail(&mut a.tx, id, input.runner_id, input.lease_token, error).await?;
     if updated.is_none() {
         return Err(Error::new(
             StatusCode::CONFLICT,
@@ -884,15 +967,8 @@ async fn job_cancel(mut a: Auth, Path(id): Path<Uuid>) -> Result<Json<JobActionR
             "执行任务不存在",
         ));
     };
-    expire_jobs(&mut a.tx, pool_id).await?;
-    let updated: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE jobs SET status='cancelled',error='已取消',lease_token=NULL,lease_expires_at=NULL,
-           completed_at=now(),updated_at=now()
-         WHERE id=$1 AND status IN ('queued','leased','running') RETURNING id",
-    )
-    .bind(id)
-    .fetch_optional(&mut *a.tx)
-    .await?;
+    super::jobs::expire(&mut a.tx, Some(pool_id)).await?;
+    let updated: Option<Uuid> = super::jobs::cancel(&mut a.tx, id).await?;
     if updated.is_none() {
         return Err(Error::new(
             StatusCode::CONFLICT,
@@ -940,13 +1016,13 @@ async fn job_retry(
             "执行任务不存在",
         ));
     };
-    expire_jobs(&mut a.tx, pool_id).await?;
-    let job: Option<(String, i32, i32)> =
-        sqlx::query_as("SELECT status,attempts,max_attempts FROM jobs WHERE id=$1")
+    super::jobs::expire(&mut a.tx, Some(pool_id)).await?;
+    let job: Option<(String, i32, i32, String)> =
+        sqlx::query_as("SELECT status,attempts,max_attempts,kind FROM jobs WHERE id=$1")
             .bind(id)
             .fetch_optional(&mut *a.tx)
             .await?;
-    let Some((status, attempts, max_attempts)) = job else {
+    let Some((status, attempts, max_attempts, kind)) = job else {
         return Err(Error::new(
             StatusCode::NOT_FOUND,
             "not_found",
@@ -958,6 +1034,13 @@ async fn job_retry(
             StatusCode::CONFLICT,
             "conflict",
             "只有失败或待核对任务可以重试",
+        ));
+    }
+    if status == "uncertain" && kind == "deployment" {
+        return Err(Error::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            "部署执行超时后必须先核对目标环境，禁止自动重试",
         ));
     }
     if attempts >= max_attempts {
@@ -975,14 +1058,7 @@ async fn job_retry(
             "待核对任务重试前需确认未执行或目标支持幂等",
         ));
     }
-    let updated: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE jobs SET status='queued',runner_id=NULL,lease_token=NULL,lease_expires_at=NULL,
-           result=NULL,error=NULL,completed_at=NULL,started_at=NULL,updated_at=now()
-         WHERE id=$1 AND status IN ('failed','uncertain') RETURNING id",
-    )
-    .bind(id)
-    .fetch_optional(&mut *a.tx)
-    .await?;
+    let updated: Option<Uuid> = super::jobs::retry(&mut a.tx, id).await?;
     if updated.is_none() {
         return Err(Error::new(
             StatusCode::CONFLICT,

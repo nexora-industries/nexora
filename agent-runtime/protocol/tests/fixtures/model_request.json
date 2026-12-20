@@ -1,0 +1,46 @@
+{
+  "protocol_version": 1,
+  "attempt": 1,
+  "client_request_id": "0a000000-0000-0000-0000-000000000014",
+  "step_no": 1,
+  "messages": [
+    {
+      "role": "system",
+      "content": "你是测试智能体。",
+      "tool_calls": [],
+      "tool_call_id": null
+    },
+    {
+      "role": "user",
+      "content": "请检查当前工作空间。",
+      "tool_calls": [],
+      "tool_call_id": null
+    }
+  ],
+  "tools": [
+    {
+      "name": "read",
+      "description": "按行范围读取 UTF-8 文本并返回文件版本。",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "end_line": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "start_line": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      }
+    }
+  ]
+}
