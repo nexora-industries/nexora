@@ -14,3 +14,5 @@
 /data/
 logs/
 /server/logs/
+/.kimi-tmp/
+/web/.aw-*.png
