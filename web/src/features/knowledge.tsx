@@ -4,6 +4,7 @@ import {
   Building2,
   FilePlus2,
   FileText,
+  Download,
   FolderKanban,
   History,
   LibraryBig,
@@ -26,9 +27,27 @@ type DocumentStatus = "all" | "indexed" | "pending" | "failed";
 type DocumentSort = "recent" | "name" | "version";
 
 function documentStatus(status: string) {
-  if (status === "indexed") return { label: "已索引", className: "status enabled" };
-  if (status === "failed") return { label: "索引失败", className: "status rejected" };
-  return { label: "待索引", className: "status" };
+  if (status === "indexed") return { label: "文件就绪", className: "status enabled" };
+  if (status === "failed") return { label: "文件异常", className: "status rejected" };
+  return { label: "待写入", className: "status" };
+}
+
+function VersionContent({ baseId, documentId, version }: { baseId: string; documentId: string; version: number }) {
+  const content = useQuery({
+    queryKey: ["document-content", baseId, documentId, version],
+    queryFn: async () =>
+      (
+        await api.GET("/api/v1/knowledge-bases/{id}/documents/{document}/content", {
+          params: { path: { id: baseId, document: documentId }, query: { version } },
+        })
+      ).data,
+  });
+  return (
+    <>
+      <Feedback error={content.error} loading={content.isPending} />
+      {content.data && <pre className="text-xs whitespace-pre-wrap">{content.data.content}</pre>}
+    </>
+  );
 }
 
 export function Knowledge({ me }: Props) {
@@ -86,9 +105,35 @@ export function Knowledge({ me }: Props) {
       (
         await api.POST("/api/v1/knowledge-bases/{id}/query", {
           params: { path: { id: selected } },
-          body: { query },
+          body: { query, context_lines: 1 },
         })
       ).data,
+  });
+  const editingContent = useQuery({
+    queryKey: ["document-content", selected, versionDoc?.id, versionDoc?.version],
+    queryFn: async () =>
+      (
+        await api.GET("/api/v1/knowledge-bases/{id}/documents/{document}/content", {
+          params: { path: { id: selected, document: versionDoc?.id as string } },
+        })
+      ).data,
+    enabled: Boolean(versionDoc),
+  });
+  const download = useMutation({
+    mutationFn: async (doc: Schema["DocumentMeta"]) => {
+      const response = await api.GET("/api/v1/knowledge-bases/{id}/documents/{document}/content", {
+        params: { path: { id: selected, document: doc.id } },
+      });
+      if (!response.data) throw new Error("文档正文下载失败");
+      const url = URL.createObjectURL(
+        new Blob([response.data.content], { type: "text/markdown;charset=utf-8" }),
+      );
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = doc.path.split("/").pop() || `${doc.name}.md`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+    },
   });
   const save = useSave(undefined, ["knowledge-bases"], ["documents"], ["document-versions"]);
   const [grantBase, setGrantBase] = useState<Schema["KnowledgeBaseSummary"] | null>(null);
@@ -148,7 +193,7 @@ export function Knowledge({ me }: Props) {
   }, [documentItems, documentQuery, documentSort, statusFilter]);
   const indexedCount = documentItems.filter((doc) => doc.status === "indexed").length;
   const attentionCount = documentItems.filter((doc) => doc.status !== "indexed").length;
-  const chunkCount = documentItems.reduce((total, doc) => total + doc.chunk_count, 0);
+  const lineCount = documentItems.reduce((total, doc) => total + doc.line_count, 0);
 
   function selectBase(id: string) {
     setSelected(id);
@@ -323,7 +368,7 @@ export function Knowledge({ me }: Props) {
                   <dd>{documents.data ? documentItems.length : "—"}</dd>
                 </div>
                 <div>
-                  <dt>已索引</dt>
+                  <dt>文件就绪</dt>
                   <dd>{documents.data ? indexedCount : "—"}</dd>
                 </div>
                 <div>
@@ -333,8 +378,8 @@ export function Knowledge({ me }: Props) {
                   </dd>
                 </div>
                 <div>
-                  <dt>索引分段</dt>
-                  <dd>{documents.data ? chunkCount : "—"}</dd>
+                  <dt>正文行数</dt>
+                  <dd>{documents.data ? lineCount : "—"}</dd>
                 </div>
               </dl>
 
@@ -350,14 +395,14 @@ export function Knowledge({ me }: Props) {
                   />
                 </div>
                 <select
-                  aria-label="筛选索引状态"
+                  aria-label="筛选文件状态"
                   value={statusFilter}
                   onChange={(event) => setStatusFilter(event.target.value as DocumentStatus)}
                 >
                   <option value="all">全部状态</option>
-                  <option value="indexed">已索引</option>
-                  <option value="pending">待索引</option>
-                  <option value="failed">索引失败</option>
+                  <option value="indexed">文件就绪</option>
+                  <option value="pending">待写入</option>
+                  <option value="failed">文件异常</option>
                 </select>
                 <select
                   aria-label="文档排序"
@@ -371,6 +416,7 @@ export function Knowledge({ me }: Props) {
               </div>
 
               <Feedback error={documents.error} loading={documents.isPending} />
+              <Feedback error={download.error} />
               {!documents.isPending && visibleDocuments.length > 0 && (
                 <ul className="knowledge-document-list">
                   {visibleDocuments.map((doc) => {
@@ -385,13 +431,15 @@ export function Knowledge({ me }: Props) {
                             <strong title={doc.name}>{doc.name}</strong>
                             <div className="knowledge-document-meta">
                               <span className="knowledge-version">v{doc.version}</span>
+                              <span title={doc.path}>{doc.path}</span>
+                              <span>{doc.line_count} 行</span>
                               <span>{formatTime(doc.updated_at)}</span>
                             </div>
                           </div>
                         </div>
                         <div className="knowledge-document-index">
                           <span className={status.className}>{status.label}</span>
-                          <span>{doc.chunk_count} 个分段</span>
+                          <span>{doc.size} 字节</span>
                         </div>
                         <div className="knowledge-document-actions">
                           {base.can_edit && (
@@ -411,28 +459,15 @@ export function Knowledge({ me }: Props) {
                             <History size={14} />
                             版本历史
                           </Button>
-                          {base.can_edit && (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              disabled={save.isPending}
-                              onClick={() =>
-                                save.mutate(() =>
-                                  api.POST(
-                                    "/api/v1/knowledge-bases/{id}/documents/{document}/reindex",
-                                    {
-                                      params: {
-                                        path: { id: selected, document: doc.id },
-                                      },
-                                    },
-                                  ),
-                                )
-                              }
-                            >
-                              <RefreshCw size={14} />
-                              重建索引
-                            </Button>
-                          )}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            disabled={download.isPending}
+                            onClick={() => download.mutate(doc)}
+                          >
+                            <Download size={14} />
+                            下载
+                          </Button>
                         </div>
                       </li>
                     );
@@ -445,8 +480,8 @@ export function Knowledge({ me }: Props) {
                   <strong>{documentItems.length ? "没有匹配的文档" : "这个知识库还没有文档"}</strong>
                   <p>
                     {documentItems.length
-                      ? "调整关键词或索引状态后再试。"
-                      : "上传第一篇文档，完成索引后即可检索。"}
+                      ? "调整关键词或文件状态后再试。"
+                      : "新建第一篇 Markdown 文档后即可跨文件检索。"}
                   </p>
                   {documentItems.length > 0 && (
                     <Button
@@ -524,7 +559,7 @@ export function Knowledge({ me }: Props) {
               <div className="knowledge-empty knowledge-search-empty">
                 <Search size={26} />
                 <strong>从团队知识中找到答案</strong>
-                <p>输入问题或关键词，匹配内容与来源版本会显示在这里。</p>
+                <p>输入关键词后，将跨当前知识库文件返回路径、行号与上下文。</p>
               </div>
             )}
             {search.data && !search.isPending && (
@@ -555,20 +590,26 @@ export function Knowledge({ me }: Props) {
                   {search.data.hits.map((hit) => (
                     <article
                       className="task-card knowledge-hit"
-                      key={`${hit.document_id}-${hit.document_version}-${hit.position}`}
+                      key={`${hit.document_id}-${hit.document_version}-${hit.line}-${hit.column}`}
                     >
                       <div className="knowledge-hit-source">
                         <span className="knowledge-hit-icon">
                           <FileText size={15} aria-hidden="true" />
                         </span>
                         <strong>{hit.document_name}</strong>
-                        <span className="knowledge-hit-score">相关度 {hit.score}</span>
+                        <span className="knowledge-hit-score">{hit.path}</span>
                       </div>
                       <div className="knowledge-hit-meta">
                         <span>v{hit.document_version}</span>
-                        <span>分段 {hit.position + 1}</span>
+                        <span>第 {hit.line} 行，第 {hit.column} 列</span>
                       </div>
+                      {hit.before.length > 0 && (
+                        <pre className="muted whitespace-pre-wrap text-xs">{hit.before.join("\n")}</pre>
+                      )}
                       <p>{hit.content}</p>
+                      {hit.after.length > 0 && (
+                        <pre className="muted whitespace-pre-wrap text-xs">{hit.after.join("\n")}</pre>
+                      )}
                     </article>
                   ))}
                 </div>
@@ -621,7 +662,7 @@ export function Knowledge({ me }: Props) {
       )}
       {uploadOpen && (
         <Modal
-          title="上传文档"
+          title="新建 Markdown 文档"
           close={() => setUploadOpen(false)}
           busy={save.isPending}
           error={save.error}
@@ -632,7 +673,7 @@ export function Knowledge({ me }: Props) {
                   params: { path: { id: selected } },
                   body: {
                     name: field(data, "name"),
-                    content_type: field(data, "content_type") || "text/plain",
+                    path: field(data, "path"),
                     content: field(data, "content"),
                   },
                 }),
@@ -641,15 +682,33 @@ export function Knowledge({ me }: Props) {
           }
         >
           <label>
+            从本地 Markdown 读取（可选）
+            <input
+              type="file"
+              accept=".md,text/markdown"
+              onChange={async (event) => {
+                const file = event.currentTarget.files?.[0];
+                const form = event.currentTarget.form;
+                if (!file || !form) return;
+                const name = form.elements.namedItem("name") as HTMLInputElement;
+                const path = form.elements.namedItem("path") as HTMLInputElement;
+                const content = form.elements.namedItem("content") as HTMLTextAreaElement;
+                name.value = file.name.replace(/\.md$/i, "");
+                path.value = `uploads/${file.name}`;
+                content.value = await file.text();
+              }}
+            />
+          </label>
+          <label>
             文档名称
             <input required name="name" maxLength={200} />
           </label>
           <label>
-            文档类型
-            <input name="content_type" defaultValue="text/plain" />
+            逻辑路径
+            <input required name="path" defaultValue="guides/new-document.md" pattern=".+\.md" />
           </label>
           <label>
-            文档内容
+            Markdown 正文
             <textarea required name="content" rows={8} />
           </label>
         </Modal>
@@ -658,23 +717,39 @@ export function Knowledge({ me }: Props) {
         <Modal
           title={`新增版本 · ${versionDoc.name}`}
           close={() => setVersionDoc(null)}
-          busy={save.isPending}
-          error={save.error}
+          busy={save.isPending || editingContent.isPending}
+          error={save.error ?? editingContent.error}
           onSave={(data) =>
             save.mutate(
               () =>
                 api.POST("/api/v1/knowledge-bases/{id}/documents/{document}/versions", {
                   params: { path: { id: selected, document: versionDoc.id } },
-                  body: { content: field(data, "content") },
+                  body: {
+                    expected_version: versionDoc.version,
+                    content: field(data, "content"),
+                    change_summary: field(data, "change_summary"),
+                  },
                 }),
               { onSuccess: () => setVersionDoc(null) },
             )
           }
         >
-          <p className="muted text-sm">当前版本 v{versionDoc.version}，保存后将生成新版本并重建索引。</p>
+          <p className="muted text-sm">
+            基于 v{versionDoc.version} 创建不可变新版本；若文件已被他人更新，保存会提示版本冲突。
+          </p>
+          <label>
+            版本说明
+            <input name="change_summary" maxLength={300} />
+          </label>
           <label>
             新版本内容
-            <textarea required name="content" rows={8} />
+            <textarea
+              key={`${versionDoc.id}-${versionDoc.version}`}
+              required
+              name="content"
+              rows={12}
+              defaultValue={editingContent.data?.content ?? ""}
+            />
           </label>
         </Modal>
       )}
@@ -688,7 +763,11 @@ export function Knowledge({ me }: Props) {
                   <strong>v{version.version}</strong>
                   <span className="muted text-xs">{formatTime(version.created_at)}</span>
                 </div>
-                <pre className="text-xs whitespace-pre-wrap">{version.content}</pre>
+                <div className="muted text-xs">
+                  {version.line_count} 行 · {version.size} 字节 · {version.source}
+                  {version.change_summary ? ` · ${version.change_summary}` : ""}
+                </div>
+                <VersionContent baseId={selected} documentId={historyDoc.id} version={version.version} />
               </article>
             ))}
           </div>

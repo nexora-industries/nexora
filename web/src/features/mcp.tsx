@@ -1,5 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
-import { Check, Copy, KeyRound, PlugZap, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import {
+  Check,
+  Copy,
+  KeyRound,
+  PlugZap,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+  Wrench,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Feedback, field, Modal, RecordFilters, Table } from "../components/common";
 import { useConfirm } from "../components/dialog-provider";
@@ -10,6 +20,7 @@ import type { Props } from "./members";
 import "./mcp.css";
 
 type TokenView = Models["McpTokenView"];
+type ToolView = Models["McpToolView"];
 type TokenState = "active" | "expired" | "revoked";
 type ScopeKey = "project_ids" | "repository_ids" | "knowledge_base_ids" | "workspace_ids";
 type ScopeNames = Record<ScopeKey, Map<string, string>>;
@@ -20,60 +31,18 @@ type ScopeFieldState = {
   unavailable?: string;
 };
 
-const tools = [
-  {
-    value: "read_record",
-    label: "读取记录",
-    hint: "按记录 ID 读取当前成员有权访问的项目记录。",
-  },
-  {
-    value: "create_record",
-    label: "新增记录",
-    hint: "写入：在指定项目视图中新增普通记录，Token 必须显式选择项目范围。",
-  },
-  {
-    value: "update_record",
-    label: "修改记录",
-    hint: "写入：修改普通记录，必须提供读取时的 expected_revision，过期版本不会覆盖。",
-  },
-  {
-    value: "search_knowledge",
-    label: "检索知识库",
-    hint: "在有权访问的知识库中按内容检索相关文档片段。",
-  },
-  {
-    value: "list_projects",
-    label: "列出项目",
-    hint: "列出当前成员可访问且符合 Token 项目范围的项目。",
-  },
-  {
-    value: "search_records",
-    label: "搜索记录",
-    hint: "按关键词搜索有权查看的项目记录，可限定单个项目。",
-  },
-  {
-    value: "list_inbox",
-    label: "查看待办",
-    hint: "查看当前成员的流程待办，可限定单个项目。",
-  },
-  {
-    value: "list_repositories",
-    label: "列出仓库",
-    hint: "列出当前成员可读取且符合 Token 仓库范围的 Git 仓库。",
-  },
-  {
-    value: "list_pipeline_runs",
-    label: "查看流水线",
-    hint: "查看指定可读取仓库的流水线运行元数据，不包含日志。",
-  },
-  {
-    value: "list_deployments",
-    label: "查看部署",
-    hint: "查看指定可读取仓库的部署元数据，不包含配置、日志或密钥。",
-  },
-] as const;
+const recordWriteTools = new Set<string>(["create_record", "update_record"]);
+const knowledgeWriteTools = new Set<string>([
+  "create_knowledge_document",
+  "update_knowledge_document",
+]);
 
-const writeTools = new Set<string>(["create_record", "update_record"]);
+const toolSourceLabels: Record<ToolView["source"], string> = {
+  user_token: "用户 Token 可授予",
+  workflow_task: "仅流程任务",
+  workspace_session: "仅工作空间会话",
+  task_completion: "仅流程 / 委托任务完成",
+};
 
 const scopes: {
   key: ScopeKey;
@@ -105,8 +74,8 @@ const stateFilters = [
   { value: "revoked", label: "已撤销" },
 ];
 
-function toolLabel(value: string) {
-  return tools.find((tool) => tool.value === value)?.label ?? value;
+function toolLabel(value: string, catalog: ToolView[] | undefined) {
+  return catalog?.find((tool) => tool.name === value)?.title ?? value;
 }
 
 function tokenState(token: TokenView): TokenState {
@@ -210,6 +179,28 @@ function ScopeField({
   );
 }
 
+function ToolCard({ tool }: { tool: ToolView }) {
+  return (
+    <li className="mcp-tool-card">
+      <div className="mcp-tool-card-head">
+        <strong>{tool.title}</strong>
+        <code className="mono">{tool.name}</code>
+      </div>
+      <div className="mcp-tool-card-tags">
+        <span className={tool.read_only ? "tag" : "tag mcp-tool-write"}>
+          {tool.read_only ? "只读" : "写入"}
+        </span>
+        {!tool.grantable && <span className="tag">{toolSourceLabels[tool.source]}</span>}
+      </div>
+      <p className="muted text-sm mcp-tool-card-desc">{tool.description}</p>
+      <details className="mcp-tool-schema">
+        <summary>参数结构</summary>
+        <pre className="mono">{JSON.stringify(tool.input_schema, null, 2)}</pre>
+      </details>
+    </li>
+  );
+}
+
 export function Mcp({ me }: Props) {
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
@@ -229,6 +220,15 @@ export function Mcp({ me }: Props) {
     queryKey: ["mcp-tokens"],
     queryFn: async () => (await api.GET("/api/v1/mcp-tokens")).data ?? [],
   });
+  const toolCatalog = useQuery({
+    queryKey: ["mcp-tools"],
+    queryFn: async () => (await api.GET("/api/v1/mcp-tools")).data ?? [],
+  });
+  const toolData = toolCatalog.data;
+  const grantableTools =
+    toolData?.filter((tool) => tool.grantable).sort((a, b) => Number(b.read_only) - Number(a.read_only)) ??
+    [];
+  const runtimeTools = toolData?.filter((tool) => !tool.grantable) ?? [];
   const projectList = useQuery({
     queryKey: ["mcp-scope-projects"],
     queryFn: async () => (await api.GET("/api/v1/projects")).data ?? [],
@@ -299,7 +299,7 @@ export function Mcp({ me }: Props) {
   const rows = tokens.data?.filter((token) => {
     if (status !== "all" && tokenState(token) !== status) return false;
     if (!keyword) return true;
-    return `${token.name} ${token.token_prefix} ${token.owner_name} ${token.allowed_tools.join(" ")} ${token.allowed_tools.map(toolLabel).join(" ")}`
+    return `${token.name} ${token.token_prefix} ${token.owner_name} ${token.allowed_tools.join(" ")} ${token.allowed_tools.map((tool) => toolLabel(tool, toolData)).join(" ")}`
       .toLowerCase()
       .includes(keyword);
   });
@@ -336,6 +336,7 @@ export function Mcp({ me }: Props) {
     const name = field(data, "name").trim();
     const allowed_tools = data.getAll("tools").map(String);
     const project_ids = parseIds(data, "project_ids");
+    const knowledge_base_ids = parseIds(data, "knowledge_base_ids");
     const expiry = field(data, "expires_at");
     if (!name) {
       setFormError(new Error("请填写 Token 名称"));
@@ -345,8 +346,15 @@ export function Mcp({ me }: Props) {
       setFormError(new Error("请至少选择一项允许的工具"));
       return;
     }
-    if (allowed_tools.some((tool) => writeTools.has(tool)) && project_ids.length === 0) {
+    if (allowed_tools.some((tool) => recordWriteTools.has(tool)) && project_ids.length === 0) {
       setFormError(new Error("使用新增或修改记录工具时，必须显式选择至少一个项目范围"));
+      return;
+    }
+    if (
+      allowed_tools.some((tool) => knowledgeWriteTools.has(tool)) &&
+      knowledge_base_ids.length === 0
+    ) {
+      setFormError(new Error("使用创建或更新知识文档工具时，必须显式选择至少一个知识库范围"));
       return;
     }
     let expires: string | undefined;
@@ -364,7 +372,7 @@ export function Mcp({ me }: Props) {
       project_ids,
       repository_ids: parseIds(data, "repository_ids"),
       workspace_ids: parseIds(data, "workspace_ids"),
-      knowledge_base_ids: parseIds(data, "knowledge_base_ids"),
+      knowledge_base_ids,
       ...(expires ? { expires_at: expires } : {}),
     };
     save.mutate(async () => {
@@ -486,11 +494,74 @@ export function Mcp({ me }: Props) {
             <span>
               前缀 <code className="mono">{secret.token_prefix}…</code>
             </span>
-            <span>允许工具：{secret.allowed_tools.map(toolLabel).join("、")}</span>
+            <span>
+              允许工具：{secret.allowed_tools.map((tool) => toolLabel(tool, toolData)).join("、")}
+            </span>
             <span>到期时间：{secret.expires_at ? formatTime(secret.expires_at) : "长期有效"}</span>
           </div>
         </section>
       )}
+
+      <section className="mcp-catalog" aria-labelledby="mcp-catalog-title">
+        <div className="mcp-guide-copy">
+          <span className="mcp-guide-icon" aria-hidden="true">
+            <Wrench size={20} />
+          </span>
+          <div>
+            <h2 id="mcp-catalog-title">MCP 提供的工具</h2>
+            <p className="muted text-sm">
+              {toolData
+                ? `当前共 ${toolData.length} 项工具，其中 ${grantableTools.length} 项可授予 Token。`
+                : ""}
+              清单来自服务端当前工具定义，与 MCP tools/list 的描述一致；客户端实际可见的工具还会按
+              Token 的允许列表与调用来源筛选。实际调用仍会校验资源范围与成员实时权限。
+            </p>
+          </div>
+        </div>
+        {toolCatalog.isPending && <p className="muted text-sm">正在加载工具清单…</p>}
+        {toolCatalog.error && (
+          <p role="alert" className="text-sm negative">
+            工具清单加载失败：{toolCatalog.error.message}
+          </p>
+        )}
+        {toolData && (
+          <>
+            <div className="mcp-tool-group">
+              <div className="mcp-tool-group-head">
+                <h3>
+                  Token 可授予 <span className="count">{grantableTools.length}</span>
+                </h3>
+                <p className="muted text-xs">
+                  在「新建 Token」中可勾选的工具；写入工具还需选择对应的项目或知识库范围。
+                </p>
+              </div>
+              <ul className="mcp-tool-cards">
+                {grantableTools.map((tool) => (
+                  <ToolCard key={tool.name} tool={tool} />
+                ))}
+              </ul>
+            </div>
+            {runtimeTools.length > 0 && (
+              <div className="mcp-tool-group">
+                <div className="mcp-tool-group-head">
+                  <h3>
+                    仅运行时 <span className="count">{runtimeTools.length}</span>
+                  </h3>
+                  <p className="muted text-xs">
+                    这些工具不会出现在用户 Token
+                    的允许工具中，只对对应来源的 Agent 运行可见。
+                  </p>
+                </div>
+                <ul className="mcp-tool-cards">
+                  {runtimeTools.map((tool) => (
+                    <ToolCard key={tool.name} tool={tool} />
+                  ))}
+                </ul>
+              </div>
+            )}
+          </>
+        )}
+      </section>
 
       <div className="record-tools">
         <RecordFilters
@@ -549,7 +620,7 @@ export function Mcp({ me }: Props) {
                   <div className="mcp-tool-tags">
                     {token.allowed_tools.map((tool) => (
                       <span className="tag" key={tool} title={tool}>
-                        {toolLabel(tool)}
+                        {toolLabel(tool, toolData)}
                       </span>
                     ))}
                   </div>
@@ -637,32 +708,42 @@ export function Mcp({ me }: Props) {
                 允许的工具
                 <span className="mcp-field-optional">至少选择一项</span>
               </legend>
-              <div className="mcp-tool-options">
-                {tools.map((tool) => (
-                  <label key={tool.value} className="mcp-tool-option">
-                    <input
-                      type="checkbox"
-                      name="tools"
-                      value={tool.value}
-                      defaultChecked={!writeTools.has(tool.value)}
-                    />
-                    <span className="mcp-tool-copy">
-                      <span className="mcp-tool-title">
-                        <strong>{tool.label}</strong>
-                        {writeTools.has(tool.value) && <span className="tag">写入</span>}
-                        <code className="mono">{tool.value}</code>
+              {toolCatalog.isPending ? (
+                <p className="mcp-scope-empty">工具列表加载中…</p>
+              ) : toolCatalog.error ? (
+                <p role="alert" className="mcp-scope-empty negative">
+                  工具列表加载失败：{toolCatalog.error.message}
+                </p>
+              ) : grantableTools.length === 0 ? (
+                <p className="mcp-scope-empty">当前没有可授予 Token 的 MCP 工具</p>
+              ) : (
+                <div className="mcp-tool-options">
+                  {grantableTools.map((tool) => (
+                    <label key={tool.name} className="mcp-tool-option">
+                      <input
+                        type="checkbox"
+                        name="tools"
+                        value={tool.name}
+                        defaultChecked={tool.read_only}
+                      />
+                      <span className="mcp-tool-copy">
+                        <span className="mcp-tool-title">
+                          <strong>{tool.title}</strong>
+                          {!tool.read_only && <span className="tag">写入</span>}
+                          <code className="mono">{tool.name}</code>
+                        </span>
+                        <small className="muted">{tool.description}</small>
                       </span>
-                      <small className="muted">{tool.hint}</small>
-                    </span>
-                  </label>
-                ))}
-              </div>
+                    </label>
+                  ))}
+                </div>
+              )}
             </fieldset>
             <div className="mcp-scope-intro span-2">
               <h3>资源范围（可选）</h3>
               <p className="muted text-xs">
                 只读工具不勾选表示不额外限制，勾选后仅能访问所选资源；使用新增或修改记录工具时，必须显式选择项目。Token
-                始终以创建者本人的实时权限为上限，不能访问未授权项目、绕过视图权限或修改归档项目。
+                始终以创建者本人的实时权限为上限，不能访问未授权项目、绕过视图权限或修改归档项目；使用创建或更新知识文档工具时，必须显式选择知识库。
               </p>
             </div>
             {scopes.map((scope) => (

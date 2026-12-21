@@ -20,6 +20,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent-bindings/{binding}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["agent_binding_grants"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-bindings/{binding}/grants/{grant}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["agent_binding_grant_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent-ownership-requests": {
         parameters: {
             query?: never;
@@ -62,6 +94,54 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["agent_ownership_reject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["agent_runs_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-runs/{run}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["agent_run_detail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-runs/{run}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["agent_run_cancel"];
         delete?: never;
         options?: never;
         head?: never;
@@ -452,6 +532,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agents/{agent}/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["agent_draft_update"];
+        trace?: never;
+    };
+    "/api/v1/agents/{agent}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["agent_version_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/{agent}/versions/{version}/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["agent_version_publish"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agents/{id}": {
         parameters: {
             query?: never;
@@ -708,6 +836,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/flow-instances/{instance}/agent-roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["flow_instance_agent_roles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/flow-instances/{instance}/agent-roles/{role}/reassign": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["flow_instance_agent_role_reassign"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/inbox": {
         parameters: {
             query?: never;
@@ -916,16 +1076,16 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/knowledge-bases/{id}/documents/{document}/reindex": {
+    "/api/v1/knowledge-bases/{id}/documents/{document}/content": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["document_content"];
         put?: never;
-        post: operations["document_reindex"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1028,6 +1188,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mcp-tools": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["mcp_tools"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/me": {
         parameters: {
             query?: never;
@@ -1037,6 +1213,54 @@ export interface paths {
         };
         get: operations["me"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/agent-bindings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["agent_bindings_me"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/agent-bindings/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["agent_bindings_me_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/agent-bindings/{agent}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["agent_bindings_me_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1194,7 +1418,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        delete?: never;
+        delete: operations["model_delete"];
         options?: never;
         head?: never;
         patch: operations["model_update"];
@@ -1227,6 +1451,22 @@ export interface paths {
         put?: never;
         post: operations["model_price_batch"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/models/{id}/prices/{price_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["model_price_delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3456,6 +3696,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project}/agent-bindings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["agent_bindings_project"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project}/agent-bindings/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["agent_bindings_project_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project}/agent-bindings/{agent}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["agent_bindings_project_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project}/agent-roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["project_agent_roles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project}/agent-roles/{role}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["project_agent_role_assign"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/providers": {
         parameters: {
             query?: never;
@@ -3482,7 +3802,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        delete?: never;
+        delete: operations["provider_delete"];
         options?: never;
         head?: never;
         patch: operations["provider_update"];
@@ -6144,6 +6464,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tenant/agent-bindings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["agent_bindings_tenant"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tenant/agent-bindings/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["agent_bindings_tenant_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tenant/agent-bindings/{agent}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["agent_bindings_tenant_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tenants": {
         parameters: {
             query?: never;
@@ -6213,6 +6581,13 @@ export interface components {
             version_key: string;
             voucher: string;
         };
+        AccessBlocker: {
+            capability?: string | null;
+            code: string;
+            message: string;
+            remedy?: string | null;
+            resource_slot?: string | null;
+        };
         Account: {
             name: string;
             password?: string | null;
@@ -6250,6 +6625,8 @@ export interface components {
             username: string;
         };
         AgentDef: {
+            /** @description 发布版本声明的业务能力；旧定义未声明时由工具与仓库访问推导。 */
+            capabilities?: string[];
             knowledge_base_ids?: string[];
             limits?: components["schemas"]["AgentLimits"];
             /** Format: uuid */
@@ -6324,6 +6701,23 @@ export interface components {
             /** Format: uuid */
             request_id: string;
         };
+        AgentRoleDef: {
+            description?: string;
+            key: string;
+            name: string;
+        };
+        AgentRunDetail: {
+            attempts: components["schemas"]["RunAttemptView"][];
+            /** @description requester / admin 可读对话正文、spec 与输入快照；project 仅元数据与成果。 */
+            content_visibility: string;
+            effective_scope?: unknown;
+            input_versions?: unknown;
+            model_calls: components["schemas"]["RunModelCallView"][];
+            result?: unknown;
+            run: components["schemas"]["AgentRunView"];
+            spec?: unknown;
+            tool_receipts: components["schemas"]["RunToolReceiptView"][];
+        };
         AgentRunSummary: {
             /** Format: uuid */
             agent_id: string;
@@ -6350,6 +6744,44 @@ export interface components {
             /** Format: uuid */
             task_id?: string | null;
         };
+        AgentRunView: {
+            /** Format: uuid */
+            agent_id?: string | null;
+            agent_name?: string | null;
+            /** Format: int32 */
+            agent_version?: number | null;
+            /** Format: uuid */
+            binding_id?: string | null;
+            /** Format: int32 */
+            binding_revision?: number | null;
+            /** Format: double */
+            cost: number;
+            /** Format: date-time */
+            created_at: string;
+            currency: string;
+            error_code?: string | null;
+            error_message?: string | null;
+            /** Format: date-time */
+            finished_at?: string | null;
+            has_result: boolean;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            input_tokens: number;
+            /** Format: int64 */
+            output_tokens: number;
+            /** Format: uuid */
+            project_id?: string | null;
+            /** Format: uuid */
+            requested_by?: string | null;
+            scenario: string;
+            /** Format: date-time */
+            started_at?: string | null;
+            status: string;
+            /** Format: uuid */
+            thread_id: string;
+            title: string;
+        };
         AgentSummary: {
             active: boolean;
             description: string;
@@ -6359,6 +6791,7 @@ export interface components {
             model_id?: string | null;
             model_name?: string | null;
             name: string;
+            origin: string;
             /** Format: uuid */
             owner_membership_id?: string | null;
             owner_name?: string | null;
@@ -6372,6 +6805,18 @@ export interface components {
         AgentVersionMeta: {
             /** Format: date-time */
             created_at: string;
+            /** Format: int32 */
+            version: number;
+        };
+        AgentVersionView: {
+            /** Format: uuid */
+            agent_id: string;
+            content_hash: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            request_id: string;
+            status: string;
             /** Format: int32 */
             version: number;
         };
@@ -6618,6 +7063,130 @@ export interface components {
             /** Format: int32 */
             revision: number;
         };
+        BindingDraft: {
+            /**
+             * Format: uuid
+             * @description 预览新加入时指定智能体；`PUT` 时由路径给出。
+             */
+            agent_id?: string | null;
+            /** Format: int32 */
+            agent_version?: number | null;
+            audience?: unknown;
+            /** Format: int64 */
+            expected_lock_version?: number | null;
+            limits?: unknown;
+            purposes?: string[] | null;
+            reason?: string | null;
+            resources?: unknown;
+            status?: string | null;
+        };
+        BindingGrantView: {
+            access: string;
+            /** Format: uuid */
+            binding_id: string;
+            /** Format: date-time */
+            expires_at?: string | null;
+            /** Format: date-time */
+            granted_at?: string | null;
+            /** Format: uuid */
+            granted_by?: string | null;
+            /** Format: uuid */
+            id: string;
+            note: string;
+            /** Format: date-time */
+            requested_at: string;
+            /** Format: uuid */
+            requested_by: string;
+            /** Format: uuid */
+            resource_id: string;
+            resource_type: string;
+            /** Format: date-time */
+            revoked_at?: string | null;
+            slot: string;
+            status: string;
+        };
+        BindingPreview: {
+            /** Format: uuid */
+            agent_id: string;
+            agent_name: string;
+            /** Format: int32 */
+            agent_version: number;
+            audience: unknown;
+            /** Format: uuid */
+            binding_id?: string | null;
+            blockers: components["schemas"]["AccessBlocker"][];
+            capabilities: string[];
+            changed: boolean;
+            changes: string[];
+            /** Format: int32 */
+            current_revision: number;
+            effective: string[];
+            /** Format: int64 */
+            expected_lock_version: number;
+            limits: unknown;
+            /** Format: int64 */
+            lock_version: number;
+            /** Format: int32 */
+            next_revision: number;
+            purposes: string[];
+            reason: string;
+            resources: unknown;
+            runnable: boolean;
+            state: unknown;
+            status: string;
+        };
+        BindingPutResult: {
+            /** Format: int32 */
+            agent_version: number;
+            /** Format: uuid */
+            binding_id: string;
+            changed: boolean;
+            /** Format: int64 */
+            lock_version: number;
+            /** Format: uuid */
+            request_id: string;
+            /** Format: int32 */
+            revision: number;
+            status: string;
+        };
+        BindingView: {
+            agent_description: string;
+            /** Format: uuid */
+            agent_id: string;
+            agent_name: string;
+            agent_origin: string;
+            agent_status: string;
+            /** Format: int32 */
+            agent_version?: number | null;
+            agent_version_status?: string | null;
+            /** Format: date-time */
+            approved_at?: string | null;
+            audience: unknown;
+            blockers: components["schemas"]["AccessBlocker"][];
+            capabilities: string[];
+            /** Format: int32 */
+            current_revision: number;
+            effective: string[];
+            /** Format: uuid */
+            id: string;
+            limits: unknown;
+            /** Format: int64 */
+            lock_version: number;
+            /** Format: int32 */
+            next_revision: number;
+            /** Format: uuid */
+            personal_member_id?: string | null;
+            /** Format: uuid */
+            project_id?: string | null;
+            purposes: string[];
+            reason: string;
+            resources: unknown;
+            runnable: boolean;
+            scope_kind: string;
+            status: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
         BlameLine: {
             author: string;
             authored_at: string;
@@ -6680,6 +7249,14 @@ export interface components {
             date: string;
             day_type: string;
             name: string;
+        };
+        CandidateCreate: {
+            /**
+             * Format: int32
+             * @description 可选的草稿修订号校验；不正确时拒绝生成候选。
+             */
+            expected_draft_revision?: number | null;
+            spec?: null | components["schemas"]["AgentDef"];
         };
         CaseInput: {
             explanation: string;
@@ -6929,10 +7506,19 @@ export interface components {
             updated_at: string;
         };
         DelegationAgentOption: {
+            /** Format: uuid */
+            binding_id: string;
+            /** Format: int32 */
+            binding_revision: number;
+            blockers: components["schemas"]["AccessBlocker"][];
             description: string;
+            effective: string[];
             /** Format: uuid */
             id: string;
+            missing: string[];
             name: string;
+            required: string[];
+            runnable: boolean;
             /** Format: int32 */
             version: number;
         };
@@ -6942,8 +7528,21 @@ export interface components {
             request_id: string;
         };
         DelegationInput: {
-            /** Format: uuid */
-            agent_id: string;
+            /**
+             * Format: uuid
+             * @description 旧入口的智能体标识；由服务端解析为当前项目授权。
+             */
+            agent_id?: string | null;
+            /**
+             * Format: uuid
+             * @description 明确选择项目授权；与 agent_id 至少提供一个。
+             */
+            binding_id?: string | null;
+            /**
+             * Format: int32
+             * @description 预览时的授权修订，提交时再次核对。
+             */
+            expected_binding_revision?: number | null;
             /** Format: int32 */
             expected_record_revision: number;
             /** Format: int32 */
@@ -6960,6 +7559,7 @@ export interface components {
             completion_action: string;
             /** Format: int32 */
             record_revision: number;
+            required_capabilities: string[];
             /** Format: int32 */
             task_version: number;
         };
@@ -7321,12 +7921,12 @@ export interface components {
             knowledge_base_id: string;
         };
         DiscussionSyncResult: {
-            /** Format: int64 */
-            chunk_count: number;
             /** Format: uuid */
             document_id: string;
             /** Format: uuid */
             knowledge_base_id: string;
+            /** Format: int32 */
+            line_count: number;
             /** Format: uuid */
             request_id: string;
             /** Format: int64 */
@@ -7336,20 +7936,42 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        DocumentContent: {
+            content: string;
+            /** Format: int32 */
+            current_version: number;
+            /** Format: uuid */
+            document_id: string;
+            document_name: string;
+            /** Format: int32 */
+            end_line: number;
+            /** Format: int32 */
+            line_count: number;
+            path: string;
+            sha256: string;
+            /** Format: int32 */
+            start_line: number;
+            /** Format: int32 */
+            version: number;
+        };
         DocumentInput: {
             content: string;
-            content_type?: string | null;
             name: string;
+            path?: string | null;
         };
         DocumentMeta: {
-            /** Format: int64 */
-            chunk_count: number;
             content_type: string;
             /** Format: date-time */
             created_at: string;
             /** Format: uuid */
             id: string;
+            /** Format: int32 */
+            line_count: number;
             name: string;
+            path: string;
+            sha256: string;
+            /** Format: int64 */
+            size: number;
             status: string;
             /** Format: date-time */
             updated_at: string;
@@ -7357,24 +7979,57 @@ export interface components {
             version: number;
         };
         DocumentMutation: {
-            /** Format: int64 */
-            chunk_count: number;
             /** Format: uuid */
             document_id: string;
+            /** Format: int32 */
+            line_count: number;
+            path: string;
             /** Format: uuid */
             request_id: string;
+            sha256: string;
+            /** Format: int64 */
+            size: number;
             /** Format: int32 */
             version: number;
         };
-        DocumentVersionRow: {
-            content: string;
+        DocumentVersionMeta: {
+            change_summary: string;
             /** Format: date-time */
             created_at: string;
             /** Format: int32 */
+            line_count: number;
+            sha256: string;
+            /** Format: int64 */
+            size: number;
+            source: string;
+            /** Format: uuid */
+            source_run_id?: string | null;
+            /** Format: int32 */
             version: number;
+        };
+        DraftChanged: {
+            /** Format: uuid */
+            agent_id: string;
+            /** Format: int32 */
+            draft_revision: number;
+            /** Format: uuid */
+            request_id: string;
         };
         DraftInput: {
             draft: components["schemas"]["TemplateDef"];
+        };
+        DraftUpdate: {
+            definition?: null | components["schemas"]["AgentDef"];
+            description?: string | null;
+            /**
+             * Format: int32
+             * @description 草稿修订号；与当前值不符返回 409，避免并发覆盖。
+             */
+            expected_revision: number;
+            /** Format: uuid */
+            maintainer_id?: string | null;
+            name?: string | null;
+            visibility?: string | null;
         };
         EdgeDef: {
             condition?: unknown;
@@ -7538,6 +8193,8 @@ export interface components {
             /** Format: uuid */
             membership_id?: string | null;
             role?: string | null;
+            /** @description 模板局部职责标识；项目把该职责分配给一个项目授权，运行时解析。 */
+            role_key?: string | null;
             type: string;
         };
         ExportCreated: {
@@ -7796,6 +8453,13 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        GrantDecision: {
+            access?: string | null;
+            /** Format: date-time */
+            expires_at?: string | null;
+            note?: string | null;
+            status: string;
+        };
         GrantInput: {
             /** Format: date-time */
             expires_at?: string | null;
@@ -7804,6 +8468,14 @@ export interface components {
             review_eligible?: boolean | null;
             role: string;
             username?: string | null;
+        };
+        GrantList: {
+            /** Format: uuid */
+            binding_id: string;
+            binding_status: string;
+            /** Format: int32 */
+            current_revision: number;
+            grants: components["schemas"]["BindingGrantView"][];
         };
         GrantView: {
             /** Format: date-time */
@@ -7819,6 +8491,18 @@ export interface components {
         };
         Grants: {
             permissions: string[];
+        };
+        GropInput: {
+            case_sensitive?: boolean;
+            /** Format: int32 */
+            context_lines?: number;
+            /** Format: int64 */
+            cursor?: number | null;
+            /** Format: int64 */
+            limit?: number | null;
+            path_prefix?: string | null;
+            query: string;
+            regex?: boolean;
         };
         HandoverAssignment: {
             /** Format: uuid */
@@ -8037,6 +8721,34 @@ export interface components {
             /** Format: uuid */
             thread_id: string;
         };
+        InstanceAgentRoleView: {
+            /** Format: uuid */
+            agent_id: string;
+            agent_name: string;
+            /** Format: int32 */
+            agent_version: number;
+            /** Format: date-time */
+            assigned_at?: string | null;
+            /** Format: uuid */
+            assigned_by?: string | null;
+            /** Format: int32 */
+            assignment_no: number;
+            /** Format: uuid */
+            binding_id: string;
+            /** Format: int32 */
+            binding_revision: number;
+            binding_status: string;
+            reason: string;
+            role_key: string;
+        };
+        InstanceAgentRoles: {
+            /** Format: uuid */
+            instance_id: string;
+            /** Format: uuid */
+            project_id: string;
+            roles: components["schemas"]["InstanceAgentRoleView"][];
+            status: string;
+        };
         InstanceDetail: {
             actions: components["schemas"]["ActionView"][];
             blocked_reason?: string | null;
@@ -8087,6 +8799,28 @@ export interface components {
             status: string;
             title: string;
             view_key: string;
+        };
+        InstanceRoleReassign: {
+            /** Format: uuid */
+            binding_id: string;
+            /** Format: int32 */
+            expected_assignment_no?: number;
+            reason?: string;
+        };
+        InstanceRoleReassigned: {
+            /** Format: int32 */
+            agent_version: number;
+            /** Format: int32 */
+            assignment_no: number;
+            /** Format: uuid */
+            binding_id: string;
+            /** Format: int32 */
+            binding_revision: number;
+            /** Format: uuid */
+            instance_id: string;
+            /** Format: uuid */
+            request_id: string;
+            role_key: string;
         };
         IntegrationEventResult: {
             duplicate: boolean;
@@ -8504,6 +9238,10 @@ export interface components {
             knowledge_base_id: string;
         };
         KnowledgeHit: {
+            after: string[];
+            before: string[];
+            /** Format: int32 */
+            column: number;
             content: string;
             /** Format: uuid */
             document_id: string;
@@ -8511,18 +9249,15 @@ export interface components {
             /** Format: int32 */
             document_version: number;
             /** Format: int32 */
-            position: number;
-            /** Format: int32 */
-            score: number;
-        };
-        KnowledgeQueryInput: {
-            /** Format: int64 */
-            limit?: number | null;
-            query: string;
+            line: number;
+            path: string;
         };
         KnowledgeQueryResult: {
             hits: components["schemas"]["KnowledgeHit"][];
+            /** Format: int64 */
+            next_cursor?: number | null;
             query: string;
+            truncated: boolean;
         };
         LaborCostInput: {
             currency?: string | null;
@@ -8666,6 +9401,23 @@ export interface components {
             revoked_at?: string | null;
             token_prefix: string;
             workspace_ids: string[];
+        };
+        /**
+         * @description Who may discover and call a tool. Mirrors `tool_service::ToolExposure`
+         *     without exposing Rust-only concepts over the management API.
+         * @enum {string}
+         */
+        McpToolSource: "user_token" | "workflow_task" | "workspace_session" | "task_completion";
+        McpToolView: {
+            description: string;
+            /** @description Whether a user MCP token may select this tool in `allowed_tools`. */
+            grantable: boolean;
+            /** @description The same JSON Schema advertised by MCP `tools/list` as `inputSchema`. */
+            input_schema: unknown;
+            name: string;
+            read_only: boolean;
+            source: components["schemas"]["McpToolSource"];
+            title: string;
         };
         Member: {
             active: boolean;
@@ -9004,6 +9756,8 @@ export interface components {
             name: string;
         };
         NodeDef: {
+            /** @description 交付约定，例如 `{"action":"submit","evidence":"code_change_or_no_change_reason"}`。 */
+            delivery?: unknown;
             description?: string;
             /** Format: int32 */
             due_hours?: number | null;
@@ -9015,6 +9769,8 @@ export interface components {
             maps?: components["schemas"]["RecordMap"][];
             mode?: string;
             name: string;
+            /** @description 阻塞时的处理方式；`manual_takeover` 表示停止自动执行并交回人工。 */
+            on_blocked?: string | null;
             /**
              * Format: int32
              * @description Optional default planning duration in working days. Independent from
@@ -9023,6 +9779,8 @@ export interface components {
             plan_days?: number | null;
             /** @description Optional responsibility role used as the default plan owner. */
             plan_role?: string | null;
+            /** @description 节点必须由具备这些业务能力的项目授权承担（docs/16 4.2）。 */
+            required_capabilities?: string[];
             terminal?: boolean;
             views?: components["schemas"]["NodeViewGrant"][];
             /** Format: double */
@@ -10101,6 +10859,25 @@ export interface components {
             id: string;
             name: string;
         };
+        ProjectAgentRoleView: {
+            assignment?: null | components["schemas"]["RoleAssignment"];
+            blockers: components["schemas"]["AccessBlocker"][];
+            candidates: components["schemas"]["RoleCandidate"][];
+            description: string;
+            name: string;
+            nodes: components["schemas"]["RoleNodeRef"][];
+            required_capabilities: string[];
+            /** Format: int64 */
+            revision: number;
+            role_key: string;
+        };
+        ProjectAgentRoles: {
+            /** Format: uuid */
+            project_id: string;
+            roles: components["schemas"]["ProjectAgentRoleView"][];
+            /** Format: int32 */
+            template_version: number;
+        };
         ProjectAgentWorkspaceView: {
             active: boolean;
             /** Format: uuid */
@@ -11160,9 +11937,70 @@ export interface components {
             permissions: string[];
             scope: string;
         };
+        RoleAssignInput: {
+            /** Format: uuid */
+            binding_id: string;
+            /**
+             * Format: int64
+             * @description 预期职责修订号；首次分配为 0。
+             */
+            expected_revision?: number;
+            reason?: string;
+            /**
+             * Format: int32
+             * @description 提交的模板版本必须与项目当前模板版本一致。
+             */
+            template_version?: number | null;
+        };
+        RoleAssigned: {
+            /** Format: uuid */
+            binding_id: string;
+            /** Format: uuid */
+            request_id: string;
+            /** Format: int64 */
+            revision: number;
+            role_key: string;
+            /** Format: int32 */
+            template_version: number;
+        };
+        RoleAssignment: {
+            /** Format: uuid */
+            agent_id: string;
+            agent_name: string;
+            /** Format: int32 */
+            agent_version?: number | null;
+            /** Format: date-time */
+            assigned_at?: string | null;
+            /** Format: uuid */
+            binding_id: string;
+            /** Format: int32 */
+            binding_revision: number;
+            /** Format: int64 */
+            role_revision: number;
+            status: string;
+        };
+        RoleCandidate: {
+            /** Format: uuid */
+            agent_id: string;
+            agent_name: string;
+            /** Format: int32 */
+            agent_version?: number | null;
+            /** Format: uuid */
+            binding_id: string;
+            blockers: components["schemas"]["AccessBlocker"][];
+            missing: string[];
+            runnable: boolean;
+            status: string;
+        };
         RoleInput: {
             name: string;
             scope: string;
+        };
+        RoleNodeRef: {
+            flow_key: string;
+            flow_name: string;
+            node_key: string;
+            node_name: string;
         };
         RoleOption: {
             builtin: boolean;
@@ -11212,6 +12050,19 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        RunAttemptView: {
+            /** Format: int32 */
+            attempt_no: number;
+            error_code?: string | null;
+            error_message?: string | null;
+            /** Format: date-time */
+            finished_at?: string | null;
+            /** Format: date-time */
+            lease_expires_at?: string | null;
+            /** Format: date-time */
+            started_at?: string | null;
+            state: string;
+        };
         RunCreated: {
             /** Format: uuid */
             request_id: string;
@@ -11260,6 +12111,22 @@ export interface components {
             /** Format: uuid */
             run_id: string;
         };
+        RunModelCallView: {
+            /** Format: double */
+            cost: number;
+            /** Format: date-time */
+            created_at: string;
+            currency: string;
+            error_code?: string | null;
+            /** Format: date-time */
+            finished_at?: string | null;
+            /** Format: uuid */
+            id: string;
+            status: string;
+            /** Format: int32 */
+            step_no: number;
+            usage: unknown;
+        };
         RunSummary: {
             base_oid?: string | null;
             branch: string;
@@ -11285,6 +12152,18 @@ export interface components {
             status: string;
             tag: string;
             trigger_kind: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        RunToolReceiptView: {
+            call_id: string;
+            /** Format: date-time */
+            created_at: string;
+            error_code?: string | null;
+            name: string;
+            status: string;
+            /** Format: int32 */
+            step_no: number;
             /** Format: date-time */
             updated_at: string;
         };
@@ -11469,13 +12348,19 @@ export interface components {
             run: components["schemas"]["RunView"];
         };
         SessionInput: {
-            /** Format: uuid */
+            /**
+             * Format: uuid
+             * @description 必填：会话固定这一个智能体授权修订与版本。
+             */
+            binding_id: string;
+            /**
+             * Format: uuid
+             * @description 预置版本未固定模型时可选；其他版本以定义里的 model_id 为准。
+             */
             model_id?: string | null;
             title?: string | null;
         };
         SessionPatch: {
-            /** Format: uuid */
-            model_id?: string | null;
             title?: string | null;
         };
         SessionSnapshot: {
@@ -11739,6 +12624,8 @@ export interface components {
             template_id: string;
         };
         TemplateDef: {
+            /** @description 模板声明的智能体职责；只写职责与要求，不绑定具体智能体、版本或仓库。 */
+            agent_roles?: components["schemas"]["AgentRoleDef"][];
             flows?: components["schemas"]["FlowDef"][];
             triggers?: components["schemas"]["TriggerDef"][];
             views?: components["schemas"]["ViewDef"][];
@@ -12019,7 +12906,28 @@ export interface components {
             variables: components["schemas"]["VariableInput"][];
         };
         VersionInput: {
+            change_summary?: string;
             content: string;
+            /** Format: int32 */
+            expected_version: number;
+        };
+        VersionPublish: {
+            /** @description 发布时核对候选内容摘要；不一致返回 409。 */
+            content_hash?: string | null;
+            /** @description 隔离试运行回执（由试运行服务生成）；只作为发布依据，不作为正式任务证据。 */
+            test_receipt?: unknown;
+        };
+        VersionPublished: {
+            /** Format: uuid */
+            agent_id: string;
+            content_hash: string;
+            /** Format: date-time */
+            published_at?: string | null;
+            /** Format: uuid */
+            request_id: string;
+            status: string;
+            /** Format: int32 */
+            version: number;
         };
         /**
          * @description The legacy view key remains the durable object identifier. Layouts may
@@ -12228,12 +13136,12 @@ export interface components {
             knowledge_base_id: string;
         };
         WikiSyncResult: {
-            /** Format: int64 */
-            chunk_count: number;
             /** Format: uuid */
             document_id: string;
             /** Format: uuid */
             knowledge_base_id: string;
+            /** Format: int32 */
+            line_count: number;
             /** Format: uuid */
             request_id: string;
             source_commit_oid?: string | null;
@@ -12479,6 +13387,89 @@ export interface operations {
             };
         };
     };
+    agent_binding_grants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                binding: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GrantList"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    agent_binding_grant_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                binding: string;
+                grant: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GrantDecision"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BindingGrantView"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     agent_ownership_requests: {
         parameters: {
             query?: never;
@@ -12569,6 +13560,103 @@ export interface operations {
                 content?: never;
             };
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    agent_runs_list: {
+        parameters: {
+            query?: {
+                project_id?: string;
+                agent_id?: string;
+                scenario?: string;
+                status?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRunView"][];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    agent_run_detail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRunDetail"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    agent_run_cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Change"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13864,6 +14952,154 @@ export interface operations {
             };
         };
     };
+    agent_draft_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DraftUpdate"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftChanged"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    agent_version_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CandidateCreate"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentVersionView"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    agent_version_publish: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VersionPublish"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionPublished"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     agent_detail: {
         parameters: {
             query?: never;
@@ -14450,6 +15686,89 @@ export interface operations {
         requestBody?: never;
         responses: {
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    flow_instance_agent_roles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instance: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstanceAgentRoles"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    flow_instance_agent_role_reassign: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instance: string;
+                role: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstanceRoleReassign"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstanceRoleReassigned"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15099,6 +16418,12 @@ export interface operations {
                 };
                 content?: never;
             };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -15107,9 +16432,13 @@ export interface operations {
             };
         };
     };
-    document_reindex: {
+    document_content: {
         parameters: {
-            query?: never;
+            query?: {
+                version?: number | null;
+                start_line?: number | null;
+                end_line?: number | null;
+            };
             header?: never;
             path: {
                 id: string;
@@ -15124,7 +16453,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DocumentMutation"];
+                    "application/json": components["schemas"]["DocumentContent"];
                 };
             };
             403: {
@@ -15164,7 +16493,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["DocumentVersionRow"][];
+                    "application/json": components["schemas"]["DocumentVersionMeta"][];
                 };
             };
             403: {
@@ -15212,6 +16541,12 @@ export interface operations {
                 content?: never;
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15318,7 +16653,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["KnowledgeQueryInput"];
+                "application/json": components["schemas"]["GropInput"];
             };
         };
         responses: {
@@ -15482,6 +16817,31 @@ export interface operations {
             };
         };
     };
+    mcp_tools: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpToolView"][];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     me: {
         parameters: {
             query?: never;
@@ -15500,6 +16860,129 @@ export interface operations {
                 };
             };
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    agent_bindings_me: {
+        parameters: {
+            query?: {
+                purpose?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BindingView"][];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    agent_bindings_me_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BindingDraft"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BindingPreview"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    agent_bindings_me_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BindingDraft"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BindingPutResult"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15847,6 +17330,45 @@ export interface operations {
             };
         };
     };
+    model_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Change"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     model_update: {
         parameters: {
             query?: never;
@@ -15969,6 +17491,46 @@ export interface operations {
                 content?: never;
             };
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    model_price_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                price_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Change"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -20118,7 +21680,10 @@ export interface operations {
     };
     record_html_agent_session: {
         parameters: {
-            query?: never;
+            query: {
+                /** @description 必填：支持字段编辑的项目授权。 */
+                binding_id: string;
+            };
             header?: never;
             path: {
                 id: string;
@@ -22100,6 +23665,223 @@ export interface operations {
             };
         };
     };
+    agent_bindings_project: {
+        parameters: {
+            query?: {
+                purpose?: string;
+            };
+            header?: never;
+            path: {
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BindingView"][];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    agent_bindings_project_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BindingDraft"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BindingPreview"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    agent_bindings_project_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project: string;
+                agent: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BindingDraft"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BindingPutResult"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    project_agent_roles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectAgentRoles"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    project_agent_role_assign: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project: string;
+                role: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleAssignInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleAssigned"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     providers: {
         parameters: {
             query?: never;
@@ -22159,6 +23941,45 @@ export interface operations {
                 content?: never;
             };
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    provider_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Change"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -30600,6 +32421,123 @@ export interface operations {
                 content?: never;
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    agent_bindings_tenant: {
+        parameters: {
+            query?: {
+                purpose?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BindingView"][];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    agent_bindings_tenant_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BindingDraft"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BindingPreview"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    agent_bindings_tenant_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BindingDraft"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BindingPutResult"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

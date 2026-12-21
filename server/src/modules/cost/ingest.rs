@@ -1226,7 +1226,7 @@ pub(super) async fn correct_time(
 #[derive(FromRow)]
 struct RuntimeUsageRow {
     call_id: Uuid,
-    run_id: Uuid,
+    run_id: Option<Uuid>,
     status: String,
     usage: Value,
     cost: f64,
@@ -1246,6 +1246,9 @@ struct RuntimeUsageRow {
     cache_hit_input_tokens: Option<i64>,
     output_tokens: Option<i64>,
     usage_cost: Option<f64>,
+    origin_kind: String,
+    business_module: Option<String>,
+    business_ref: Option<String>,
 }
 
 async fn sync_runtime_usage(tx: &mut Tx, only_project: Option<Uuid>) -> Result<i64> {
@@ -1267,10 +1270,10 @@ async fn sync_runtime_usage(tx: &mut Tx, only_project: Option<Uuid>) -> Result<i
              COALESCE((mc.usage->>'input_tokens')::bigint,u.input_tokens) AS input_tokens,
              COALESCE((mc.usage->>'cache_hit_input_tokens')::bigint,u.cache_hit_input_tokens) AS cache_hit_input_tokens,
              COALESCE((mc.usage->>'output_tokens')::bigint,u.output_tokens) AS output_tokens,
-             u.cost::float8 AS usage_cost
-           FROM agent_runtime_model_calls mc
-           JOIN agent_runtime_runs r ON r.id=mc.run_id AND r.tenant_id=mc.tenant_id
-           JOIN agent_runtime_threads th ON th.id=r.thread_id AND th.tenant_id=mc.tenant_id
+             u.cost::float8 AS usage_cost,NULL::text AS business_module,NULL::text AS business_ref
+           FROM model_calls mc
+           JOIN agent_runs r ON r.id=mc.run_id AND r.tenant_id=mc.tenant_id
+           JOIN agent_threads th ON th.id=r.thread_id AND th.tenant_id=mc.tenant_id
            LEFT JOIN usage_entries u ON u.tenant_id=mc.tenant_id
              AND u.receipt_key='agent-runtime:'||mc.id::text
            LEFT JOIN tasks t ON th.origin_kind='workflow_task' AND t.tenant_id=mc.tenant_id AND t.id=th.origin_id
@@ -1280,6 +1283,22 @@ async fn sync_runtime_usage(tx: &mut Tx, only_project: Option<Uuid>) -> Result<i
            LEFT JOIN agent_workspaces aw ON aw.tenant_id=s.tenant_id AND aw.id=s.workspace_id
            LEFT JOIN workspace_roots wr ON wr.tenant_id=aw.tenant_id AND wr.id=aw.project_workspace_root_id
            WHERE NOT EXISTS (
+             SELECT 1 FROM cost_entries ce
+             WHERE ce.tenant_id=mc.tenant_id AND ce.source_system='agent_runtime'
+               AND ce.source_line_id='model_call:'||mc.id::text
+           )
+           UNION ALL
+           SELECT mc.id AS call_id,NULL::uuid AS run_id,mc.status,mc.usage,
+             mc.cost::float8 AS cost,mc.currency,mc.created_at AS occurred_at,mc.finished_at,
+             'business'::text AS origin_kind,NULL::uuid AS project_id,
+             NULL::uuid AS task_id,NULL::uuid AS instance_id,NULL::text AS node_key,NULL::int AS round,
+             NULL::uuid AS record_id,mc.business_module AS model_name,mc.status AS call_status,mc.error_code,
+             (mc.usage->>'input_tokens')::bigint AS input_tokens,
+             (mc.usage->>'cache_hit_input_tokens')::bigint AS cache_hit_input_tokens,
+             (mc.usage->>'output_tokens')::bigint AS output_tokens,
+             NULL::float8 AS usage_cost,mc.business_module AS business_module,mc.business_ref AS business_ref
+           FROM model_calls mc
+           WHERE mc.source='business' AND NOT EXISTS (
              SELECT 1 FROM cost_entries ce
              WHERE ce.tenant_id=mc.tenant_id AND ce.source_system='agent_runtime'
                AND ce.source_line_id='model_call:'||mc.id::text
@@ -1323,8 +1342,23 @@ async fn sync_runtime_usage(tx: &mut Tx, only_project: Option<Uuid>) -> Result<i
             "result_state":if row.status=="failed" {"failed"} else {"pending"},
             "run_id":row.run_id,"call_id":row.call_id,"step_no":row.usage.get("step_no"),
             "model_call_status":row.status,"error_code":row.error_code,
-            "missing_price":amount.is_none(),"source":"agent_runtime"
+            "missing_price":amount.is_none(),
+            "source":if row.origin_kind=="business" {"business_model"} else {"agent_runtime"},
+            "business_module":row.business_module,"business_ref":row.business_ref
         });
+        let description = if row.origin_kind == "business" {
+            format!(
+                "业务模型调用 · {} · {}",
+                row.model_name.as_deref().unwrap_or("unknown"),
+                row.status
+            )
+        } else {
+            format!(
+                "智能体模型调用 · {} · {}",
+                row.model_name.as_deref().unwrap_or("unknown"),
+                row.status
+            )
+        };
         let id: Option<Uuid> = sqlx::query_scalar(
             "INSERT INTO cost_entries(tenant_id,project_id,category,source_system,source_line_id,description,
                occurred_at,quantity,unit,currency,amount,status,detail,task_id,instance_id,node_key,round,payload_hash,record_id)
@@ -1333,7 +1367,7 @@ async fn sync_runtime_usage(tx: &mut Tx, only_project: Option<Uuid>) -> Result<i
         )
         .bind(row.project_id)
         .bind(format!("model_call:{}", row.call_id))
-        .bind(format!("智能体模型调用 · {} · {}", row.model_name.as_deref().unwrap_or("unknown"), row.status))
+        .bind(description)
         .bind(row.occurred_at)
         .bind((input + output).to_string())
         .bind(&row.currency)
@@ -1358,6 +1392,7 @@ async fn sync_runtime_usage(tx: &mut Tx, only_project: Option<Uuid>) -> Result<i
                 u.model_id,u.created_at,u.input_tokens,u.cache_hit_input_tokens,u.output_tokens,u.cost::float8,u.currency
          FROM usage_entries u
          WHERE u.agent_run_id IS NOT NULL
+           AND (u.receipt_key IS NULL OR u.receipt_key NOT LIKE 'agent-runtime:%')
            AND NOT EXISTS (
              SELECT 1 FROM cost_entries ce
              WHERE ce.tenant_id=u.tenant_id AND ce.source_system='usage_ledger'

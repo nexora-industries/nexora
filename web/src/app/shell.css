@@ -581,7 +581,7 @@ header,
 .workspace {
   display: grid;
   height: 100dvh;
-  grid-template-columns: clamp(218px, 17vw, 268px) minmax(0, 1fr);
+  grid-template-columns: 240px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
 }
 .workspace-body {
@@ -589,46 +589,74 @@ header,
   grid-template-rows: auto minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
-  background: var(--surface);
+  background: var(--bg);
 }
 aside {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--surface);
+  background: var(--sidebar);
   border-right: 1px solid var(--line);
 }
 .sidebar-top {
-  min-height: 72px;
-  padding: 0 24px;
+  min-height: 60px;
+  padding: 0 20px;
 }
 nav {
-  padding: 0 14px 16px;
+  padding: 4px 12px 16px;
   flex: 1;
   overflow: auto;
 }
 .nav-group {
-  margin-top: 16px;
+  margin-top: 22px;
+}
+.nav-group-heading {
+  display: flex;
+  align-items: center;
+  min-height: 26px;
+  margin-bottom: 6px;
+}
+.nav-group-heading .group-label {
+  flex: 1;
+  margin-bottom: 0;
+}
+.nav-group-toggle {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-right: 6px;
+  border-radius: 7px;
+  color: var(--muted);
+}
+.nav-group-toggle:hover {
+  color: var(--ink);
+  background: var(--soft);
+}
+.nav-group-toggle[aria-expanded="false"] svg {
+  transform: rotate(-90deg);
 }
 .group-label {
   display: block;
   font-size: 12px;
   color: var(--muted);
-  margin: 0 13px 7px;
-  letter-spacing: 0.05em;
+  margin: 0 12px 7px;
+  letter-spacing: 0.04em;
   font-weight: 500;
 }
 .nav-item {
   position: relative;
-  margin-top: 3px;
+  margin-top: 2px;
 }
 .nav-item a {
-  min-height: clamp(33px, 4.25dvh, 43px);
-  gap: 13px;
-  padding: 6px 14px;
-  border-radius: 9px;
+  min-height: 40px;
+  gap: 12px;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
   color: var(--body);
   font-size: 14px;
+  font-weight: 500;
 }
 .nav-item a.sub {
   padding-left: 34px;
@@ -636,15 +664,31 @@ nav {
 }
 .nav-item a:hover,
 .nav-item button:hover {
-  background: var(--soft);
+  background: light-dark(#00000005, #ffffff08);
 }
 .nav-item .active {
-  background: var(--tint);
-  color: var(--accent);
-  font-weight: 600;
+  border-color: transparent;
+  background: color-mix(in srgb, var(--brand) 12%, transparent);
+  color: light-dark(var(--accent), #b4c0ff);
+  font-weight: 500;
 }
 .nav-item .active svg {
-  stroke-width: 2.2;
+  stroke-width: 2;
+}
+.nav-item .nav-count {
+  min-width: 22px;
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--soft);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.nav-item .active .nav-count {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--brand) 12%, var(--surface));
 }
 .nav-item button {
   position: absolute;
@@ -659,19 +703,19 @@ nav {
   transform: rotate(180deg);
 }
 .profile {
-  padding: 16px 19px;
-  gap: 11px;
+  padding: 12px 16px;
+  gap: 10px;
   border-top: 1px solid var(--line);
   font-size: 14px;
 }
 .profile .avatar {
-  width: 37px;
-  height: 37px;
+  width: 34px;
+  height: 34px;
 }
 header {
-  height: 65px;
+  height: 60px;
   border-bottom: 1px solid var(--line);
-  background: var(--surface);
+  background: var(--sidebar);
   padding: 0 var(--padding);
   gap: 14px;
   color: var(--muted);
@@ -782,18 +826,34 @@ a.group-label:hover {
 }
 main {
   container-type: inline-size;
-  --padding: clamp(16px, 1.5vw, 24px);
-  --section-gap: 12px;
+  --padding: clamp(18px, 1.5vw, 24px);
+  --section-gap: 16px;
   --section-radius: 12px;
-  padding: 16px;
+  padding: 24px;
   display: flex;
   flex-direction: column;
   min-width: 0;
   overflow: auto;
-  background: light-dark(color-mix(in srgb, var(--line) 28%, var(--bg)), var(--bg));
+  background: var(--bg);
 }
 main > * {
   flex-shrink: 0;
+  width: 100%;
+  max-width: 1920px;
+  margin-inline: auto;
+}
+main > :first-child {
+  animation: workspace-page-in 0.2s ease-out;
+}
+@keyframes workspace-page-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 main > .empty {
   border-radius: var(--section-radius);
@@ -807,13 +867,14 @@ main > [role="alert"] {
 }
 @media (min-width: 768px) {
   .compact {
-    grid-template-columns: 73px minmax(0, 1fr);
+    grid-template-columns: 64px minmax(0, 1fr);
   }
   .compact .brand strong,
   .compact .brand span,
   .compact .nav-item span,
   .compact .nav-item button,
   .compact .group-label,
+  .compact .nav-group-toggle,
   .compact .profile div {
     display: none;
   }
@@ -834,14 +895,14 @@ main > [role="alert"] {
 }
 @media (max-height: 825px) {
   .nav-group {
-    margin-top: 10px;
+    margin-top: 14px;
   }
   .nav-item a {
-    min-height: 31px;
+    min-height: 36px;
     padding-block: 4px;
   }
   .sidebar-top {
-    min-height: 62px;
+    min-height: 58px;
   }
   .profile {
     padding-block: 10px;
@@ -849,8 +910,8 @@ main > [role="alert"] {
 }
 @media (max-width: 1040px) {
   main {
-    padding: 12px;
-    --section-gap: 10px;
+    padding: 16px;
+    --section-gap: 12px;
   }
   .login-body {
     padding-inline: 5vw;
@@ -931,7 +992,7 @@ main > [role="alert"] {
     display: flex;
   }
   .nav-item a {
-    min-height: 38px;
+    min-height: 44px;
   }
   header {
     height: 55px;
@@ -1012,5 +1073,11 @@ main > [role="alert"] {
 @media (max-width: 767px) {
   .slogan .star-label {
     display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  main > :first-child {
+    animation: none;
   }
 }

@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 185" fill="none">
+  <defs>
+    <linearGradient id="light" x1=".4" y1="0" x2=".6" y2=".9">
+      <stop stop-color="#fff"/>
+      <stop offset="1" stop-color="#f6faff" stop-opacity=".1"/>
+    </linearGradient>
+    <linearGradient id="edge" x1=".2" y1="0" x2=".84" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset="1" stop-color="#a2c5ff"/>
+    </linearGradient>
+    <linearGradient id="wing" x1=".26" y1=".45" x2=".56" y2="1">
+      <stop stop-color="#90baff"/>
+      <stop offset="1" stop-color="#526ef0"/>
+    </linearGradient>
+    <linearGradient id="front" x1=".1" y1="1" x2=".82" y2=".16">
+      <stop stop-color="#4766ec"/>
+      <stop offset=".7" stop-color="#8baaff"/>
+      <stop offset="1" stop-color="#c1daff"/>
+    </linearGradient>
+    <linearGradient id="trail">
+      <stop stop-color="#749aff" stop-opacity="0"/>
+      <stop offset=".6" stop-color="#789afa"/>
+      <stop offset="1" stop-color="#6296fa"/>
+    </linearGradient>
+    <path id="star" d="M0-11Q1-1 9 0Q1 1 0 11Q-1 1-9 0Q-1-1 0-11Z" fill="white"/>
+    <filter id="blur" x="-40%" y="-80%" width="180%" height="320%">
+      <feGaussianBlur stdDeviation="9"/>
+    </filter>
+  </defs>
+  <path d="M88 155Q99 126 137 132C138 99 201 87 216 121Q227 116 245 133Q274 129 287 169Z" fill="url(#light)" opacity=".65"/>
+  <path d="M323 148Q329 120 360 114C352 92 383 65 408 80C421 29 487 33 494 62Q510 51 535 60V181H330Z" fill="url(#light)" opacity=".85"/>
+  <path d="M47 188Q89 152 139 161Q151 136 187 149C195 122 260 115 274 157C291 149 312 154 329 166C354 112 405 96 436 118C459 92 484 92 512 109V193Z" fill="url(#light)" opacity=".93"/>
+  <path d="M15 94C73 60 175 70 171 103C167 144 103 124 124 96C141 73 188 119 226 124Q263 129 302 94" stroke="url(#trail)" stroke-width="2" stroke-dasharray="5 7" stroke-linecap="round"/>
+  <use href="#star" transform="translate(195 51) scale(1.2)"/>
+  <use href="#star" transform="translate(419 98)"/>
+  <use href="#star" transform="translate(235 100) scale(.6)"/>
+  <use href="#star" transform="translate(387 19) scale(.6)"/>
+  <circle cx="223" cy="30" r="3.6" fill="#fff"/>
+  <circle cx="447" cy="28" r="4" fill="#fff"/>
+  <circle cx="87" cy="44" r="3" fill="#8aa9ff"/>
+  <g transform="rotate(-9 315 89) translate(4 4)">
+    <path d="m214 66 174-25-42 102-46-35-28 11-7-29Z" fill="#446ded" opacity=".28" filter="url(#blur)"/>
+    <path d="M211 49 395 25 271 120 261 78Z" fill="url(#wing)"/>
+    <path d="M270 119 285 82 395 25Z" fill="#3858da"/>
+    <path d="m270 119 36-21 89-73-105 56Z" fill="#6682f1"/>
+    <path d="m211 49 184-24-134 53Z" fill="url(#edge)" stroke="#fff" stroke-linejoin="round" stroke-width="1.3"/>
+    <path d="M395 25 337 137 281 82Z" fill="url(#front)" stroke="#9cbfff" stroke-linejoin="round"/>
+    <path d="m271 120 10-38 114-57Z" fill="#a6c5ff"/>
+    <path d="m271 120 10-38 114-57-111 58Z" fill="white" opacity=".9"/>
+    <path d="M337 137 395 25l-46 97Z" fill="#4162e1"/>
+    <path d="M214 51 260 79 395 25 261 76Z" fill="#f7fcff"/>
+  </g>
+</svg>

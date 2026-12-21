@@ -59,6 +59,7 @@ pub async fn connect(
             .connect(owner)
             .await?;
         sqlx::migrate!().run(&migrations).await?;
+        modules::knowledge_store::migrate_legacy(&migrations).await?;
         modules::html_store::migrate_legacy_records(&migrations).await?;
         modules::workspace_storage::migrate_legacy(
             &migrations,
@@ -195,6 +196,32 @@ async fn request_context(mut req: Request, next: Next) -> Response {
             .is_some_and(|v| v == "application/json")
     {
         res = Error::new(res.status(), "invalid_request", "请求格式不正确").into_response();
+    }
+    // 错误响应统一携带 request_id，与响应头一致，便于对账与排查。
+    if res.status().is_client_error()
+        && res
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|value| value == "application/json")
+    {
+        let (parts, body) = res.into_parts();
+        let bytes = axum::body::to_bytes(body, 1024 * 1024)
+            .await
+            .unwrap_or_default();
+        if let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&bytes)
+            && let Some(object) = value.as_object_mut()
+        {
+            object
+                .entry("request_id")
+                .or_insert_with(|| serde_json::json!(id));
+            if let Ok(payload) = serde_json::to_vec(&value) {
+                res = Response::from_parts(parts, axum::body::Body::from(payload));
+            } else {
+                res = Response::from_parts(parts, axum::body::Body::from(bytes));
+            }
+        } else {
+            res = Response::from_parts(parts, axum::body::Body::from(bytes));
+        }
     }
     res.headers_mut()
         .insert("x-request-id", id.to_string().parse().unwrap());

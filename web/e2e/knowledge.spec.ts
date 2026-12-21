@@ -8,7 +8,7 @@ async function login(page: Page) {
   await expect(page.getByRole("heading", { name: /你好/ })).toBeVisible();
 }
 
-test("知识库上传、版本、索引与检索引用", async ({ page }) => {
+test("知识库 Markdown 文件、版本与跨文件行号检索", async ({ page }) => {
   const suffix = Date.now();
   const baseName = `产品知识库${suffix}`;
   const docName = `物料手册${suffix}`;
@@ -27,24 +27,29 @@ test("知识库上传、版本、索引与检索引用", async ({ page }) => {
   await page.getByRole("button", { name: "上传文档" }).click();
   dialog = page.getByRole("dialog");
   await dialog.getByLabel("文档名称").fill(docName);
+  await dialog.getByLabel("逻辑路径").fill(`guides/materials-${suffix}.md`);
   await dialog
-    .getByLabel("文档内容")
+    .getByLabel("Markdown 正文")
     .fill("活动物料包括展台、海报和礼品。\n展台需要提前两天到场。");
   await dialog.getByRole("button", { name: "保存" }).click();
   await expect(dialog).toBeHidden();
   let row = page.locator(".knowledge-document-row").filter({ hasText: docName });
   await expect(row).toContainText("v1");
-  await expect(row).toContainText("已索引");
+  await expect(row).toContainText("文件就绪");
 
   await page.getByLabel("检索知识库").fill("展台");
   await page.getByRole("button", { name: "检索" }).click();
-  const hit = page.locator(".task-card").filter({ hasText: docName }).first();
+  const hit = page
+    .locator(".task-card")
+    .filter({ hasText: docName })
+    .filter({ hasText: "第 2 行" });
   await expect(hit).toContainText("v1");
-  await expect(hit).toContainText("分段");
+  await expect(hit).toContainText("第 2 行");
   await expect(hit).toContainText("展台需要提前两天到场");
 
   await row.getByRole("button", { name: "新版本" }).click();
   dialog = page.getByRole("dialog");
+  await dialog.getByLabel("版本说明").fill("更新物料清单");
   await dialog.getByLabel("新版本内容").fill("新版物料手册：展台、灯光和宣传品。");
   await dialog.getByRole("button", { name: "保存" }).click();
   await expect(dialog).toBeHidden();

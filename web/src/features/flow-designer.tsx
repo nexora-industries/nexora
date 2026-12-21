@@ -4,6 +4,7 @@ import {
   type Connection,
   type Edge as FlowEdgeView,
   Handle,
+  MarkerType,
   type Node as FlowNodeView,
   type NodeChange,
   type NodeProps,
@@ -13,21 +14,34 @@ import {
   ReactFlowProvider,
   applyNodeChanges,
   useReactFlow,
+  useStore,
+  useViewport,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { useQuery } from "@tanstack/react-query";
 import {
+  Bot,
   CalendarDays,
+  ClipboardCheck,
   Clock,
+  Crosshair,
+  GitBranch,
   GitMerge,
   Layers,
+  MousePointer2,
   PlayCircle,
   Plus,
+  Route,
+  Settings2,
+  SquareDashed,
   Trash2,
   UserRound,
+  UsersRound,
   Workflow,
+  X,
+  Zap,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useConfirm } from "../components/dialog-provider";
 import { Button } from "../components/ui/button";
 import { api, type Models } from "../lib/api";
@@ -62,6 +76,7 @@ type FlowNodeCardData = {
   nodeKey: string;
   mode?: string | null;
   executor: string;
+  agent: boolean;
   viewCount: number;
   dueHours?: number | null;
   planDays?: number | null;
@@ -95,17 +110,30 @@ function executorLabel(
 }
 
 function FlowNodeCard({ data, selected }: NodeProps<FlowCardNode>) {
+  const Icon = data.agent ? Bot : data.mode === "countersign" ? UsersRound : ClipboardCheck;
   return (
-    <div className={`flow-node-card${selected ? " selected" : ""}`}>
+    <div
+      className={`flow-node-card${selected ? " selected" : ""}`}
+      title={`${data.name} · ${data.nodeKey}`}
+    >
       <Handle type="target" position={Position.Left} />
       <div className="flow-node-head">
-        <strong className="flow-node-name">{data.name}</strong>
+        <span className="flow-node-icon">
+          <Icon size={19} />
+        </span>
+        <div className="min-w-0">
+          <strong className="flow-node-name" title={data.name}>
+            {data.name || "未命名节点"}
+          </strong>
+          <span className="flow-node-key mono" title={data.nodeKey}>
+            {data.nodeKey}
+          </span>
+        </div>
+      </div>
+      <div className="flow-node-keyrow">
         <span className={`flow-node-mode mode-${data.mode ?? "direct"}`}>
           {nodeModeLabel(data.mode)}
         </span>
-      </div>
-      <div className="flow-node-keyrow">
-        <span className="flow-node-key mono">{data.nodeKey}</span>
         <span className="flow-node-flags">
           {data.isStart && <span className="flow-node-flag start">起点</span>}
           {data.terminal && <span className="flow-node-flag terminal">终止</span>}
@@ -122,35 +150,62 @@ function FlowNodeCard({ data, selected }: NodeProps<FlowCardNode>) {
           <UserRound size={11} />
           <span>{data.executor}</span>
         </span>
-        <span
-          className={
-            data.viewCount === 0
-              ? "flow-node-meta-item warning"
-              : "flow-node-meta-item"
-          }
-        >
+        <span className={data.viewCount === 0 ? "flow-node-meta-item warning" : "flow-node-meta-item"}>
           <Layers size={11} />
           <span>{data.viewCount === 0 ? "未配置视图" : `${data.viewCount} 个视图`}</span>
         </span>
         {data.dueHours ? (
-          <span className="flow-node-meta-item">
+          <span className="flow-node-meta-item" title={`期限 ${data.dueHours} 小时`}>
             <Clock size={11} />
-            <span>期限 {data.dueHours}h</span>
+            <span>
+              <span className="node-time-label">期限 </span>
+              {data.dueHours}h
+            </span>
           </span>
         ) : null}
         {data.planDays ? (
-          <span className="flow-node-meta-item">
+          <span className="flow-node-meta-item" title={`计划 ${data.planDays} 天`}>
             <CalendarDays size={11} />
-            <span>计划 {data.planDays} 天</span>
+            <span>
+              <span className="node-time-label">计划 </span>
+              {data.planDays} 天
+            </span>
           </span>
         ) : null}
       </div>
       <Handle type="source" position={Position.Right} />
+      <Handle
+        type="source"
+        position={Position.Left}
+        id="reverse-out"
+        isConnectable={false}
+        className="flow-route-port"
+      />
+      <Handle
+        type="target"
+        position={Position.Right}
+        id="reverse-in"
+        isConnectable={false}
+        className="flow-route-port"
+      />
     </div>
   );
 }
 
 const flowNodeTypes = { flowNode: FlowNodeCard };
+const emptyNodes: FlowNode[] = [];
+
+const canvasFit = { padding: { x: "6%", top: "22px", bottom: "64px" }, maxZoom: 1.2 } as const;
+
+function CanvasZoom() {
+  const { zoom } = useViewport();
+  const { zoomTo } = useReactFlow();
+  return (
+    <button type="button" className="canvas-zoom" title="还原至 100%" onClick={() => zoomTo(1)}>
+      {Math.round(zoom * 100)}%
+    </button>
+  );
+}
 
 function FlowCanvas({
   flow,
@@ -162,9 +217,8 @@ function FlowCanvas({
   onSelect,
   onMoveNode,
   onConnect,
-  onDropNode,
   onAddNode,
-  onAutoLayout,
+  onSelectEdge,
 }: {
   flow: Flow;
   members?: MemberOption[];
@@ -175,13 +229,22 @@ function FlowCanvas({
   onSelect: (key: string | null) => void;
   onMoveNode: (key: string, x: number, y: number) => void;
   onConnect: (source: string, target: string) => void;
-  onDropNode: (x: number, y: number) => void;
-  onAddNode: () => void;
-  onAutoLayout: () => void;
+  onAddNode: (x: number, y: number) => void;
+  onSelectEdge: (index: number) => void;
 }) {
   const { fitView, screenToFlowPosition } = useReactFlow();
+  const overview = useStore((state) => state.transform[2] < 0.65);
+  const canvasWidth = useStore((state) => state.width);
+  const previousWidth = useRef(0);
+  useEffect(() => {
+    if (!canvasWidth) return;
+    if (previousWidth.current && previousWidth.current !== canvasWidth) {
+      fitView(canvasFit);
+    }
+    previousWidth.current = canvasWidth;
+  }, [canvasWidth, fitView]);
   const [nodes, setNodes] = useState<FlowCardNode[]>([]);
-  const sourceNodes = flow.nodes ?? [];
+  const sourceNodes = flow.nodes ?? emptyNodes;
   useEffect(() => {
     const startKey = flow.start ?? sourceNodes[0]?.key ?? null;
     setNodes(
@@ -198,6 +261,7 @@ function FlowCanvas({
           name: node.name,
           nodeKey: node.key,
           mode: node.mode,
+          agent: node.executor?.type === "agent",
           executor: executorLabel(node.executor, members, agents),
           viewCount: node.views?.length ?? 0,
           dueHours: node.due_hours,
@@ -211,25 +275,43 @@ function FlowCanvas({
   }, [sourceNodes, selectedKey, rangeNodes, flow.start, members, agents]);
   useEffect(() => {
     if (fitToken === 0) return;
-    const frame = requestAnimationFrame(() =>
-      fitView({ padding: 0.2, duration: 250, maxZoom: 1 }),
-    );
+    const frame = requestAnimationFrame(() => fitView(canvasFit));
     return () => cancelAnimationFrame(frame);
   }, [fitToken, fitView]);
-  const edges: FlowEdgeView[] = (flow.edges ?? []).map((edge, index) => ({
-    id: `${edge.from}-${edge.to}-${edge.kind ?? "normal"}-${index}`,
-    source: edge.from,
-    target: edge.to,
-    label:
-      edge.kind === "return"
-        ? "退回"
-        : edge.label || (edge.kind === "default" ? "默认" : undefined),
-    animated: edge.kind === "return",
-    style: edge.kind === "return" ? { stroke: "var(--negative)" } : undefined,
-  }));
+  const positions = new Map(sourceNodes.map((node) => [node.key, node.x ?? 0]));
+  const edges: FlowEdgeView[] = (flow.edges ?? []).map((edge, index) => {
+    // In folded rows, direct forward edges out of the side facing the next node.
+    const reverse =
+      edge.kind !== "return" && (positions.get(edge.from) ?? 0) > (positions.get(edge.to) ?? 0);
+    return {
+      id: `${edge.from}-${edge.to}-${edge.kind ?? "normal"}-${index}`,
+      source: edge.from,
+      target: edge.to,
+      sourceHandle: reverse ? "reverse-out" : undefined,
+      targetHandle: reverse ? "reverse-in" : undefined,
+      label:
+        edge.kind === "return" ? "退回" : edge.label || (edge.kind === "default" ? "默认" : undefined),
+      data: { index },
+      animated: edge.kind === "return",
+      markerEnd: {
+        type: MarkerType.ArrowClosed,
+        color: edge.kind === "return" ? "var(--negative)" : "var(--accent)",
+      },
+      style: {
+        stroke: edge.kind === "return" ? "var(--negative)" : "var(--accent)",
+        strokeWidth: 1.6,
+        opacity:
+          rangeNodes?.length && (!rangeNodes.includes(edge.from) || !rangeNodes.includes(edge.to))
+            ? 0.25
+            : 1,
+      },
+    };
+  });
   return (
     <div
       className="flow-canvas"
+      data-dense={sourceNodes.length > 6 || undefined}
+      data-overview={overview || undefined}
       role="application"
       aria-label="流程画布"
       onDragOver={(event) => event.preventDefault()}
@@ -237,7 +319,7 @@ function FlowCanvas({
         event.preventDefault();
         if (!event.dataTransfer.getData("application/flow-node")) return;
         const position = screenToFlowPosition({ x: event.clientX, y: event.clientY });
-        onDropNode(position.x, position.y);
+        onAddNode(position.x, position.y);
       }}
     >
       <ReactFlow
@@ -245,7 +327,16 @@ function FlowCanvas({
         edges={edges}
         nodeTypes={flowNodeTypes}
         fitView
-        fitViewOptions={{ padding: 0.2, maxZoom: 1 }}
+        fitViewOptions={canvasFit}
+        minZoom={0.1}
+        ariaLabelConfig={{
+          "controls.ariaLabel": "画布工具",
+          "controls.zoomIn.ariaLabel": "放大",
+          "controls.zoomOut.ariaLabel": "缩小",
+          "controls.fitView.ariaLabel": "适应画布",
+          "controls.interactive.ariaLabel": "锁定或解锁画布",
+        }}
+        onEdgeClick={(_, edge) => onSelectEdge(Number(edge.data?.index))}
         onNodesChange={(changes: NodeChange<FlowCardNode>[]) =>
           setNodes((current) => applyNodeChanges(changes, current))
         }
@@ -253,28 +344,44 @@ function FlowCanvas({
         onNodeClick={(_, node) => onSelect(node.id)}
         onPaneClick={() => onSelect(null)}
         onConnect={(connection: Connection) => {
-          if (connection.source && connection.target)
-            onConnect(connection.source, connection.target);
+          if (connection.source && connection.target) onConnect(connection.source, connection.target);
         }}
         deleteKeyCode={null}
       >
-        <Panel position="top-right" className="flow-canvas-actions">
-          <Button variant="outline" onClick={onAddNode}>
-            <Plus size={15} />
-            新增节点
-          </Button>
-          <Button
-            variant="outline"
-            onClick={onAutoLayout}
-            disabled={sourceNodes.length === 0}
-            title="按流程先后自动排列节点并避开重叠，可撤销"
-          >
-            <Workflow size={15} />
-            自动布局
-          </Button>
-        </Panel>
-        <Background />
-        <Controls />
+        <Background gap={18} size={1.1} color="var(--dot-color)" />
+        <Controls orientation="horizontal" fitViewOptions={canvasFit}>
+          <CanvasZoom />
+        </Controls>
+        {sourceNodes.length > 0 ? (
+          <Panel position="bottom-right" className="flow-locate">
+            <Crosshair size={15} />
+            <select
+              aria-label="定位节点"
+              value=""
+              onChange={(event) => {
+                const id = event.target.value;
+                if (!id) return;
+                onSelect(id);
+                fitView({ nodes: [{ id }], ...canvasFit, duration: 220 });
+              }}
+            >
+              <option value="" disabled>
+                定位节点
+              </option>
+              {sourceNodes.map((node) => (
+                <option key={node.key} value={node.key}>
+                  {node.name} · {node.key}
+                </option>
+              ))}
+            </select>
+          </Panel>
+        ) : (
+          <div className="flow-empty-canvas">
+            <Workflow size={32} />
+            <strong>添加第一个节点</strong>
+            <span>点击「新增节点」或将它拖到画布上</span>
+          </div>
+        )}
       </ReactFlow>
     </div>
   );
@@ -412,12 +519,7 @@ function TriggerPreview({
                   · 运行范围：{result.range_name}（{result.range_key}）
                 </span>
               )}
-              {result.entry_node_name && (
-                <span>
-                  {" "}
-                  · 入口：{result.entry_node_name}
-                </span>
-              )}
+              {result.entry_node_name && <span> · 入口：{result.entry_node_name}</span>}
               {result.exits && result.exits.length > 0 && (
                 <span>
                   {" "}
@@ -474,25 +576,15 @@ function NodeProperties({
   }
   return (
     <div className="props-body">
-      <h2>节点属性</h2>
       <label>
         节点名称
-        <input
-          value={node.name}
-          onChange={(event) => onUpdate({ name: event.target.value })}
-        />
+        <input value={node.name} onChange={(event) => onUpdate({ name: event.target.value })} />
       </label>
       <label>
         节点标识
-        <input
-          className="mono"
-          value={node.key}
-          onChange={(event) => onRename(event.target.value)}
-        />
+        <input className="mono" value={node.key} onChange={(event) => onRename(event.target.value)} />
       </label>
-      <p className="muted text-xs">
-        流程：{flow.name || flow.key}
-      </p>
+      <p className="muted text-xs">流程：{flow.name || flow.key}</p>
       <label>
         说明
         <textarea
@@ -504,7 +596,7 @@ function NodeProperties({
 
       <section className="props-section">
         <h3>视图授权</h3>
-        <p className="muted text-xs">每行一个视图；未配置视图或未选权限时节点校验不通过。</p>
+        <p className="muted text-xs">请至少添加一个视图，并为每个视图勾选允许的操作。</p>
         {grants.map((grant, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: duplicate views are rejected by validation
           <div className="grant-card" key={index}>
@@ -524,9 +616,7 @@ function NodeProperties({
               <Button
                 variant="ghost"
                 title="移除视图授权"
-                onClick={() =>
-                  onUpdate({ views: grants.filter((_, i) => i !== index) })
-                }
+                onClick={() => onUpdate({ views: grants.filter((_, i) => i !== index) })}
               >
                 <Trash2 size={14} />
               </Button>
@@ -568,10 +658,7 @@ function NodeProperties({
           variant="outline"
           onClick={() =>
             onUpdate({
-              views: [
-                ...grants,
-                { view: views[0]?.key ?? "", actions: ["view"], scope: "all" },
-              ],
+              views: [...grants, { view: views[0]?.key ?? "", actions: ["view"], scope: "all" }],
             })
           }
         >
@@ -608,9 +695,7 @@ function NodeProperties({
             执行角色
             <select
               value={executor.role ?? "owner"}
-              onChange={(event) =>
-                onUpdate({ executor: { ...executor, role: event.target.value } })
-              }
+              onChange={(event) => onUpdate({ executor: { ...executor, role: event.target.value } })}
             >
               {roles.map((role) => (
                 <option key={role} value={role}>
@@ -661,7 +746,10 @@ function NodeProperties({
         )}
         <label>
           办理方式
-          <select value={node.mode ?? "direct"} onChange={(event) => onUpdate({ mode: event.target.value })}>
+          <select
+            value={node.mode ?? "direct"}
+            onChange={(event) => onUpdate({ mode: event.target.value })}
+          >
             <option value="direct">直接办理</option>
             <option value="claim">单人认领</option>
             <option value="countersign">多人会签</option>
@@ -798,21 +886,13 @@ function RangeProperties({
   const exits = range.exits ?? [];
   return (
     <div className="props-body">
-      <h2>运行范围属性</h2>
       <label>
         范围名称
-        <input
-          value={range.name}
-          onChange={(event) => onUpdate({ name: event.target.value })}
-        />
+        <input value={range.name} onChange={(event) => onUpdate({ name: event.target.value })} />
       </label>
       <label>
         范围标识
-        <input
-          className="mono"
-          value={range.key}
-          onChange={(event) => onRename(event.target.value)}
-        />
+        <input className="mono" value={range.key} onChange={(event) => onRename(event.target.value)} />
       </label>
       <label>
         说明
@@ -824,10 +904,7 @@ function RangeProperties({
       </label>
       <label>
         入口节点
-        <select
-          value={range.start}
-          onChange={(event) => onUpdate({ start: event.target.value })}
-        >
+        <select value={range.start} onChange={(event) => onUpdate({ start: event.target.value })}>
           <option value="">请选择入口</option>
           {nodes.map((node) => (
             <option key={node.key} value={node.key}>
@@ -868,9 +945,7 @@ function RangeProperties({
               checked={range.input.required ?? true}
               onChange={(event) =>
                 onUpdate({
-                  input: range.input
-                    ? { ...range.input, required: event.target.checked }
-                    : null,
+                  input: range.input ? { ...range.input, required: event.target.checked } : null,
                 })
               }
             />
@@ -882,9 +957,7 @@ function RangeProperties({
               checked={range.input.multiple ?? false}
               onChange={(event) =>
                 onUpdate({
-                  input: range.input
-                    ? { ...range.input, multiple: event.target.checked }
-                    : null,
+                  input: range.input ? { ...range.input, multiple: event.target.checked } : null,
                 })
               }
             />
@@ -959,10 +1032,7 @@ function RangeProperties({
           disabled={nodes.length === 0}
           onClick={() =>
             onUpdate({
-              exits: [
-                ...exits,
-                { node: range.start || nodes[0]?.key || "", action: "approve" },
-              ],
+              exits: [...exits, { node: range.start || nodes[0]?.key || "", action: "approve" }],
             })
           }
         >
@@ -992,8 +1062,29 @@ function RangeProperties({
   );
 }
 
-export function FlowDesigner({
+type FlowDesignerProps = {
+  templateId: string;
+  draft: Def;
+  flowIndex: number;
+  flowControls: ReactNode;
+  onChange: (fn: (current: Def) => Def) => void;
+  selectedNode: string | null;
+  selectedRange: string | null;
+  onSelectNode: (key: string | null) => void;
+  onSelectRange: (key: string | null) => void;
+};
+
+export function FlowDesigner(props: FlowDesignerProps) {
+  return (
+    <ReactFlowProvider>
+      <FlowWorkspace {...props} />
+    </ReactFlowProvider>
+  );
+}
+
+function FlowWorkspace({
   flowIndex,
+  flowControls,
   templateId,
   draft,
   onChange,
@@ -1001,18 +1092,11 @@ export function FlowDesigner({
   selectedRange,
   onSelectNode,
   onSelectRange,
-}: {
-  templateId: string;
-  draft: Def;
-  flowIndex: number;
-  onChange: (fn: (current: Def) => Def) => void;
-  selectedNode: string | null;
-  selectedRange: string | null;
-  onSelectNode: (key: string | null) => void;
-  onSelectRange: (key: string | null) => void;
-}) {
+}: FlowDesignerProps) {
   const flow = draft.flows[flowIndex];
   const [fitToken, setFitToken] = useState(0);
+  const propsPanel = useRef<HTMLElement>(null);
+  const { setCenter } = useReactFlow();
   const confirm = useConfirm();
   const members = useQuery({
     queryKey: ["member-options"],
@@ -1046,7 +1130,9 @@ export function FlowDesigner({
     return (
       <div className="empty flow-placeholder">
         <h2>还没有主流程</h2>
-        <p className="muted">每个模板版本只有一张主流程图。创建后可在图中拖拽节点、连接分支并设置运行范围。</p>
+        <p className="muted">
+          每个模板版本只有一张主流程图。创建后可在图中拖拽节点、连接分支并设置运行范围。
+        </p>
         <Button onClick={createMainFlow}>
           <Plus size={15} />
           创建主流程
@@ -1068,6 +1154,16 @@ export function FlowDesigner({
   }
   function addNode(x?: number, y?: number) {
     const key = nextKey("node", new Set(nodes.map((node) => node.key)));
+    const anchor = selected ?? nodes.at(-1);
+    const left = x ?? (anchor ? (anchor.x ?? 0) + 292 : 100);
+    let top = y ?? anchor?.y ?? 100;
+    if (y === undefined) {
+      while (
+        nodes.some((node) => Math.abs((node.x ?? 0) - left) < 240 && Math.abs((node.y ?? 0) - top) < 150)
+      ) {
+        top += 160;
+      }
+    }
     updateFlow((current) => ({
       ...current,
       nodes: [
@@ -1076,8 +1172,8 @@ export function FlowDesigner({
           key,
           name: "新节点",
           description: "",
-          x: x ?? 100 + (current.nodes ?? []).length * 60,
-          y: y ?? 100 + (current.nodes ?? []).length * 40,
+          x: left,
+          y: top,
           mode: "direct",
           terminal: false,
           join: false,
@@ -1090,14 +1186,17 @@ export function FlowDesigner({
         },
       ],
     }));
+    onSelectRange(null);
     onSelectNode(key);
+    if (x === undefined) {
+      if (nodes.length < 3) setFitToken((value) => value + 1);
+      else setCenter(left + 112, top + 54, { zoom: 1, duration: 220 });
+    }
   }
   function updateNode(key: string, patch: Partial<FlowNode>) {
     updateFlow((current) => ({
       ...current,
-      nodes: (current.nodes ?? []).map((node) =>
-        node.key === key ? { ...node, ...patch } : node,
-      ),
+      nodes: (current.nodes ?? []).map((node) => (node.key === key ? { ...node, ...patch } : node)),
     }));
   }
   function renameNode(oldKey: string, newKey: string) {
@@ -1172,14 +1271,20 @@ export function FlowDesigner({
     if (!newKey || newKey === oldKey) return;
     onChange((current) => ({
       ...current,
-      flows: current.flows.map((item) => item.key!==flow.key?item:({
-        ...item,
-        ranges: (item.ranges ?? []).map((range) =>
-          range.key === oldKey ? { ...range, key: newKey } : range,
-        ),
-      })),
+      flows: current.flows.map((item) =>
+        item.key !== flow.key
+          ? item
+          : {
+              ...item,
+              ranges: (item.ranges ?? []).map((range) =>
+                range.key === oldKey ? { ...range, key: newKey } : range,
+              ),
+            },
+      ),
       triggers: current.triggers.map((trigger) =>
-        trigger.target_flow===flow.key && trigger.range_key === oldKey ? { ...trigger, range_key: newKey } : trigger,
+        trigger.target_flow === flow.key && trigger.range_key === oldKey
+          ? { ...trigger, range_key: newKey }
+          : trigger,
       ),
     }));
     onSelectRange(newKey);
@@ -1197,12 +1302,18 @@ export function FlowDesigner({
       return;
     onChange((current) => ({
       ...current,
-      flows: current.flows.map((item) => item.key!==flow.key?item:({
-        ...item,
-        ranges: (item.ranges ?? []).filter((range) => range.key !== key),
-      })),
+      flows: current.flows.map((item) =>
+        item.key !== flow.key
+          ? item
+          : {
+              ...item,
+              ranges: (item.ranges ?? []).filter((range) => range.key !== key),
+            },
+      ),
       triggers: current.triggers.map((trigger) =>
-        trigger.target_flow===flow.key && trigger.range_key === key ? { ...trigger, range_key: "full" } : trigger,
+        trigger.target_flow === flow.key && trigger.range_key === key
+          ? { ...trigger, range_key: "full" }
+          : trigger,
       ),
     }));
     onSelectRange(null);
@@ -1212,9 +1323,7 @@ export function FlowDesigner({
     updateFlow((current) => {
       const currentEdges = current.edges ?? [];
       if (
-        currentEdges.some(
-          (edge) => edge.from === source && edge.to === target && edge.kind === "normal",
-        )
+        currentEdges.some((edge) => edge.from === source && edge.to === target && edge.kind === "normal")
       )
         return current;
       return {
@@ -1224,7 +1333,12 @@ export function FlowDesigner({
     });
   }
   function autoLayout() {
-    const positions = layoutFlow(nodes, edges, { start: flow.start });
+    const positions = layoutFlow(nodes, edges, {
+      start: flow.start,
+      columnGap: 310,
+      nodeGap: 160,
+      rowGap: 160,
+    });
     if (Object.keys(positions).length === 0) return;
     updateFlow((current) => ({
       ...current,
@@ -1335,27 +1449,115 @@ export function FlowDesigner({
   return (
     <div className="flow-designer">
       <section className="flow-canvas-panel">
-        <ReactFlowProvider>
-          <FlowCanvas
-            flow={flow}
-            members={members.data}
-            agents={agents.data}
-            selectedKey={selectedNode}
-            rangeNodes={selectedRangeObj?.node_keys ?? undefined}
-            fitToken={fitToken}
-            onSelect={(key) => {
-              onSelectNode(key);
-              if (key) onSelectRange(null);
-            }}
-            onMoveNode={(key, x, y) => updateNode(key, { x, y })}
-            onConnect={connect}
-            onDropNode={(x, y) => addNode(x, y)}
-            onAddNode={() => addNode()}
-            onAutoLayout={autoLayout}
-          />
-        </ReactFlowProvider>
+        <div className="flow-toolbar">
+          {flowControls}
+          <div className="flow-canvas-actions">
+            <Button
+              variant="ghost"
+              onClick={autoLayout}
+              disabled={!nodes.length}
+              aria-label="自动布局"
+              title="按流程先后排列节点，可撤销"
+            >
+              <Workflow size={16} />
+              <span>自动布局</span>
+            </Button>
+            <Button
+              className="accent-action"
+              variant="outline"
+              draggable
+              onDragStart={(event) => event.dataTransfer.setData("application/flow-node", "new")}
+              onClick={() => addNode()}
+              title="点击添加或拖动到画布上"
+            >
+              <Plus size={16} />
+              新增节点
+            </Button>
+          </div>
+        </div>
+        <FlowCanvas
+          flow={flow}
+          members={members.data}
+          agents={agents.data}
+          selectedKey={selectedNode}
+          rangeNodes={selectedRangeObj?.node_keys ?? undefined}
+          fitToken={fitToken}
+          onSelect={(key) => {
+            onSelectNode(key);
+            if (key) onSelectRange(null);
+          }}
+          onMoveNode={(key, x, y) => updateNode(key, { x, y })}
+          onConnect={connect}
+          onAddNode={addNode}
+          onSelectEdge={(index) => {
+            onSelectRange(null);
+            onSelectNode(null);
+            requestAnimationFrame(() => {
+              const card = propsPanel.current?.querySelectorAll<HTMLElement>(".edge-card")[index];
+              card?.scrollIntoView({ block: "nearest" });
+              card?.querySelector("select")?.focus({ preventScroll: true });
+            });
+          }}
+        />
+        <div className="flow-status">
+          <span>
+            <SquareDashed size={14} />
+            {nodes.length} 个节点
+          </span>
+          <span>
+            <GitBranch size={14} />
+            {edges.length} 条连线
+          </span>
+          <span className="flow-tip">
+            <MousePointer2 size={14} />
+            从节点右侧圆点拖至另一节点左侧即可连线
+          </span>
+        </div>
       </section>
-      <aside className="flow-props-panel">
+      <section
+        className="flow-props-panel"
+        ref={propsPanel}
+        key={
+          selected
+            ? `node-${nodes.indexOf(selected)}`
+            : selectedRangeObj
+              ? `range-${ranges.indexOf(selectedRangeObj)}`
+              : "flow"
+        }
+      >
+        <div className="props-heading">
+          <h2>
+            {selected ? (
+              <>
+                <SquareDashed size={17} />
+                节点属性
+              </>
+            ) : selectedRangeObj ? (
+              <>
+                <Route size={17} />
+                运行范围属性
+              </>
+            ) : (
+              <>
+                <Settings2 size={17} />
+                流程属性
+              </>
+            )}
+          </h2>
+          {(selected || selectedRangeObj) && (
+            <Button
+              variant="ghost"
+              title="返回流程属性"
+              aria-label="返回流程属性"
+              onClick={() => {
+                onSelectNode(null);
+                onSelectRange(null);
+              }}
+            >
+              <X size={16} />
+            </Button>
+          )}
+        </div>
         {!selected && selectedRangeObj ? (
           <RangeProperties
             range={selectedRangeObj}
@@ -1378,7 +1580,6 @@ export function FlowDesigner({
           />
         ) : (
           <div className="props-body">
-            <h2>流程属性</h2>
             <label>
               流程名称
               <input
@@ -1486,8 +1687,17 @@ export function FlowDesigner({
             )}
 
             <section className="props-section">
-              <h3>连线</h3>
-              {edges.length === 0 && <p className="muted text-xs">暂无连线</p>}
+              <h3>
+                <GitBranch size={15} />
+                连线 <span className="editor-count">{edges.length}</span>
+              </h3>
+              {edges.length === 0 && (
+                <p className="muted text-xs">
+                  {nodes.length < 2
+                    ? "至少需要两个节点才能创建连线。"
+                    : "可在画布上拖动节点连接点，或从这里添加连线。"}
+                </p>
+              )}
               {edges.map((edge, index) => (
                 <div className="edge-card" key={`${edge.from}-${edge.to}-${index}`}>
                   <div className="row gap-2">
@@ -1661,10 +1871,7 @@ export function FlowDesigner({
                                 kind: edge.wait?.kind ?? "external",
                                 description: edge.wait?.description ?? "",
                                 follower_membership_id: edge.wait?.follower_membership_id ?? null,
-                                due_hours:
-                                  event.target.value === ""
-                                    ? null
-                                    : Number(event.target.value),
+                                due_hours: event.target.value === "" ? null : Number(event.target.value),
                               },
                             })
                           }
@@ -1676,10 +1883,21 @@ export function FlowDesigner({
                     <label>
                       调用的局部范围
                       <select
-                        value={edge.subflow===flow.key?(edge.subflow_range??""):edge.subflow?"@"+edge.subflow:""}
-                        onChange={event=>{
-                          const target=event.target.value;
-                          updateEdge(index,target.startsWith("@")?{subflow:target.slice(1),subflow_range:null}:{subflow:target?flow.key:null,subflow_range:target||null});
+                        value={
+                          edge.subflow === flow.key
+                            ? (edge.subflow_range ?? "")
+                            : edge.subflow
+                              ? "@" + edge.subflow
+                              : ""
+                        }
+                        onChange={(event) => {
+                          const target = event.target.value;
+                          updateEdge(
+                            index,
+                            target.startsWith("@")
+                              ? { subflow: target.slice(1), subflow_range: null }
+                              : { subflow: target ? flow.key : null, subflow_range: target || null },
+                          );
                         }}
                       >
                         <option value="">选择局部范围或子流程</option>
@@ -1703,9 +1921,7 @@ export function FlowDesigner({
                       被调用范围取消时
                       <select
                         value={edge.on_cancel ?? "block"}
-                        onChange={(event) =>
-                          updateEdge(index, { on_cancel: event.target.value })
-                        }
+                        onChange={(event) => updateEdge(index, { on_cancel: event.target.value })}
                       >
                         <option value="block">阻塞调用方，人工补办/改派/终止</option>
                         <option value="retry">自动补办（最多 3 次）</option>
@@ -1739,13 +1955,17 @@ export function FlowDesigner({
             </section>
 
             <section className="props-section">
-              <h3>触发设置</h3>
+              <h3>
+                <Zap size={15} />
+                触发设置 <span className="editor-count">{triggers.length}</span>
+              </h3>
               <p className="muted text-xs">
-                手动触发按角色或人员指定发起人并可按记录条件校验；事件触发在记录保存成功后匹配条件并自动发起；智能体触发仅对获授权智能体开放。
+                手动发起可限定角色或人员。记录保存后可按条件自动触发，智能体需单独授权。
               </p>
               {triggers.length === 0 && <p className="muted text-xs">暂无触发规则</p>}
-              {triggers.map((trigger) => (
-                <div className="trigger-card" key={trigger.key}>
+              {triggers.map((trigger, index) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: trigger identifiers are editable
+                <div className="trigger-card" key={index}>
                   <div className="row gap-2">
                     <input
                       aria-label="触发标识"
@@ -1753,11 +1973,16 @@ export function FlowDesigner({
                       value={trigger.key}
                       onChange={(event) => updateTrigger(trigger.key, { key: event.target.value })}
                     />
-                    <Button variant="ghost" title="删除触发规则" onClick={() => removeTrigger(trigger.key)}>
+                    <Button
+                      variant="ghost"
+                      title="删除触发规则"
+                      onClick={() => removeTrigger(trigger.key)}
+                    >
                       <Trash2 size={14} />
                     </Button>
                   </div>
                   <input
+                    placeholder="触发名称"
                     aria-label="触发名称"
                     value={trigger.name ?? ""}
                     onChange={(event) => updateTrigger(trigger.key, { name: event.target.value })}
@@ -1776,18 +2001,16 @@ export function FlowDesigner({
                                 source_view: trigger.source_view ?? draft.views[0]?.key ?? null,
                                 event: trigger.event ?? "save",
                               }
-                              : type === "manual"
+                            : type === "manual"
                               ? {
                                   type,
-                                  roles: trigger.roles?.length
-                                    ? trigger.roles
-                                    : ["owner", "editor"],
+                                  roles: trigger.roles?.length ? trigger.roles : ["owner", "editor"],
                                   views: trigger.views?.length
                                     ? trigger.views
                                     : flow.input?.view
                                       ? [flow.input.view]
                                       : [],
-                                  }
+                                }
                               : type === "agent"
                                 ? {
                                     type,
@@ -1806,9 +2029,7 @@ export function FlowDesigner({
                     运行范围
                     <select
                       value={trigger.range_key ?? "full"}
-                      onChange={(event) =>
-                        updateTrigger(trigger.key, { range_key: event.target.value })
-                      }
+                      onChange={(event) => updateTrigger(trigger.key, { range_key: event.target.value })}
                     >
                       <option value="full">全程</option>
                       {ranges.map((range) => (
@@ -1822,9 +2043,7 @@ export function FlowDesigner({
                     <input
                       type="checkbox"
                       checked={trigger.enabled ?? true}
-                      onChange={(event) =>
-                        updateTrigger(trigger.key, { enabled: event.target.checked })
-                      }
+                      onChange={(event) => updateTrigger(trigger.key, { enabled: event.target.checked })}
                     />
                     启用
                   </label>
@@ -1930,9 +2149,7 @@ export function FlowDesigner({
                         事件类型
                         <select
                           value={trigger.event ?? "save"}
-                          onChange={(event) =>
-                            updateTrigger(trigger.key, { event: event.target.value })
-                          }
+                          onChange={(event) => updateTrigger(trigger.key, { event: event.target.value })}
                         >
                           <option value="save">任意保存</option>
                           <option value="create">新增保存</option>
@@ -1945,9 +2162,7 @@ export function FlowDesigner({
                         label="条件组"
                         value={trigger.conditions ?? null}
                         placeholder='{"all":[{"field":"prepare_materials","op":"changed_from_to","from":false,"to":true}]}'
-                        onChange={(value) =>
-                          updateTrigger(trigger.key, { conditions: value })
-                        }
+                        onChange={(value) => updateTrigger(trigger.key, { conditions: value })}
                       />
                       <JsonEditor
                         key={`${trigger.key}-inputs`}
@@ -1985,9 +2200,7 @@ export function FlowDesigner({
                             {agent.name}
                           </label>
                         ))}
-                        {agents.isError && (
-                          <span className="muted text-xs">无法加载智能体列表</span>
-                        )}
+                        {agents.isError && <span className="muted text-xs">无法加载智能体列表</span>}
                       </div>
                       <JsonEditor
                         key={`${trigger.key}-agent-inputs`}
@@ -2023,7 +2236,7 @@ export function FlowDesigner({
             </section>
           </div>
         )}
-      </aside>
+      </section>
     </div>
   );
 }

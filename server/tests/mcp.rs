@@ -185,6 +185,105 @@ fn tool_payload(response: &Value, expected_error: bool) -> Value {
 }
 
 #[tokio::test]
+async fn mcp_tool_catalog_matches_protocol_discovery() {
+    let f = fixture().await;
+    let cookie = login(&f.app).await;
+
+    let (status, _, _) = call(&f.app, "GET", "/api/v1/mcp-tools", None, None, None).await;
+    assert_eq!(
+        status, 401,
+        "anonymous callers must not read the tool catalog"
+    );
+
+    let (status, _, bytes) = call(
+        &f.app,
+        "GET",
+        "/api/v1/mcp-tools",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let catalog: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
+    assert!(!catalog.is_empty());
+    let mut names: Vec<&str> = catalog
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    let total = names.len();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), total, "catalog tool names must be unique");
+    for tool in &catalog {
+        assert!(
+            tool["title"]
+                .as_str()
+                .is_some_and(|value| !value.is_empty()),
+            "{tool}"
+        );
+        assert!(
+            tool["description"]
+                .as_str()
+                .is_some_and(|value| !value.is_empty()),
+            "{tool}"
+        );
+        assert!(tool["read_only"].is_boolean(), "{tool}");
+        assert_eq!(
+            tool["grantable"].as_bool(),
+            Some(tool["source"] == "user_token"),
+            "{tool}"
+        );
+        assert_eq!(tool["input_schema"]["type"], "object", "{tool}");
+    }
+    let grantable: Vec<&str> = catalog
+        .iter()
+        .filter(|tool| tool["grantable"].as_bool() == Some(true))
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(grantable.contains(&"grop_knowledge"));
+    assert!(grantable.contains(&"update_knowledge_document"));
+    assert!(!grantable.contains(&"start_flow"));
+    assert!(names.contains(&"start_flow"));
+    assert!(names.contains(&"complete_task"));
+
+    let read_only_grantable: Vec<&str> = catalog
+        .iter()
+        .filter(|tool| tool["grantable"].as_bool() == Some(true))
+        .filter(|tool| tool["read_only"].as_bool() == Some(true))
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    let created = create_token(
+        &f,
+        &cookie,
+        json!({"name": "工具目录验收", "allowed_tools": read_only_grantable}),
+    )
+    .await;
+    let token = created["token"].as_str().unwrap();
+    let (_, _, response) = mcp(
+        &f,
+        Some(token),
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+    )
+    .await;
+    let listed = response["result"]["tools"].as_array().unwrap();
+    let discovered: Vec<&str> = listed
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert_eq!(discovered, read_only_grantable);
+    for found in listed {
+        let entry = catalog
+            .iter()
+            .find(|tool| tool["name"] == found["name"])
+            .expect("tools/list must stay in the catalog");
+        assert_eq!(entry["description"], found["description"]);
+        assert_eq!(entry["input_schema"], found["inputSchema"]);
+        assert_eq!(entry["read_only"], found["annotations"]["readOnlyHint"]);
+    }
+}
+
+#[tokio::test]
 async fn mcp_token_lifecycle_and_protocol() {
     let f = fixture().await;
     let cookie = login(&f.app).await;
@@ -221,7 +320,7 @@ async fn mcp_token_lifecycle_and_protocol() {
         &cookie,
         json!({
             "name": "测试 MCP 客户端",
-            "allowed_tools": ["read_record", "search_knowledge"]
+            "allowed_tools": ["read_record", "list_knowledge_bases"]
         }),
     )
     .await;
@@ -307,7 +406,7 @@ async fn mcp_token_lifecycle_and_protocol() {
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    assert_eq!(names, vec!["read_record", "search_knowledge"]);
+    assert_eq!(names, vec!["read_record", "list_knowledge_bases"]);
 
     let (status, _, value) = mcp(
         &f,
@@ -1143,7 +1242,7 @@ async fn runtime_repository_tools_require_frozen_repository_scope() {
     let thread = Uuid::new_v4();
     let run = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO agent_runtime_threads(id,tenant_id,origin_kind,origin_id,created_by)
+        "INSERT INTO agent_threads(id,tenant_id,origin_kind,origin_id,created_by)
          VALUES($1,$2,'workflow_task',$3,$4)",
     )
     .bind(thread)
@@ -1154,7 +1253,7 @@ async fn runtime_repository_tools_require_frozen_repository_scope() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO agent_runtime_runs(id,tenant_id,thread_id,spec,created_by)
+        "INSERT INTO agent_runs(id,tenant_id,thread_id,spec,created_by)
          VALUES($1,$2,$3,'{}'::jsonb,$4)",
     )
     .bind(run)
@@ -1208,4 +1307,227 @@ async fn runtime_repository_tools_require_frozen_repository_scope() {
     let allowed = tool_payload(&allowed, false);
     assert_eq!(allowed["repositories"].as_array().unwrap().len(), 1);
     assert_eq!(allowed["repositories"][0]["id"], json!(repository));
+}
+
+#[tokio::test]
+async fn mcp_knowledge_files_cross_file_grop_download_and_cas_writes() {
+    let f = fixture().await;
+    let cookie = login(&f.app).await;
+    let (status, _, bytes) = call(
+        &f.app,
+        "POST",
+        "/api/v1/knowledge-bases",
+        Some(&cookie),
+        None,
+        Some(json!({"name":"MCP 文件知识库"})),
+    )
+    .await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let created_base: Value = serde_json::from_slice(&bytes).unwrap();
+    let base = created_base["knowledge_base_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (status, _, _) = call(
+        &f.app,
+        "POST",
+        "/api/v1/mcp-tokens",
+        Some(&cookie),
+        None,
+        Some(json!({"name":"缺少知识写范围","allowed_tools":["create_knowledge_document"]})),
+    )
+    .await;
+    assert_eq!(
+        status, 422,
+        "knowledge writes require an explicit base scope"
+    );
+
+    let created = create_token(
+        &f,
+        &cookie,
+        json!({
+            "name":"知识文件工具",
+            "allowed_tools":[
+                "list_knowledge_bases","list_knowledge_documents","grop_knowledge",
+                "download_knowledge_document","create_knowledge_document","update_knowledge_document"
+            ],
+            "knowledge_base_ids":[base]
+        }),
+    )
+    .await;
+    let token = created["token"].as_str().unwrap();
+    let bases = mcp_tool(&f, token, 1, "list_knowledge_bases", json!({})).await;
+    let bases = tool_payload(&bases, false);
+    assert!(
+        bases["knowledge_bases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == base.as_str())
+    );
+
+    let first = mcp_tool_keyed(
+        &f,
+        token,
+        2,
+        "create_knowledge_document",
+        json!({"knowledge_base_id":base,"name":"部署指南","path":"guides/deploy.md",
+            "content":"# 部署\n先冻结版本。\n共同检索标记。"}),
+        "knowledge-create-deploy",
+    )
+    .await;
+    let first = tool_payload(&first, false);
+    assert_eq!(first["document"]["version"], 1);
+    assert_eq!(first["document"]["path"], "guides/deploy.md");
+    let replay = mcp_tool_keyed(
+        &f,
+        token,
+        3,
+        "create_knowledge_document",
+        json!({"knowledge_base_id":base,"name":"部署指南","path":"guides/deploy.md",
+            "content":"# 部署\n先冻结版本。\n共同检索标记。"}),
+        "knowledge-create-deploy",
+    )
+    .await;
+    assert_eq!(tool_payload(&replay, false), first);
+
+    let second = mcp_tool_keyed(
+        &f,
+        token,
+        4,
+        "create_knowledge_document",
+        json!({"knowledge_base_id":base,"name":"回退手册","path":"runbooks/rollback.md",
+            "content":"# 回退\n共同检索标记。\n选择历史制品。"}),
+        "knowledge-create-rollback",
+    )
+    .await;
+    assert_eq!(tool_payload(&second, false)["document"]["version"], 1);
+    let documents = mcp_tool(
+        &f,
+        token,
+        5,
+        "list_knowledge_documents",
+        json!({"knowledge_base_id":base}),
+    )
+    .await;
+    let documents = tool_payload(&documents, false);
+    assert_eq!(documents["documents"].as_array().unwrap().len(), 2);
+    assert!(documents.get("storage_key").is_none());
+
+    let found = mcp_tool(
+        &f,
+        token,
+        6,
+        "grop_knowledge",
+        json!({"knowledge_base_id":base,"query":"共同检索标记","context_lines":1}),
+    )
+    .await;
+    let found = tool_payload(&found, false);
+    let hits = found["result"]["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 2);
+    assert!(
+        hits.iter()
+            .any(|hit| hit["path"] == "guides/deploy.md" && hit["line"] == 3)
+    );
+    assert!(
+        hits.iter()
+            .any(|hit| hit["path"] == "runbooks/rollback.md" && hit["line"] == 2)
+    );
+    assert!(
+        hits.iter()
+            .all(|hit| !hit["before"].as_array().unwrap().is_empty())
+    );
+
+    let downloaded = mcp_tool(
+        &f,
+        token,
+        7,
+        "download_knowledge_document",
+        json!({"knowledge_base_id":base,"path":"guides/deploy.md"}),
+    )
+    .await;
+    let downloaded = tool_payload(&downloaded, false);
+    assert!(
+        downloaded["document"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("先冻结版本")
+    );
+    assert_eq!(downloaded["document"]["version"], 1);
+
+    let updated = mcp_tool_keyed(
+        &f,
+        token,
+        8,
+        "update_knowledge_document",
+        json!({"knowledge_base_id":base,"path":"guides/deploy.md","expected_version":1,
+            "content":"# 部署\n新版本只追加历史。\n共同检索标记。","change_summary":"MCP 更新"}),
+        "knowledge-update-deploy",
+    )
+    .await;
+    let updated = tool_payload(&updated, false);
+    assert_eq!(updated["document"]["version"], 2);
+    let update_replay = mcp_tool_keyed(
+        &f,
+        token,
+        9,
+        "update_knowledge_document",
+        json!({"knowledge_base_id":base,"path":"guides/deploy.md","expected_version":1,
+            "content":"# 部署\n新版本只追加历史。\n共同检索标记。","change_summary":"MCP 更新"}),
+        "knowledge-update-deploy",
+    )
+    .await;
+    assert_eq!(tool_payload(&update_replay, false), updated);
+
+    let stale = mcp_tool_keyed(
+        &f,
+        token,
+        10,
+        "update_knowledge_document",
+        json!({"knowledge_base_id":base,"path":"guides/deploy.md","expected_version":1,
+            "content":"过期正文"}),
+        "knowledge-update-stale",
+    )
+    .await;
+    assert_eq!(tool_payload(&stale, true)["code"], "version_conflict");
+    let historical = mcp_tool(
+        &f,
+        token,
+        11,
+        "download_knowledge_document",
+        json!({"knowledge_base_id":base,"path":"guides/deploy.md","version":1}),
+    )
+    .await;
+    let historical = tool_payload(&historical, false);
+    assert!(
+        historical["document"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("先冻结版本")
+    );
+    assert_eq!(historical["document"]["current_version"], 2);
+
+    let (status, _, bytes) = call(
+        &f.app,
+        "POST",
+        "/api/v1/knowledge-bases",
+        Some(&cookie),
+        None,
+        Some(json!({"name":"范围外知识库"})),
+    )
+    .await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let other_base: Value = serde_json::from_slice(&bytes).unwrap();
+    let denied = mcp_tool_keyed(
+        &f,
+        token,
+        12,
+        "create_knowledge_document",
+        json!({"knowledge_base_id":other_base["knowledge_base_id"],"name":"越权",
+            "path":"denied.md","content":"不能创建"}),
+        "knowledge-create-denied",
+    )
+    .await;
+    assert_eq!(tool_payload(&denied, true)["code"], "tool_not_allowed");
 }

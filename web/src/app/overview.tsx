@@ -2,9 +2,16 @@ import {
   ArrowRight,
   Building2,
   CalendarDays,
+  ChartNoAxesCombined,
+  CheckCheck,
   ChevronRight,
+  FileText,
+  Folder,
+  FolderOpen,
   LogIn,
   LogOut,
+  type LucideIcon,
+  ScanFace,
   Settings2,
   ShieldCheck,
   ShieldX,
@@ -15,82 +22,141 @@ import { Link } from "react-router-dom";
 import { Badge, Feedback } from "../components/common";
 import { useLogs } from "../features/audit";
 import { Permissions, type Props, useMembers } from "../features/members";
-import { api } from "../lib/api";
+import { api, type Models } from "../lib/api";
 import { labels, type nav } from "./nav";
 import { Dipper, Starfield } from "./sky";
+
+type Dashboard = Models["Dashboard"];
+type InboxEntry = Dashboard["pending_tasks"][number];
+
+const homeIcons: Record<string, LucideIcon> = {
+  "cost.manage": ChartNoAxesCombined,
+  "portraits.admin": ScanFace,
+};
+
+function relativeTime(value: string) {
+  const date = new Date(value);
+  const seconds = Math.round((date.getTime() - Date.now()) / 1000);
+  const formatter = new Intl.RelativeTimeFormat("zh-CN", { numeric: "auto" });
+  if (Math.abs(seconds) < 60) return "刚刚";
+  const minutes = Math.round(seconds / 60);
+  if (Math.abs(minutes) < 60) return formatter.format(minutes, "minute");
+  const hours = Math.round(minutes / 60);
+  if (Math.abs(hours) < 24) return formatter.format(hours, "hour");
+  const days = Math.round(hours / 24);
+  if (Math.abs(days) < 7) return formatter.format(days, "day");
+  return date.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" });
+}
+
+function readableTitle(value: string) {
+  return value.replace(/\s*\d{10,}$/g, "").trim() || value;
+}
+
+function activityText(action: string) {
+  if (labels[action]) return labels[action];
+  if (action === "portrait.view.overview") return "查看了用户画像";
+  const [resource, verb] = action.split(".");
+  const resources: Record<string, string> = {
+    portrait: "用户画像",
+    user: "成员",
+    role: "角色权限",
+    project: "项目",
+    repository: "代码库",
+    knowledge: "知识内容",
+  };
+  const verbs: Record<string, string> = {
+    view: "查看了",
+    create: "创建了",
+    update: "更新了",
+    delete: "删除了",
+  };
+  if (resources[resource] && verbs[verb]) return `${verbs[verb]}${resources[resource]}`;
+  return "完成了一项操作";
+}
+
+function SummaryHeading({ title, to, action }: { title: string; to: string; action: string }) {
+  return (
+    <div className="summary-heading">
+      <h2>{title}</h2>
+      <Link to={to}>
+        {action} <ChevronRight size={14} />
+      </Link>
+    </div>
+  );
+}
 
 function Recent() {
   const logs = useLogs({});
   return (
-    <section className="summary">
-      <div className="row">
-        <h2>最近操作</h2>
-        <Link to="/admin/audit">
-          全部日志 <ChevronRight size={14} />
-        </Link>
-      </div>
+    <section className="summary recent-activity">
+      <SummaryHeading title="最近操作" to="/admin/audit" action="全部日志" />
       <Feedback error={logs.error} loading={logs.isPending} />
-      {logs.data?.length === 0 && <p className="muted py-6">暂无操作记录</p>}
-      {logs.data?.slice(0, 12).map((log) => {
-        const denied = log.result === "denied";
-        const Icon = denied
-          ? ShieldX
-          : log.action === "sessions.login"
-            ? LogIn
-            : log.action === "sessions.logout"
-              ? LogOut
-              : Settings2;
-        return (
-          <div className="summary-line" key={log.id}>
-            <span className={denied ? "activity rejected" : "activity"}>
-              <Icon size={16} />
-            </span>
-            <strong className="truncate">{log.actor}</strong>
-            <span className="muted truncate">{labels[log.action] ?? log.action}</span>
-            {denied && <span className="negative">拒绝</span>}
-            <time dateTime={log.created_at} title={new Date(log.created_at).toLocaleString("zh-CN")}>
-              {new Date(log.created_at).toLocaleString("zh-CN", {
-                month: "2-digit",
-                day: "2-digit",
-                hour: "2-digit",
-                minute: "2-digit",
-                hour12: false,
-              })}
-            </time>
-          </div>
-        );
-      })}
+      {logs.data?.length === 0 && <p className="summary-empty">暂无操作记录</p>}
+      <div className="activity-list">
+        {logs.data?.slice(0, 5).map((log) => {
+          const denied = log.result === "denied";
+          const Icon = denied
+            ? ShieldX
+            : log.action === "sessions.login"
+              ? LogIn
+              : log.action === "sessions.logout"
+                ? LogOut
+                : Settings2;
+          return (
+            <div className="summary-line activity-line" key={log.id}>
+              <span className={denied ? "activity rejected" : "activity"}>
+                <Icon size={15} />
+              </span>
+              <div className="activity-copy">
+                <p>
+                  <strong>{log.actor}</strong>
+                  <span>{activityText(log.action)}</span>
+                  {denied && <span className="negative">（已拒绝）</span>}
+                </p>
+                <time
+                  dateTime={log.created_at}
+                  title={new Date(log.created_at).toLocaleString("zh-CN")}
+                >
+                  {relativeTime(log.created_at)}
+                </time>
+              </div>
+            </div>
+          );
+        })}
+      </div>
     </section>
   );
 }
+
 function Members() {
   const members = useMembers();
   return (
-    <section className="summary">
-      <div className="row">
-        <h2>空间成员 {members.data && <span className="count">{members.data.length}</span>}</h2>
-        <Link to="/admin/users">
-          用户管理 <ChevronRight size={14} />
-        </Link>
-      </div>
+    <section className="summary members-panel">
+      <SummaryHeading
+        title={members.data ? `空间成员 (${members.data.length})` : "空间成员"}
+        to="/admin/users"
+        action="用户管理"
+      />
       <Feedback error={members.error} loading={members.isPending} />
-      {members.data?.slice(0, 12).map((m) => (
-        <div className="summary-line" key={m.id}>
-          <span className="avatar">{m.name[0]}</span>
+      {members.data?.length === 0 && <p className="summary-empty">暂无成员</p>}
+      {members.data?.slice(0, 5).map((member) => (
+        <div className="summary-line" key={member.id}>
+          <span className="avatar">{member.name[0]}</span>
           <div className="flex-1 min-w-0">
-            <strong className="block truncate">{m.name}</strong>
-            <span className="muted text-xs block truncate">{m.roles.join("、") || "未分配角色"}</span>
+            <strong className="block truncate">{member.name}</strong>
+            <span className="muted text-xs block truncate">{member.roles.join("、") || "未分配角色"}</span>
           </div>
-          <Badge active={m.active} />
+          <Badge active={member.active} />
         </div>
       ))}
     </section>
   );
 }
+
 function Personal({ me }: Props) {
   return (
     <section className="summary personal">
-      <div className="row">
+      <div className="summary-heading">
         <h2>我的工作空间</h2>
       </div>
       <div className="summary-line">
@@ -108,22 +174,70 @@ function Personal({ me }: Props) {
     </section>
   );
 }
-function MyWork() {
-  const data = useQuery({
-    queryKey: ["dashboard"],
-    queryFn: async () => (await api.GET("/api/v1/dashboard")).data,
-  });
-  if (data.isError) return <Feedback error={data.error} />;
-  const dashboard = data.data;
-  if (!dashboard) return null;
-  const flowAnomalies = dashboard.anomalous_flows as {
+
+function dueText(value: string) {
+  const date = new Date(value);
+  const today = new Date();
+  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+  const day = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const days = Math.round((day - start) / 86_400_000);
+  const time = date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  if (days === 0) return `今天 ${time}`;
+  if (days === 1) return `明天 ${time}`;
+  if (days === -1) return `昨天 ${time}`;
+  return date.toLocaleDateString("zh-CN", { month: "long", day: "numeric" });
+}
+
+function WorkTask({ entry }: { entry: InboxEntry }) {
+  const overdue = entry.task.due_at ? new Date(entry.task.due_at).getTime() < Date.now() : false;
+  return (
+    <Link
+      to="/inbox"
+      className="work-task"
+      title={`${entry.record_title || entry.task.node_name} · 任务编号 ${entry.task.id}`}
+    >
+      <span className="work-task-main">
+        <FileText size={17} aria-hidden="true" />
+        <strong>{readableTitle(entry.record_title || entry.task.node_name)}</strong>
+        <small>
+          {readableTitle(entry.project_name)} · {entry.task.flow_name}
+          {entry.record_title ? ` / ${entry.task.node_name}` : ""}
+        </small>
+      </span>
+      <span className="work-due">
+        {entry.task.due_at ? (
+          <time dateTime={entry.task.due_at} title={new Date(entry.task.due_at).toLocaleString("zh-CN")}>
+            {dueText(entry.task.due_at)}
+          </time>
+        ) : (
+          "无截止时间"
+        )}
+      </span>
+      <span className={overdue ? "work-status overdue" : "work-status"}>{overdue ? "已逾期" : "待处理"}</span>
+      <span className="work-task-action">
+        处理 <ChevronRight size={14} />
+      </span>
+    </Link>
+  );
+}
+
+function MyWork({
+  dashboard,
+  error,
+  loading,
+}: {
+  dashboard?: Dashboard;
+  error: Error | null;
+  loading: boolean;
+}) {
+  const flowAnomalies = (dashboard?.anomalous_flows ?? []) as {
     instance_id?: string;
     project_id?: string;
     project?: string;
     flow_name?: string;
     current_node?: string | null;
   }[];
-  const agentAnomalies = dashboard.agent_anomalies as {
+  const agentAnomalies = (dashboard?.agent_anomalies ?? []) as {
     task_id?: string;
     instance_id?: string;
     project_id?: string;
@@ -132,165 +246,192 @@ function MyWork() {
     node_name?: string;
     reason?: string | null;
   }[];
-  if (
-    dashboard.pending_count === 0 &&
-    dashboard.recent_projects.length === 0 &&
-    dashboard.due_tasks.length === 0 &&
-    flowAnomalies.length === 0 &&
-    agentAnomalies.length === 0
-  )
-    return null;
+  const tasks = [...(dashboard?.pending_tasks ?? []), ...(dashboard?.due_tasks ?? [])]
+    .filter(
+      (entry, index, all) => all.findIndex((candidate) => candidate.task.id === entry.task.id) === index,
+    )
+    .sort((a, b) => {
+      if (!a.task.due_at) return b.task.due_at ? 1 : 0;
+      if (!b.task.due_at) return -1;
+      return new Date(a.task.due_at).getTime() - new Date(b.task.due_at).getTime();
+    });
   return (
     <section className="summary work-board">
-      <div className="row">
-        <h2>我的工作</h2>
-        <Link to="/inbox">
-          收件箱 <ChevronRight size={14} />
-        </Link>
-      </div>
-      <div className="work-line">
-        <span className="count">待办 {dashboard.pending_count}</span>
-        <span className="count">逾期 {dashboard.overdue_count}</span>
-        <span className="count">运行中流程 {dashboard.running_flows}</span>
-      </div>
-      {dashboard.pending_tasks.slice(0, 4).map((entry) => (
-        <div className="summary-line" key={entry.task.id}>
-          <strong className="truncate">{entry.task.flow_name}</strong>
-          <span className="muted truncate">
-            {entry.task.node_name} · {entry.project_name}
-          </span>
-          {entry.record_title && <span className="truncate">{entry.record_title}</span>}
-          <Link to="/inbox">处理</Link>
-        </div>
-      ))}
-      {dashboard.due_tasks.length > 0 && (
+      <SummaryHeading title="我的工作" to="/inbox" action="查看全部" />
+      <Feedback error={error} loading={loading} />
+      {dashboard && (
         <>
-          <h3>临期事项</h3>
-          {dashboard.due_tasks.map((entry) => (
-            <div className="summary-line" key={entry.task.id}>
-              <strong className="truncate">{entry.task.node_name}</strong>
-              <span className="muted truncate">
-                {entry.project_name} · {entry.task.flow_name}
-              </span>
-              {entry.task.due_at && (
-                <time dateTime={entry.task.due_at}>
-                  {new Date(entry.task.due_at).toLocaleString("zh-CN", {
-                    month: "2-digit",
-                    day: "2-digit",
-                    hour: "2-digit",
-                    minute: "2-digit",
-                    hour12: false,
-                  })}
-                </time>
-              )}
-              <Link to="/inbox">处理</Link>
+          <dl className="work-stats" aria-label="工作统计">
+            <div className="work-pending">
+              <dt>待办任务</dt>
+              <dd>{dashboard.pending_count}</dd>
             </div>
-          ))}
-        </>
-      )}
-      {flowAnomalies.length > 0 && (
-        <>
-          <h3>异常流程</h3>
-          {flowAnomalies.map((flow) => (
-            <div className="summary-line" key={flow.instance_id}>
-              <strong className="truncate">{flow.flow_name}</strong>
-              <span className="muted truncate">
-                {flow.project} · {flow.current_node || "无待办节点"}
-              </span>
-              {flow.project_id && (
-                <Link to={`/projects/${flow.project_id}`}>查看</Link>
-              )}
+            <div className="work-overdue">
+              <dt>已逾期</dt>
+              <dd className={dashboard.overdue_count > 0 ? "negative" : undefined}>
+                {dashboard.overdue_count}
+              </dd>
             </div>
-          ))}
-        </>
-      )}
-      {agentAnomalies.length > 0 && (
-        <>
-          <h3>智能体异常</h3>
-          {agentAnomalies.map((anomaly) => (
-            <div className="summary-line" key={anomaly.task_id}>
-              <strong className="truncate">{anomaly.flow_name}</strong>
-              <span className="muted truncate">
-                {anomaly.project} · {anomaly.node_name}
-              </span>
-              <span className="negative truncate">{anomaly.reason || "执行失败"}</span>
-              <Link to="/inbox">处理</Link>
+            <div className="work-running">
+              <dt>运行中流程</dt>
+              <dd>{dashboard.running_flows}</dd>
             </div>
-          ))}
+          </dl>
+          {tasks.length > 0 && (
+            <div className="work-task-list">
+              <div className="work-task-head" aria-hidden="true">
+                <span>任务 / 项目</span>
+                <span>截止时间</span>
+                <span>状态</span>
+                <span>操作</span>
+              </div>
+              {tasks.slice(0, 5).map((entry) => (
+                <WorkTask entry={entry} key={entry.task.id} />
+              ))}
+            </div>
+          )}
+          {!tasks.length && !flowAnomalies.length && !agentAnomalies.length && (
+            <p className="summary-empty">
+              <CheckCheck size={24} /> 暂无待办任务
+            </p>
+          )}
+          {(flowAnomalies.length > 0 || agentAnomalies.length > 0) && (
+            <div className="work-alerts">
+              {flowAnomalies.slice(0, 2).map((flow) => (
+                <Link key={flow.instance_id} to={flow.project_id ? `/projects/${flow.project_id}` : "/inbox"}>
+                  <ShieldX size={15} />
+                  <span>
+                    <strong>{flow.flow_name || "异常流程"}</strong>
+                    <small>
+                      {flow.project} · {flow.current_node || "无待办节点"}
+                    </small>
+                  </span>
+                  <ChevronRight size={14} />
+                </Link>
+              ))}
+              {agentAnomalies.slice(0, 2).map((anomaly) => (
+                <Link key={anomaly.task_id} to="/inbox">
+                  <ShieldX size={15} />
+                  <span>
+                    <strong>{anomaly.flow_name || "智能体执行异常"}</strong>
+                    <small>{anomaly.reason || anomaly.node_name || "执行失败"}</small>
+                  </span>
+                  <ChevronRight size={14} />
+                </Link>
+              ))}
+            </div>
+          )}
         </>
-      )}
-      {dashboard.recent_projects.length > 0 && (
-        <div className="work-projects">
-          {dashboard.recent_projects.map((project) => (
-            <Link key={project.id} to={`/projects/${project.id}`}>
-              {project.name}
-              <ChevronRight size={13} />
-            </Link>
-          ))}
-        </div>
       )}
     </section>
   );
 }
+
+function RecentProjects({ projects }: { projects: Dashboard["recent_projects"] }) {
+  return (
+    <section className="summary recent-projects">
+      <SummaryHeading title="最近项目" to="/projects" action="项目空间" />
+      {projects.slice(0, 4).map((project) => (
+        <Link
+          className="summary-line project-line"
+          key={project.id}
+          to={`/projects/${project.id}`}
+          title={project.name}
+        >
+          <span className="project-icon">
+            <Folder size={22} fill="currentColor" strokeWidth={1.5} />
+          </span>
+          <span className="project-copy">
+            <strong>{readableTitle(project.name)}</strong>
+            <small>{project.template_name}</small>
+          </span>
+          <time dateTime={project.updated_at}>{relativeTime(project.updated_at)}</time>
+        </Link>
+      ))}
+      {projects.length === 0 && <p className="summary-empty">暂无最近项目</p>}
+    </section>
+  );
+}
+
 export function Shortcuts({ items }: { items: typeof nav }) {
   return (
     <div className="shortcuts">
-      {items.map((m) => (
-        <Link key={m.key} to={m.path} className="shortcut" data-item={m.key}>
+      {items.map((item) => (
+        <Link key={item.key} to={item.path} className="shortcut" data-item={item.key}>
           <span>
-            <m.icon size={20} />
+            <item.icon size={20} />
           </span>
-          {m.name}
-          <ArrowRight size={15} />
+          {item.name}
         </Link>
       ))}
     </div>
   );
 }
+
 export function Overview({ me, items }: Props & { items: typeof nav }) {
   const today = new Date();
   const audit = me.permissions.includes("audit");
   const users = me.permissions.includes("users");
+  const dashboard = useQuery({
+    queryKey: ["dashboard"],
+    queryFn: async () => (await api.GET("/api/v1/dashboard")).data,
+  });
+  const hour = today.getHours();
+  const greeting = hour < 6 ? "夜深了" : hour < 11 ? "早上好" : hour < 14 ? "中午好" : hour < 18 ? "下午好" : "晚上好";
   return (
     <div className="overview">
       <section className="welcome sky">
         <Starfield />
         <Dipper />
-        <div className="flex gap-2 items-center">
-          <CalendarDays size={15} />
-          {today.toLocaleDateString("zh-CN", {
-            year: "numeric",
-            month: "long",
-            day: "numeric",
-          })}{" "}
-          {today.toLocaleDateString("zh-CN", { weekday: "long" })}
+        <div className="welcome-content">
+          <div className="welcome-date">
+            <CalendarDays size={15} />
+            {today.toLocaleDateString("zh-CN", { year: "numeric", month: "long", day: "numeric" })}
+            <span>{today.toLocaleDateString("zh-CN", { weekday: "long" })}</span>
+          </div>
+          <h1 title={me.name}>{greeting}，{me.name}</h1>
+          <div className="welcome-actions">
+            <Link to="/inbox">
+              查看待办 <ArrowRight size={16} />
+            </Link>
+            <Link to="/projects">
+              <FolderOpen size={16} /> 进入项目空间
+            </Link>
+          </div>
         </div>
-        <h1>你好，{me.name}</h1>
-        <p>
-          {me.tenant} <span> / </span> {me.roles.join("、") || "未分配角色"}
-        </p>
       </section>
-      {items.length > 0 && (
-        <section className="launchpad">
-          <h2>快捷入口</h2>
-          <Shortcuts items={items} />
-        </section>
-      )}
-      <MyWork />
       <div className="summaries">
-        {audit ? <Recent /> : <Personal me={me} />}
-        {users ? (
-          <Members />
-        ) : audit ? (
-          <Personal me={me} />
-        ) : (
-          <section className="summary">
-            <div className="row">
-              <h2>我的权限</h2>
-            </div>
-            <Permissions items={me.permissions} />
-          </section>
-        )}
+        <div className="home-primary">
+          <MyWork dashboard={dashboard.data} error={dashboard.error} loading={dashboard.isPending} />
+          {audit ? <Recent /> : <Personal me={me} />}
+        </div>
+        <div className="home-secondary">
+          {items.length > 0 && (
+            <section className="summary launchpad">
+              {me.permissions.includes("admin") ? (
+                <SummaryHeading title="常用应用" to="/admin" action="系统管理" />
+              ) : (
+                <div className="summary-heading">
+                  <h2>常用应用</h2>
+                </div>
+              )}
+              <Shortcuts items={items.map((item) => ({ ...item, icon: homeIcons[item.key] ?? item.icon }))} />
+            </section>
+          )}
+          {dashboard.data && <RecentProjects projects={dashboard.data.recent_projects} />}
+          {users ? (
+            <Members />
+          ) : audit ? (
+            <Personal me={me} />
+          ) : (
+            <section className="summary">
+              <div className="summary-heading">
+                <h2>我的权限</h2>
+              </div>
+              <Permissions items={me.permissions} />
+            </section>
+          )}
+        </div>
       </div>
     </div>
   );

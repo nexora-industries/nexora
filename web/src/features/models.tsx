@@ -17,12 +17,14 @@ import {
   Power,
   Search,
   Tags,
+  Trash2,
   X,
 } from "lucide-react";
 import { type KeyboardEvent, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useSearchParams } from "react-router-dom";
 import { Feedback, field, Modal, Table } from "../components/common";
+import { useConfirm } from "../components/dialog-provider";
 import { Button } from "../components/ui/button";
 import { api, type Models as Schema, useSave } from "../lib/api";
 import { formatTime } from "../lib/fields";
@@ -125,6 +127,7 @@ function EmptyFilter({ onReset }: { onReset: () => void }) {
 }
 
 export function Models(_props: Props) {
+  const confirm = useConfirm();
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedTab = searchParams.get("tab");
   const tab: ModelTab = tabOrder.includes(requestedTab as ModelTab)
@@ -259,6 +262,63 @@ export function Models(_props: Props) {
     resetModelFilters();
     setModelProvider(provider.id);
     changeTab("models");
+  }
+
+  async function deleteProvider(provider: Schema["Provider"]) {
+    const description = provider.model_count
+      ? `将同时删除其下 ${provider.model_count} 个模型及所有价格版本，且无法恢复。使用这些模型的智能体或会话将需要重新选择模型，历史运行与费用记录会保留。`
+      : "删除后无法恢复；历史运行与费用记录会保留。";
+    const confirmed = await confirm({
+      title: `删除供应商「${provider.name}」？`,
+      description,
+      confirmText: "删除供应商",
+      destructive: true,
+    });
+    if (!confirmed) return;
+    setNotice("");
+    save.reset();
+    save.mutate(() => api.DELETE("/api/v1/providers/{id}", { params: { path: { id: provider.id } } }), {
+      onSuccess: () => setNotice(`供应商「${provider.name}」已删除`),
+    });
+  }
+
+  async function deleteModel(model: Schema["ModelSummary"]) {
+    const confirmed = await confirm({
+      title: `删除模型「${model.name}」？`,
+      description: `${model.prices.length ? `将同时删除其 ${model.prices.length} 个价格版本。` : ""}删除后无法恢复；使用该模型的智能体或会话将需要重新选择模型，历史运行与费用记录会保留。`,
+      confirmText: "删除模型",
+      destructive: true,
+    });
+    if (!confirmed) return;
+    setNotice("");
+    save.reset();
+    save.mutate(() => api.DELETE("/api/v1/models/{id}", { params: { path: { id: model.id } } }), {
+      onSuccess: () => setNotice(`模型「${model.name}」已删除`),
+    });
+  }
+
+  async function deletePriceVersion(
+    model: Schema["ModelSummary"],
+    price: Schema["ModelPriceRow"],
+    index: number,
+  ) {
+    const versionLabel = `价格版本 ${String(index + 1).padStart(2, "0")}`;
+    const confirmed = await confirm({
+      title: `删除${versionLabel}？`,
+      description: `将删除「${model.name}」生效于 ${formatTime(price.effective_from)} 的该价格版本。删除后无法恢复，历史运行与费用记录会保留。`,
+      confirmText: "删除价格版本",
+      destructive: true,
+    });
+    if (!confirmed) return;
+    setNotice("");
+    save.reset();
+    save.mutate(
+      () =>
+        api.DELETE("/api/v1/models/{id}/prices/{price_id}", {
+          params: { path: { id: model.id, price_id: price.id } },
+        }),
+      { onSuccess: () => setNotice(`${versionLabel}已删除`) },
+    );
   }
 
   function primaryAction() {
@@ -506,6 +566,15 @@ export function Models(_props: Props) {
                       <Power size={13} />
                       {provider.active ? "停用" : "启用"}
                     </Button>
+                    <Button
+                      variant="link"
+                      className="table-action negative"
+                      disabled={save.isPending}
+                      onClick={() => void deleteProvider(provider)}
+                    >
+                      <Trash2 size={13} />
+                      删除
+                    </Button>
                   </div>
                 </td>
               </tr>
@@ -667,6 +736,15 @@ export function Models(_props: Props) {
                         <Power size={13} />
                         {model.active ? "停用" : "启用"}
                       </Button>
+                      <Button
+                        variant="link"
+                        className="table-action negative"
+                        disabled={save.isPending}
+                        onClick={() => void deleteModel(model)}
+                      >
+                        <Trash2 size={13} />
+                        删除
+                      </Button>
                     </div>
                   </td>
                 </tr>
@@ -768,56 +846,71 @@ export function Models(_props: Props) {
                       </div>
                       <span>{selectedModel.prices.length} 个版本</span>
                     </div>
-                    {selectedModel.prices.map((price, index) => (
-                      <article className="price-version" key={price.id}>
-                        <div className="price-version-head">
-                          <div>
-                            <strong>价格版本 {String(index + 1).padStart(2, "0")}</strong>
-                            {index === 0 && <span className="latest-price">最新版本</span>}
+                    {selectedModel.prices.map((price, index) => {
+                      const versionLabel = `价格版本 ${String(index + 1).padStart(2, "0")}`;
+                      return (
+                        <article className="price-version" key={price.id}>
+                          <div className="price-version-head">
+                            <div>
+                              <strong>{versionLabel}</strong>
+                              {index === 0 && <span className="latest-price">最新版本</span>}
+                            </div>
+                            <div className="price-version-actions">
+                              <span>生效于 {formatTime(price.effective_from)}</span>
+                              <Button
+                                variant="link"
+                                className="price-version-delete negative"
+                                disabled={save.isPending}
+                                aria-label={`删除${versionLabel}`}
+                                onClick={() => void deletePriceVersion(selectedModel, price, index)}
+                              >
+                                <Trash2 size={13} />
+                                删除
+                              </Button>
+                            </div>
                           </div>
-                          <span>生效于 {formatTime(price.effective_from)}</span>
-                        </div>
-                        <div className="price-metrics">
-                          <div>
-                            <span>输入 · 缓存未命中</span>
-                            <strong>{price.input_price}</strong>
-                            <small>
-                              {price.currency} / {price.unit}
-                            </small>
+                          <div className="price-metrics">
+                            <div>
+                              <span>输入 · 缓存未命中</span>
+                              <strong>{price.input_price}</strong>
+                              <small>
+                                {price.currency} / {price.unit}
+                              </small>
+                            </div>
+                            <div>
+                              <span>输入 · 缓存命中</span>
+                              <strong>{price.cache_hit_input_price}</strong>
+                              <small>
+                                {price.currency} / {price.unit}
+                              </small>
+                            </div>
+                            <div>
+                              <span>输出</span>
+                              <strong>{price.output_price}</strong>
+                              <small>
+                                {price.currency} / {price.unit}
+                              </small>
+                            </div>
                           </div>
-                          <div>
-                            <span>输入 · 缓存命中</span>
-                            <strong>{price.cache_hit_input_price}</strong>
-                            <small>
-                              {price.currency} / {price.unit}
-                            </small>
+                          <div className="price-rules">
+                            <span>
+                              <Clock3 size={14} />
+                              {price.start_time && price.end_time
+                                ? `${price.start_time}–${price.end_time}`
+                                : "全天适用"}
+                            </span>
+                            <span>
+                              <CalendarDays size={14} />
+                              {weekdayLabel(price.weekdays)}
+                            </span>
+                            <span>
+                              <Check size={14} />
+                              {dayTypeLabel(price.day_types)}
+                            </span>
                           </div>
-                          <div>
-                            <span>输出</span>
-                            <strong>{price.output_price}</strong>
-                            <small>
-                              {price.currency} / {price.unit}
-                            </small>
-                          </div>
-                        </div>
-                        <div className="price-rules">
-                          <span>
-                            <Clock3 size={14} />
-                            {price.start_time && price.end_time
-                              ? `${price.start_time}–${price.end_time}`
-                              : "全天适用"}
-                          </span>
-                          <span>
-                            <CalendarDays size={14} />
-                            {weekdayLabel(price.weekdays)}
-                          </span>
-                          <span>
-                            <Check size={14} />
-                            {dayTypeLabel(price.day_types)}
-                          </span>
-                        </div>
-                      </article>
-                    ))}
+                        </article>
+                      );
+                    })}
                     {!selectedModel.prices.length && (
                       <div className="pricing-empty">
                         <Coins size={30} />

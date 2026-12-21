@@ -2,6 +2,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CalendarClock,
   CalendarCog,
+  CalendarDays,
+  ChartGantt,
   ChevronRight,
   CircleCheck,
   CopyPlus,
@@ -9,6 +11,7 @@ import {
   GitBranchPlus,
   History,
   Info,
+  ListChecks,
   ListPlus,
   Milestone,
   Pencil,
@@ -48,6 +51,7 @@ import {
 } from "../components/ui/dialog";
 import { type ApiFailure, api, type Models } from "../lib/api";
 import { formatTime, roleLabels } from "../lib/fields";
+import planIllustration from "./plan-start.svg";
 
 type PlanOverview = Models["PlanOverview"];
 type PlanItem = Models["PlanItemView"];
@@ -554,22 +558,109 @@ function errorMessage(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
 }
 
-function PlanStat({
-  label,
-  value,
-  tone,
-  className,
+const planTools = [
+  { kind: "autoplan", label: "自动排期", icon: CalendarCog, hint: "为新增记录设置排期规则" },
+  { kind: "baseline", label: "确认基线", icon: ShieldCheck, hint: "核对风险，保存计划基线" },
+  { kind: "history", label: "历史版本", icon: History, hint: "查看修订记录，对比版本差异" },
+] as const;
+
+function PlanTools({
+  canManage,
+  open,
+  cards = false,
 }: {
-  label: string;
-  value: number;
-  tone?: "ok" | "warn" | "danger";
-  className?: string;
+  canManage: boolean;
+  open: (dialog: PlanDialog) => void;
+  cards?: boolean;
 }) {
   return (
-    <div className={`plan-stat${tone ? ` is-${tone}` : ""}${className ? ` ${className}` : ""}`}>
-      <span className="plan-stat-label">{label}</span>
-      <strong className="plan-stat-value">{value}</strong>
+    <div className={cards ? "plan-tool-cards" : "plan-tools"}>
+      {planTools.map(({ kind, label, icon: Icon, hint }) =>
+        canManage || kind === "history" ? (
+          <button
+            type="button"
+            key={kind}
+            data-tool={kind}
+            aria-label={label}
+            title={label}
+            onClick={() => open({ kind })}
+          >
+            <span className="plan-tool-icon">
+              <Icon size={cards ? 22 : 16} />
+            </span>
+            <span className="plan-tool-copy">
+              <span>{label}</span>
+              {cards && <small>{hint}</small>}
+            </span>
+            {cards && <ChevronRight size={17} />}
+          </button>
+        ) : null,
+      )}
     </div>
+  );
+}
+
+function PlanCreateActions({ open }: { open: (dialog: PlanDialog) => void }) {
+  return (
+    <div className="plan-create-actions">
+      <Button type="button" onClick={() => open({ kind: "create", itemType: "stage" })}>
+        <Plus size={17} /> 新建阶段
+      </Button>
+      <Button
+        type="button"
+        variant="outline"
+        onClick={() => open({ kind: "create", itemType: "milestone" })}
+      >
+        <Milestone size={17} /> 新建里程碑
+      </Button>
+    </div>
+  );
+}
+
+function PlanSummary({ summary }: { summary: PlanOverview["summary"] }) {
+  const stats = [
+    {
+      label: "计划项",
+      value: summary.total_items,
+      icon: ListChecks,
+      detail: `共 ${summary.stage_count} 个阶段`,
+    },
+    {
+      label: "已排期",
+      value: summary.scheduled_items,
+      icon: CalendarDays,
+      detail: `待排期 ${summary.unscheduled_items}`,
+    },
+    {
+      label: "已完成",
+      value: summary.done_items,
+      icon: CircleCheck,
+      detail: `阶段达成 ${summary.condition_met_stages}`,
+    },
+    {
+      label: "风险提示",
+      value: summary.risk_count,
+      icon: TriangleAlert,
+      detail: `阻塞 ${summary.blocker_count} · 预警 ${summary.warning_count}`,
+    },
+  ];
+  return (
+    <section className="plan-summary" aria-label="计划摘要">
+      {stats.map(({ label, value, icon: Icon, detail }) => (
+        <div key={label} className="plan-stat">
+          <span className="plan-stat-icon">
+            <Icon size={19} />
+          </span>
+          <div>
+            <div className="plan-stat-label">{label}</div>
+            <div className="plan-stat-value">
+              <strong>{value}</strong>
+              <span>{detail}</span>
+            </div>
+          </div>
+        </div>
+      ))}
+    </section>
   );
 }
 
@@ -830,6 +921,7 @@ function PlanTableRow({
 }
 
 type Timeline = {
+  grain: Grain;
   start: number;
   end: number;
   totalDays: number;
@@ -839,7 +931,7 @@ type Timeline = {
   todayPct: number | null;
 };
 
-function buildTimeline(allItems: PlanItem[], today: string, grain: Grain): Timeline {
+function buildTimeline(allItems: PlanItem[], today: string, preference: Grain | null): Timeline {
   let min: number | null = null;
   let max: number | null = null;
   const consider = (value?: string | null) => {
@@ -863,6 +955,8 @@ function buildTimeline(allItems: PlanItem[], today: string, grain: Grain): Timel
     min = fallback;
     max = fallback;
   }
+  // Keep long plans in view until the user selects a specific timescale.
+  const grain = preference ?? (max - min > 21 * DAY_MS ? "month" : "week");
   let start: number;
   let end: number;
   if (grain === "week") {
@@ -896,7 +990,7 @@ function buildTimeline(allItems: PlanItem[], today: string, grain: Grain): Timel
   const todayIndex = todayTs == null ? -1 : Math.round((todayTs - start) / DAY_MS);
   const todayPct =
     todayIndex >= 0 && todayIndex < totalDays ? ((todayIndex + 0.5) / totalDays) * 100 : null;
-  return { start, end, totalDays, days, weeks, months, todayPct };
+  return { grain, start, end, totalDays, days, weeks, months, todayPct };
 }
 
 function weekLabel(days: number[], first: boolean): string {
@@ -1014,8 +1108,6 @@ type PlanGanttCardProps = {
   rows: PlanRowModel[];
   allItems: PlanItem[];
   today: string;
-  grain: Grain;
-  onGrainChange: (grain: Grain) => void;
   ownerName: (item: PlanItem) => string | null;
   highlightId: string | null;
   onHighlight: (id: string) => void;
@@ -1025,14 +1117,17 @@ function PlanGanttCard({
   rows,
   allItems,
   today,
-  grain,
-  onGrainChange,
   ownerName,
   highlightId,
   onHighlight,
 }: PlanGanttCardProps) {
-  const timeline = useMemo(() => buildTimeline(allItems, today, grain), [allItems, today, grain]);
-  const innerMinWidth = timeline.totalDays * (grain === "week" ? 26 : 10);
+  const [preference, setPreference] = useState<Grain | null>(null);
+  const timeline = useMemo(
+    () => buildTimeline(allItems, today, preference),
+    [allItems, today, preference],
+  );
+  const { grain } = timeline;
+  const innerMinWidth = timeline.totalDays * (grain === "week" ? 26 : 2.3);
   const gridStyle: CSSProperties = {
     gridTemplateColumns: `repeat(${timeline.totalDays}, minmax(0, 1fr))`,
   };
@@ -1040,7 +1135,10 @@ function PlanGanttCard({
     <section className="plan-card plan-gantt-card" aria-label="甘特图">
       <div className="plan-card-head">
         <div className="plan-card-title">
-          <h3>甘特图</h3>
+          <h3>
+            <ChartGantt size={17} />
+            甘特图
+          </h3>
           <p className="muted text-xs">
             {grain === "week" ? "按周查看 · 每日网格" : "按月查看 · 月历网格"} · 点击色条定位计划项
           </p>
@@ -1050,7 +1148,7 @@ function PlanGanttCard({
             type="button"
             aria-pressed={grain === "week"}
             className={grain === "week" ? "is-active" : undefined}
-            onClick={() => onGrainChange("week")}
+            onClick={() => setPreference("week")}
           >
             周
           </button>
@@ -1058,7 +1156,7 @@ function PlanGanttCard({
             type="button"
             aria-pressed={grain === "month"}
             className={grain === "month" ? "is-active" : undefined}
-            onClick={() => onGrainChange("month")}
+            onClick={() => setPreference("month")}
           >
             月
           </button>
@@ -1067,158 +1165,174 @@ function PlanGanttCard({
       {rows.length === 0 ? (
         <div className="plan-gantt-empty">没有可显示的计划项</div>
       ) : (
-        <div className="plan-gantt-scroll">
-          <div className="gantt-inner" style={{ minWidth: innerMinWidth }}>
-            <div className="gantt-header">
-              {grain === "week" ? (
-                <div className="gantt-weeks">
-                  {timeline.weeks.map((week, index) => (
-                    <div
-                      className="gantt-week"
-                      key={week.key}
-                      style={{ flex: `${week.days.length} 1 0` }}
-                    >
-                      <span className="gantt-week-label">{weekLabel(week.days, index === 0)}</span>
-                      <div className="gantt-week-days">
-                        {week.days.map((ts) => (
-                          <span
-                            key={ts}
-                            className={`gantt-week-day${isWeekend(ts) ? " is-weekend" : ""}`}
-                            title={formatDay(ts)}
-                          >
-                            {new Date(ts).getUTCDate()}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="gantt-months">
-                  {timeline.months.map((month) => (
-                    <div
-                      className="gantt-month"
-                      key={month.key}
-                      style={{ flex: `${month.days.length} 1 0` }}
-                    >
-                      {new Date(month.key).getUTCFullYear()}年{new Date(month.key).getUTCMonth() + 1}月
-                    </div>
-                  ))}
-                </div>
-              )}
-              {timeline.todayPct != null && (
-                <span
-                  className="gantt-today-flag"
-                  style={{ left: `${timeline.todayPct}%` }}
-                  aria-hidden="true"
-                >
-                  今天
-                </span>
-              )}
-            </div>
-            <div className="gantt-body">
-              <div className="gantt-days" style={gridStyle} aria-hidden="true">
-                {timeline.days.map((ts) => (
-                  <span
-                    key={ts}
-                    className={`gantt-day${isWeekend(ts) ? " is-weekend" : ""}${
-                      new Date(ts).getUTCDate() === 1 ? " is-month-start" : ""
-                    }`}
-                  />
-                ))}
-              </div>
-              {timeline.todayPct != null && (
-                <span
-                  className="gantt-today-line"
-                  style={{ left: `${timeline.todayPct}%` }}
-                  title={`今天 ${today}`}
-                  aria-hidden="true"
-                />
-              )}
-              {rows.map((row) => {
-                const { item } = row;
-                const spec = barSpecFor(item, timeline);
-                const owner = ownerName(item);
-                const aria = ganttAriaLabel(item, owner);
-                const highlighted = highlightId === item.id;
-                const forecastTs =
-                  spec?.forecastIdx != null ? timeline.days[spec.forecastIdx] : undefined;
-                let actualLeft: number | null = null;
-                let actualWidth: number | null = null;
-                if (spec && spec.kind === "bar" && spec.actualStartIdx != null) {
-                  const span = spec.endIdx - spec.startIdx + 1;
-                  const actualLast = spec.actualEndIdx ?? spec.actualStartIdx;
-                  const from = Math.max(spec.startIdx, Math.min(spec.endIdx, spec.actualStartIdx));
-                  const to = Math.max(spec.startIdx, Math.min(spec.endIdx, actualLast));
-                  if (to >= from) {
-                    actualLeft = ((from - spec.startIdx) / span) * 100;
-                    actualWidth = ((to - from + 1) / span) * 100;
-                  }
-                }
-                return (
-                  <div
-                    key={item.id}
-                    className={`gantt-row${highlighted ? " is-highlight" : ""}`}
-                    data-gantt-row={item.id}
-                  >
-                    {spec == null ? (
-                      <span className="gantt-empty" role="img" aria-label={aria}>
-                        待排期
-                      </span>
-                    ) : spec.kind === "milestone" ? (
-                      <button
-                        type="button"
-                        className={`gantt-milestone state-${item.state}${
-                          highlighted ? " is-highlight" : ""
-                        }`}
-                        style={{
-                          left: `${((spec.startIdx + 0.5) / timeline.totalDays) * 100}%`,
-                        }}
-                        aria-label={aria}
-                        title={aria}
-                        onClick={() => onHighlight(item.id)}
-                      />
-                    ) : (
-                      <button
-                        type="button"
-                        className={`gantt-bar type-${item.item_type} state-${item.state}${
-                          spec.forecastOnly ? " is-estimate" : ""
-                        }`}
-                        style={{
-                          left: `${(spec.startIdx / timeline.totalDays) * 100}%`,
-                          width: `${((spec.endIdx - spec.startIdx + 1) / timeline.totalDays) * 100}%`,
-                        }}
-                        aria-label={aria}
-                        title={aria}
-                        onClick={() => onHighlight(item.id)}
+        <div className="plan-timeline">
+          <div className="plan-timeline-names">
+            <span>计划项</span>
+            {rows.map(({ item }) => (
+              <button
+                type="button"
+                key={item.id}
+                title={item.title}
+                onClick={() => onHighlight(item.id)}
+                className={item.id === highlightId ? "is-highlight" : undefined}
+              >
+                {item.title}
+              </button>
+            ))}
+          </div>
+          <div className="plan-gantt-scroll" key={grain} data-grain={grain}>
+            <div className="gantt-inner" style={{ minWidth: innerMinWidth }}>
+              <div className="gantt-header">
+                {grain === "week" ? (
+                  <div className="gantt-weeks">
+                    {timeline.weeks.map((week, index) => (
+                      <div
+                        className="gantt-week"
+                        key={week.key}
+                        style={{ flex: `${week.days.length} 1 0` }}
                       >
-                        {actualLeft != null && actualWidth != null && (
+                        <span className="gantt-week-label">{weekLabel(week.days, index === 0)}</span>
+                        <div className="gantt-week-days">
+                          {week.days.map((ts) => (
+                            <span
+                              key={ts}
+                              className={`gantt-week-day${isWeekend(ts) ? " is-weekend" : ""}`}
+                              title={formatDay(ts)}
+                            >
+                              {new Date(ts).getUTCDate()}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="gantt-months">
+                    {timeline.months.map((month) => (
+                      <div
+                        className="gantt-month"
+                        key={month.key}
+                        style={{ flex: `${month.days.length} 1 0` }}
+                      >
+                        {new Date(month.key).getUTCFullYear()}年{new Date(month.key).getUTCMonth() + 1}月
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {timeline.todayPct != null && (
+                  <span
+                    className="gantt-today-flag"
+                    style={{ left: `${timeline.todayPct}%` }}
+                    aria-hidden="true"
+                  >
+                    今天
+                  </span>
+                )}
+              </div>
+              <div className="gantt-body">
+                <div className="gantt-days" style={gridStyle} aria-hidden="true">
+                  {timeline.days.map((ts) => (
+                    <span
+                      key={ts}
+                      className={`gantt-day${isWeekend(ts) ? " is-weekend" : ""}${
+                        new Date(ts).getUTCDate() === 1 ? " is-month-start" : ""
+                      }`}
+                    />
+                  ))}
+                </div>
+                {timeline.todayPct != null && (
+                  <span
+                    className="gantt-today-line"
+                    style={{ left: `${timeline.todayPct}%` }}
+                    title={`今天 ${today}`}
+                    aria-hidden="true"
+                  />
+                )}
+                {rows.map((row) => {
+                  const { item } = row;
+                  const spec = barSpecFor(item, timeline);
+                  const owner = ownerName(item);
+                  const aria = ganttAriaLabel(item, owner);
+                  const highlighted = highlightId === item.id;
+                  const forecastTs =
+                    spec?.forecastIdx != null ? timeline.days[spec.forecastIdx] : undefined;
+                  let actualLeft: number | null = null;
+                  let actualWidth: number | null = null;
+                  if (spec && spec.kind === "bar" && spec.actualStartIdx != null) {
+                    const span = spec.endIdx - spec.startIdx + 1;
+                    const actualLast = spec.actualEndIdx ?? spec.actualStartIdx;
+                    const from = Math.max(spec.startIdx, Math.min(spec.endIdx, spec.actualStartIdx));
+                    const to = Math.max(spec.startIdx, Math.min(spec.endIdx, actualLast));
+                    if (to >= from) {
+                      actualLeft = ((from - spec.startIdx) / span) * 100;
+                      actualWidth = ((to - from + 1) / span) * 100;
+                    }
+                  }
+                  return (
+                    <div
+                      key={item.id}
+                      className={`gantt-row${highlighted ? " is-highlight" : ""}`}
+                      data-gantt-row={item.id}
+                    >
+                      {spec == null ? (
+                        <span className="gantt-empty" role="img" aria-label={aria}>
+                          待排期
+                        </span>
+                      ) : spec.kind === "milestone" ? (
+                        <button
+                          type="button"
+                          className={`gantt-milestone state-${item.state}${
+                            highlighted ? " is-highlight" : ""
+                          }`}
+                          style={{
+                            left: `${((spec.startIdx + 0.5) / timeline.totalDays) * 100}%`,
+                          }}
+                          aria-label={aria}
+                          title={aria}
+                          onClick={() => onHighlight(item.id)}
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          className={`gantt-bar type-${item.item_type} state-${item.state}${
+                            spec.forecastOnly ? " is-estimate" : ""
+                          }`}
+                          style={{
+                            left: `${(spec.startIdx / timeline.totalDays) * 100}%`,
+                            width: `${((spec.endIdx - spec.startIdx + 1) / timeline.totalDays) * 100}%`,
+                          }}
+                          aria-label={aria}
+                          title={aria}
+                          onClick={() => onHighlight(item.id)}
+                        >
+                          {actualLeft != null && actualWidth != null && (
+                            <span
+                              className="gantt-actual"
+                              style={{ left: `${actualLeft}%`, width: `${actualWidth}%` }}
+                              aria-hidden="true"
+                            />
+                          )}
+                          {spec.risk && <span className="gantt-risk-dot" aria-hidden="true" />}
+                        </button>
+                      )}
+                      {spec &&
+                        spec.forecastIdx != null &&
+                        spec.forecastIdx !== spec.endIdx &&
+                        forecastTs != null && (
                           <span
-                            className="gantt-actual"
-                            style={{ left: `${actualLeft}%`, width: `${actualWidth}%` }}
-                            aria-hidden="true"
+                            className="gantt-forecast"
+                            role="img"
+                            aria-label={`${item.title} 预计结束 ${formatDay(forecastTs)}`}
+                            title={`预计结束 ${formatDay(forecastTs)}`}
+                            style={{
+                              left: `${((spec.forecastIdx + 1) / timeline.totalDays) * 100}%`,
+                            }}
                           />
                         )}
-                        {spec.risk && <span className="gantt-risk-dot" aria-hidden="true" />}
-                      </button>
-                    )}
-                    {spec &&
-                      spec.forecastIdx != null &&
-                      spec.forecastIdx !== spec.endIdx &&
-                      forecastTs != null && (
-                        <span
-                          className="gantt-forecast"
-                          role="img"
-                          aria-label={`${item.title} 预计结束 ${formatDay(forecastTs)}`}
-                          title={`预计结束 ${formatDay(forecastTs)}`}
-                          style={{
-                            left: `${((spec.forecastIdx + 1) / timeline.totalDays) * 100}%`,
-                          }}
-                        />
-                      )}
-                  </div>
-                );
-              })}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>
@@ -1253,7 +1367,6 @@ export function ProjectPlanPage({ projectId }: { projectId: string }) {
   });
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [collapsedInFilter, setCollapsedInFilter] = useState<Set<string>>(() => new Set());
-  const [grain, setGrain] = useState<Grain>("week");
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<PlanDialog | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -1567,133 +1680,59 @@ export function ProjectPlanPage({ projectId }: { projectId: string }) {
   }
   if (!plan) return <Feedback error={null} loading />;
 
-  const canManage = plan.can_manage;
+  const canManage = plan.can_manage && !plan.archived;
+  const empty = items.length === 0 && plan.risks.length === 0;
+  const allExpanded = rows.every((row) => !row.hasChildren || row.expanded);
+  const toggleAll = () => {
+    const parentIds = new Set(tree.childrenMap.keys());
+    parentIds.delete(ROOT_KEY);
+    if (filterActive) setCollapsedInFilter(allExpanded ? parentIds : new Set());
+    else setExpanded(allExpanded ? new Set() : parentIds);
+  };
 
   return (
     <div className="plan-page">
       <header className="plan-hero">
-        <div className="plan-hero-main">
-          <div
-            className="plan-title-row"
-            title={`${plan.project_name} · 今天 ${plan.today} · 时区 ${plan.timezone}`}
+        <div className="plan-title-row">
+          <h1>项目计划</h1>
+          <span
+            className="plan-rev-badge"
+            title={`${plan.project_name} · ${roleLabels[plan.role] ?? plan.role}`}
+            data-testid="plan-revision"
           >
-            <h2>项目计划</h2>
-            <span className="plan-rev-badge" data-testid="plan-revision">
-              修订 v{plan.revision}
-            </span>
-            {plan.baseline_revision != null ? (
-              <span className="plan-base-badge" data-testid="plan-baseline">
-                基线 v{plan.baseline_revision}
-              </span>
-            ) : (
-              <span className="plan-base-badge is-empty" data-testid="plan-baseline">
-                基线未确认
-              </span>
-            )}
-            <span className="tag">{roleLabels[plan.role] ?? plan.role}</span>
-            {plan.archived && <span className="tag">已归档</span>}
-          </div>
-          <section className="plan-summary" aria-label="计划摘要">
-            <PlanStat className="plan-stat-p3" label="阶段" value={plan.summary.stage_count} />
-            <PlanStat className="plan-stat-p6" label="计划项" value={plan.summary.total_items} />
-            <PlanStat className="plan-stat-p7" label="已排期" value={plan.summary.scheduled_items} />
-            <PlanStat
-              className="plan-stat-p4"
-              label="待排期"
-              value={plan.summary.unscheduled_items}
-              tone={plan.summary.unscheduled_items > 0 ? "warn" : undefined}
-            />
-            <PlanStat
-              className="plan-stat-p5"
-              label="已完成"
-              value={plan.summary.done_items}
-              tone={plan.summary.done_items > 0 ? "ok" : undefined}
-            />
-            <PlanStat
-              className="plan-stat-p2"
-              label="阶段达成"
-              value={plan.summary.condition_met_stages}
-            />
-            <PlanStat
-              label="阻塞"
-              value={plan.summary.blocker_count}
-              tone={plan.summary.blocker_count > 0 ? "danger" : undefined}
-            />
-            <PlanStat
-              label="预警"
-              value={plan.summary.warning_count}
-              tone={plan.summary.warning_count > 0 ? "warn" : undefined}
-            />
-            <PlanStat
-              className="plan-stat-p1"
-              label="基线后变更"
-              value={plan.summary.changes_since_baseline}
-            />
-          </section>
+            修订 v{plan.revision}
+          </span>
+          <span
+            className={plan.baseline_revision == null ? "plan-base-badge is-empty" : "plan-base-badge"}
+            data-testid="plan-baseline"
+          >
+            {plan.baseline_revision == null ? "基线未确认" : `基线 v${plan.baseline_revision}`}
+          </span>
+          {plan.baseline_revision != null && (
+            <span className="plan-change-count">基线后变更 {plan.summary.changes_since_baseline}</span>
+          )}
+          {plan.archived && <span className="tag">已归档</span>}
         </div>
         <div className="plan-hero-actions">
-          {canManage && (
-            <>
-              <Button type="button" onClick={() => setDialog({ kind: "create", itemType: "stage" })}>
-                <Plus size={16} /> 新建阶段
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                className="plan-icon-action"
-                aria-label="新建里程碑"
-                title="新建里程碑"
-                onClick={() => setDialog({ kind: "create", itemType: "milestone" })}
-              >
-                <Milestone size={16} />
-                <span className="plan-action-label">新建里程碑</span>
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                className="plan-icon-action"
-                aria-label="确认基线"
-                title="确认基线"
-                onClick={() => setDialog({ kind: "baseline" })}
-              >
-                <ShieldCheck size={16} />
-                <span className="plan-action-label">确认基线</span>
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                className="plan-icon-action"
-                aria-label="自动排期"
-                title="自动排期"
-                onClick={() => setDialog({ kind: "autoplan" })}
-              >
-                <CalendarCog size={16} />
-                <span className="plan-action-label">自动排期</span>
-              </Button>
-            </>
+          {empty ? (
+            <span className="plan-today" title={plan.timezone}>
+              <CalendarDays size={16} />
+              <time dateTime={plan.today}>{plan.today}</time>
+            </span>
+          ) : (
+            canManage && <PlanCreateActions open={setDialog} />
           )}
+          {(!empty || !canManage) && <PlanTools canManage={canManage} open={setDialog} />}
           <Button
             type="button"
             variant="outline"
-            className="plan-icon-action"
-            aria-label="历史版本"
-            title="历史版本"
-            onClick={() => setDialog({ kind: "history" })}
-          >
-            <History size={16} />
-            <span className="plan-action-label">历史版本</span>
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            className="plan-icon-action"
+            className="plan-refresh"
             onClick={() => void planQuery.refetch()}
             disabled={planQuery.isFetching}
             aria-label="刷新计划"
             title="刷新计划"
           >
             <RefreshCw size={15} className={planQuery.isFetching ? "plan-spin" : undefined} />
-            <span className="plan-action-label">刷新</span>
           </Button>
         </div>
       </header>
@@ -1738,216 +1777,254 @@ export function ProjectPlanPage({ projectId }: { projectId: string }) {
         </output>
       )}
 
-      <section className="plan-toolbar" aria-label="计划筛选">
-        <div className="plan-search">
-          <Search size={15} aria-hidden="true" />
-          <input
-            type="search"
-            aria-label="关键词筛选"
-            placeholder="搜索计划项、记录或负责人"
-            value={filters.keyword}
-            onChange={(event) => updateFilter("keyword", event.target.value)}
-          />
-        </div>
-        <select
-          aria-label="批次筛选"
-          value={filters.batch}
-          onChange={(event) => updateFilter("batch", event.target.value)}
-        >
-          <option value="all">全部批次</option>
-          {batchOptions.map((batch) => (
-            <option key={batch.id} value={batch.id}>
-              {batch.title}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="负责人筛选"
-          value={filters.owner}
-          onChange={(event) => updateFilter("owner", event.target.value)}
-        >
-          <option value="all">全部负责人</option>
-          {ownerOptions.map((owner) => (
-            <option key={owner.id} value={owner.id}>
-              {owner.name}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="风险筛选"
-          value={filters.risk}
-          onChange={(event) => updateFilter("risk", event.target.value)}
-        >
-          {RISK_FILTERS.map((risk) => (
-            <option key={risk.value} value={risk.value}>
-              {risk.label}
-            </option>
-          ))}
-        </select>
-        {filterActive && (
-          <Button type="button" variant="ghost" className="plan-clear-filters" onClick={clearFilters}>
-            <X size={14} /> 清除筛选
-          </Button>
-        )}
-        <span className="plan-filter-count muted">
-          {filterActive ? `显示 ${rows.length} / ${items.length} 项` : `共 ${items.length} 项`}
-        </span>
-      </section>
-
-      <div className="plan-board">
-        <section className="plan-card plan-table-card" aria-label="计划明细">
-          <div className="plan-card-head">
-            <div className="plan-card-title">
-              <h3>计划明细</h3>
-              <p className="muted text-xs">默认展开阶段、收起记录明细；筛选时自动展开匹配项</p>
-            </div>
-            <span className="plan-count muted">{rows.length} 行</span>
-          </div>
-          <div className="plan-table-scroll">
-            <table className="plan-table">
-              <thead>
-                <tr>
-                  <th scope="col">计划项</th>
-                  <th scope="col">日期</th>
-                  <th scope="col">负责人</th>
-                  <th scope="col">进度</th>
-                  <th scope="col">状态</th>
-                  <th scope="col" className="plan-actions-head">
-                    操作
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((row) => (
-                  <PlanTableRow
-                    key={row.item.id}
-                    row={row}
-                    owner={ownerNameFor(row.item, members)}
-                    canManage={canManage}
-                    highlighted={highlightId === row.item.id}
-                    onToggle={toggleRow}
-                    onEdit={(item) => setDialog({ kind: "edit", item })}
-                    onDelete={(item) => void handleDelete(item)}
-                    onInclude={(item) => setDialog({ kind: "include", stage: item })}
-                    onNodes={(item) => setDialog({ kind: "nodes", stage: item })}
-                    onCopyStage={(item) => setDialog({ kind: "copy", stage: item })}
-                    onSchedule={(item) => setDialog({ kind: "schedule", item })}
-                    setRowRef={setRowRef}
-                  />
-                ))}
-                {rows.length === 0 && (
-                  <tr className="plan-empty-row">
-                    <td colSpan={6}>
-                      {items.length === 0
-                        ? "还没有计划项。先新建阶段或里程碑，为项目建立总计划。"
-                        : "没有符合当前筛选条件的计划项。"}
-                    </td>
-                  </tr>
+      {empty ? (
+        <>
+          <section className="plan-start" aria-label="计划引导">
+            <div className="plan-start-copy">
+              <h2>{canManage ? "从第一个阶段开始" : "暂无可见的计划项"}</h2>
+              <p>
+                {canManage ? (
+                  <>
+                    按阶段拆分工作，用里程碑标记关键日期。
+                    <br />
+                    在甘特图中查看排期，跟踪进度和风险。
+                  </>
+                ) : (
+                  "项目阶段、里程碑和排期将在这里展示。"
                 )}
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <PlanGanttCard
-          rows={rows}
-          allItems={items}
-          today={plan.today}
-          grain={grain}
-          onGrainChange={setGrain}
-          ownerName={(item) => ownerNameFor(item, members)}
-          highlightId={highlightId}
-          onHighlight={(id) => {
-            setHighlightId(id);
-            scrollToRow(id);
-          }}
-        />
-      </div>
-
-      <section className="plan-card plan-risks" aria-label="风险与提示">
-        <div className="plan-risks-head">
-          <div className="plan-card-title">
-            <h3>
-              风险与提示 <span className="plan-count">{risks.length}</span>
-            </h3>
-            <p className="muted text-xs">
-              点击风险可展开上级并定位到计划项；关联交付记录的提示可直接打开记录。
-            </p>
-          </div>
-          {filterActive && (
-            <span className="muted text-xs">
-              已按当前筛选显示 {risks.length} / {plan.risks.length} 条
-            </span>
+              </p>
+              {canManage && <PlanCreateActions open={setDialog} />}
+            </div>
+            <img src={planIllustration} alt="" width="520" height="320" />
+          </section>
+          {canManage && (
+            <section className="plan-tool-section" aria-label="计划工具">
+              <h2>计划工具</h2>
+              <PlanTools canManage={canManage} open={setDialog} cards />
+            </section>
           )}
-        </div>
-        {risks.length === 0 ? (
-          <p className="plan-risks-empty">
-            {plan.risks.length === 0 ? "当前未发现风险或待完善项。" : "当前筛选条件下没有风险提示。"}
-          </p>
-        ) : (
-          <div className="plan-risk-list">
-            {risks.map((risk, index) => {
-              const recordId = risk.record_id ?? tree.itemsById.get(risk.item_id)?.record_id ?? null;
-              const option = recordId
-                ? plan.record_options.find((item) => item.id === recordId)
-                : undefined;
-              const recordItem = recordId
-                ? items.find((item) => item.record_id === recordId && item.record_view_key)
-                : undefined;
-              const viewKey = option?.view_key ?? recordItem?.record_view_key ?? null;
-              const link =
-                viewKey && recordId
-                  ? `/projects/${projectId}/views/${viewKey}?record=${recordId}`
-                  : null;
-              return (
-                <div
-                  key={`${risk.item_id}-${risk.kind}-${risk.record_id ?? ""}-${index}`}
-                  className={`plan-risk${risk.severity === "blocker" ? " is-blocker" : ""}`}
-                  data-risk-kind={risk.kind}
-                >
-                  <button
-                    type="button"
-                    className="plan-risk-main"
-                    title="定位到计划项"
-                    onClick={() => focusRisk(risk)}
-                  >
-                    <span className="plan-risk-top">
-                      <span
-                        className={`plan-risk-sev${risk.severity === "blocker" ? " is-blocker" : " is-warning"}`}
-                      >
-                        {risk.severity === "blocker" ? "阻塞" : "预警"}
-                      </span>
-                      <span className="plan-risk-kind">{riskKindLabel(risk.kind)}</span>
-                      <span className="plan-risk-kind">· {risk.item_title}</span>
-                    </span>
-                    <span className="plan-risk-msg">{risk.message}</span>
-                    {(risk.date ||
-                      (risk.overflow_days != null && risk.overflow_days > 0) ||
-                      risk.downstream_date) && (
-                      <span className="plan-risk-meta">
-                        {risk.date && <span>日期 {risk.date}</span>}
-                        {risk.overflow_days != null && risk.overflow_days > 0 && (
-                          <span>超出 {risk.overflow_days} 天</span>
-                        )}
-                        {risk.downstream_date && <span>影响 {risk.downstream_date}</span>}
-                      </span>
-                    )}
-                  </button>
-                  {link && (
-                    <Link
-                      to={link}
-                      className="plan-risk-open"
-                      title={`打开记录：${option?.title ?? risk.item_title}`}
-                    >
-                      <ExternalLink size={12} /> 打开记录
-                    </Link>
-                  )}
+        </>
+      ) : (
+        <>
+          <PlanSummary summary={plan.summary} />
+          <section className="plan-toolbar" aria-label="计划筛选">
+            <div className="plan-search">
+              <Search size={15} aria-hidden="true" />
+              <input
+                type="search"
+                aria-label="关键词筛选"
+                placeholder="搜索计划项、记录或负责人"
+                value={filters.keyword}
+                onChange={(event) => updateFilter("keyword", event.target.value)}
+              />
+            </div>
+            <select
+              aria-label="批次筛选"
+              value={filters.batch}
+              onChange={(event) => updateFilter("batch", event.target.value)}
+            >
+              <option value="all">全部批次</option>
+              {batchOptions.map((batch) => (
+                <option key={batch.id} value={batch.id}>
+                  {batch.title}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="负责人筛选"
+              value={filters.owner}
+              onChange={(event) => updateFilter("owner", event.target.value)}
+            >
+              <option value="all">全部负责人</option>
+              {ownerOptions.map((owner) => (
+                <option key={owner.id} value={owner.id}>
+                  {owner.name}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="风险筛选"
+              value={filters.risk}
+              onChange={(event) => updateFilter("risk", event.target.value)}
+            >
+              {RISK_FILTERS.map((risk) => (
+                <option key={risk.value} value={risk.value}>
+                  {risk.label}
+                </option>
+              ))}
+            </select>
+            {filterActive && (
+              <Button
+                type="button"
+                variant="ghost"
+                className="plan-clear-filters"
+                onClick={clearFilters}
+              >
+                <X size={14} /> 清除筛选
+              </Button>
+            )}
+            {filterActive && (
+              <span className="plan-filter-count muted">
+                显示 {rows.length} / {items.length} 项
+              </span>
+            )}
+          </section>
+
+          <div className="plan-board">
+            <section className="plan-card plan-table-card" aria-label="计划明细">
+              <div className="plan-card-head">
+                <div className="plan-card-title">
+                  <h3>
+                    <ListChecks size={17} />
+                    计划明细 <span className="plan-count">{rows.length}</span>
+                  </h3>
                 </div>
-              );
-            })}
+                {rows.some((row) => row.hasChildren) && (
+                  <button type="button" className="plan-toggle-tree" onClick={toggleAll}>
+                    {allExpanded ? "收起全部" : "展开全部"}
+                  </button>
+                )}
+              </div>
+              {rows.length === 0 ? (
+                <p className="plan-gantt-empty">没有符合当前筛选条件的计划项。</p>
+              ) : (
+                <div className="plan-table-scroll">
+                  <table className="plan-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">计划项</th>
+                        <th scope="col">日期</th>
+                        <th scope="col">负责人</th>
+                        <th scope="col">进度</th>
+                        <th scope="col">状态</th>
+                        <th scope="col" className="plan-actions-head">
+                          操作
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((row) => (
+                        <PlanTableRow
+                          key={row.item.id}
+                          row={row}
+                          owner={ownerNameFor(row.item, members)}
+                          canManage={canManage}
+                          highlighted={highlightId === row.item.id}
+                          onToggle={toggleRow}
+                          onEdit={(item) => setDialog({ kind: "edit", item })}
+                          onDelete={(item) => void handleDelete(item)}
+                          onInclude={(item) => setDialog({ kind: "include", stage: item })}
+                          onNodes={(item) => setDialog({ kind: "nodes", stage: item })}
+                          onCopyStage={(item) => setDialog({ kind: "copy", stage: item })}
+                          onSchedule={(item) => setDialog({ kind: "schedule", item })}
+                          setRowRef={setRowRef}
+                        />
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+
+            <PlanGanttCard
+              key={projectId}
+              rows={rows}
+              allItems={items}
+              today={plan.today}
+              ownerName={(item) => ownerNameFor(item, members)}
+              highlightId={highlightId}
+              onHighlight={(id) => {
+                setHighlightId(id);
+                scrollToRow(id);
+              }}
+            />
           </div>
-        )}
-      </section>
+
+          <section className="plan-card plan-risks" aria-label="风险与提示">
+            <div className="plan-risks-head">
+              <div className="plan-card-title">
+                <h3>
+                  <TriangleAlert size={17} />
+                  风险与提示 <span className="plan-count">{risks.length}</span>
+                </h3>
+                {risks.length > 0 && <p className="muted text-xs">点击风险定位到对应的计划项</p>}
+              </div>
+              {filterActive && (
+                <span className="muted text-xs">
+                  已按当前筛选显示 {risks.length} / {plan.risks.length} 条
+                </span>
+              )}
+            </div>
+            {risks.length === 0 ? (
+              <p className="plan-risks-empty">
+                {plan.risks.length === 0 ? "当前未发现风险或待完善项。" : "当前筛选条件下没有风险提示。"}
+              </p>
+            ) : (
+              <div className="plan-risk-list">
+                {risks.map((risk, index) => {
+                  const recordId = risk.record_id ?? tree.itemsById.get(risk.item_id)?.record_id ?? null;
+                  const option = recordId
+                    ? plan.record_options.find((item) => item.id === recordId)
+                    : undefined;
+                  const recordItem = recordId
+                    ? items.find((item) => item.record_id === recordId && item.record_view_key)
+                    : undefined;
+                  const viewKey = option?.view_key ?? recordItem?.record_view_key ?? null;
+                  const link =
+                    viewKey && recordId
+                      ? `/projects/${projectId}/views/${viewKey}?record=${recordId}`
+                      : null;
+                  return (
+                    <div
+                      key={`${risk.item_id}-${risk.kind}-${risk.record_id ?? ""}-${index}`}
+                      className={`plan-risk${risk.severity === "blocker" ? " is-blocker" : ""}`}
+                      data-risk-kind={risk.kind}
+                    >
+                      <button
+                        type="button"
+                        className="plan-risk-main"
+                        title="定位到计划项"
+                        onClick={() => focusRisk(risk)}
+                      >
+                        <span className="plan-risk-top">
+                          <span
+                            className={`plan-risk-sev${risk.severity === "blocker" ? " is-blocker" : " is-warning"}`}
+                          >
+                            {risk.severity === "blocker" ? "阻塞" : "预警"}
+                          </span>
+                          <span className="plan-risk-kind">{riskKindLabel(risk.kind)}</span>
+                          <span className="plan-risk-kind">· {risk.item_title}</span>
+                        </span>
+                        <span className="plan-risk-msg">{risk.message}</span>
+                        {(risk.date ||
+                          (risk.overflow_days != null && risk.overflow_days > 0) ||
+                          risk.downstream_date) && (
+                          <span className="plan-risk-meta">
+                            {risk.date && <span>日期 {risk.date}</span>}
+                            {risk.overflow_days != null && risk.overflow_days > 0 && (
+                              <span>超出 {risk.overflow_days} 天</span>
+                            )}
+                            {risk.downstream_date && <span>影响 {risk.downstream_date}</span>}
+                          </span>
+                        )}
+                      </button>
+                      {link && (
+                        <Link
+                          to={link}
+                          className="plan-risk-open"
+                          title={`打开记录：${option?.title ?? risk.item_title}`}
+                        >
+                          <ExternalLink size={12} /> 打开记录
+                        </Link>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </>
+      )}
 
       {dialog?.kind === "create" && (
         <CreateItemDialog
@@ -2321,8 +2398,8 @@ function CreateItemDialog({
       title={`新建${label}`}
       description={
         isStage
-          ? "阶段用于组织一个交付批次的记录与关键节点；起止日期按北京时间、起止日均计入工期，可稍后纳入记录或添加关键节点。"
-          : "里程碑用于标注签约、部署、验收等关键日期，可填写完成凭证；里程碑作为项目级计划项显示。"
+          ? "创建后可纳入记录、添加关键节点。工期按北京时间计算，包含起止当天。"
+          : "标记签约、部署或验收等关键日期，可附上完成凭证。"
       }
       onClose={onClose}
     >
@@ -2350,11 +2427,11 @@ function CreateItemDialog({
               onChange={(event) => setPlannedEnd(event.target.value)}
             />
           </Field>
-          <Field label="负责人">
+          <Field label="负责人" className={isStage && !plan.batches.length ? "span-2" : undefined}>
             <OwnerSelect value={owner} onChange={setOwner} members={plan.members} placeholder="未指定" />
           </Field>
-          {isStage ? (
-            <Field label="批次" hint="可选；后续纳入的记录会把批次带入该阶段。">
+          {isStage && plan.batches.length > 0 && (
+            <Field label="批次" hint="也可以在纳入记录时带入批次。">
               <select value={batchRef} onChange={(event) => setBatchRef(event.target.value)}>
                 <option value="">不指定批次</option>
                 {plan.batches.map((batch) => (
@@ -2364,7 +2441,8 @@ function CreateItemDialog({
                 ))}
               </select>
             </Field>
-          ) : (
+          )}
+          {!isStage && (
             <Field label="凭证引用" hint="完成里程碑时需核对的凭证，例如双方签署文件。">
               <input
                 value={voucherRef}
@@ -2388,16 +2466,18 @@ function CreateItemDialog({
               placeholder="可选说明…"
             />
           </Field>
-          <PredecessorPicker
-            items={plan.items}
-            excludedIds={new Set()}
-            selected={predecessors}
-            onChange={setPredecessors}
-          />
+          {plan.items.length > 0 && (
+            <PredecessorPicker
+              items={plan.items}
+              excludedIds={new Set()}
+              selected={predecessors}
+              onChange={setPredecessors}
+            />
+          )}
           <ReasonField baseline={baseline} value={reason} onChange={setReason} />
         </div>
         <Feedback error={error} />
-        <DialogFooter>
+        <DialogFooter className="plan-create-footer">
           <Button type="button" variant="outline" onClick={onClose}>
             取消
           </Button>

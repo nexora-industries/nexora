@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { ArrowDownRight, ArrowUpRight, BadgeCheck, CircleDollarSign, TimerReset } from "lucide-react";
 
 export type CostVisualDatum = {
@@ -12,18 +13,20 @@ export function CostDonut({
   total,
   currency,
   compact = false,
+  showLegend = true,
 }: {
   items: CostVisualDatum[];
   total: number;
   currency: string;
   compact?: boolean;
+  showLegend?: boolean;
 }) {
   const visible = items.filter((item) => item.value > 0);
   const sum = visible.reduce((result, item) => result + item.value, 0);
   const radius = 66;
   const circumference = 2 * Math.PI * radius;
   let offset = 0;
-  const money = (value: number) => `${new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2, notation: Math.abs(value) >= 100000 ? "compact" : "standard" }).format(value)} ${currency}`;
+  const money = (value: number) => `${Math.abs(value) >= 100000 ? new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 2 }).format(value) : amountText(value)} ${currency}`;
   return (
     <div className={`cost-donut-layout ${compact ? "is-compact" : ""}`}>
       <div className="cost-donut-chart">
@@ -55,7 +58,7 @@ export function CostDonut({
           <small>{visible.length} 类费用</small>
         </div>
       </div>
-      <div className="cost-donut-legend">
+      {showLegend && <div className="cost-donut-legend">
         {visible.slice(0, compact ? 4 : 6).map((item) => (
           <div key={item.key}>
             <i style={{ backgroundColor: item.color }} />
@@ -65,38 +68,58 @@ export function CostDonut({
           </div>
         ))}
         {!visible.length && <p>暂无可绘制金额的投入记录。</p>}
-      </div>
+      </div>}
     </div>
   );
 }
 
+export function amountText(value: number | null | undefined) {
+  if (value == null || !Number.isFinite(value)) return "—";
+  return new Intl.NumberFormat("zh-CN", {
+    maximumFractionDigits: Math.abs(value) < 0.01 ? 6 : 2,
+  }).format(value);
+}
+
 export function ProjectInvestmentChart({
   projects,
-  currency,
+  projectQuery,
 }: {
-  projects: { id: string; name: string; total: number; previous_total: number; delta_pct: number | null }[];
-  currency: string;
+  projects: { id: string; name: string; total: number; previous_total: number }[];
+  projectQuery: string;
 }) {
   const items = projects.slice(0, 6);
-  const maximum = Math.max(1, ...items.flatMap((item) => [item.total, item.previous_total]));
-  const money = (value: number) => `${new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 }).format(value)} ${currency}`;
-  if (!items.length) return null;
+  const maximum = Math.max(0, ...items.flatMap((item) => [item.total, item.previous_total]));
+  const width = (value: number) => (maximum ? `${Math.max(0, (value / maximum) * 100)}%` : "0%");
   return (
-    <div className="project-investment-chart" role="img" aria-label="项目本期与上期投入对比图">
-      <div className="project-investment-legend" aria-hidden="true"><span><i className="current" />本期</span><span><i className="previous" />上期</span></div>
+    <section className="project-investment-chart" aria-label="项目本期与上期投入对比图">
+      <div className="project-investment-row-head">
+        <span>项目名称</span>
+        <span />
+        <span>
+          <i />
+          本期
+        </span>
+        <span>
+          <i />
+          上期
+        </span>
+      </div>
       {items.map((item) => (
-        <div className="project-investment-row" key={item.id}>
-          <div><strong>{item.name}</strong><span>{money(item.total)}</span></div>
-          <div className="project-investment-bars" aria-hidden="true">
-            <i className="previous" style={{ width: `${(item.previous_total / maximum) * 100}%` }} />
-            <i className="current" style={{ width: `${(item.total / maximum) * 100}%` }} />
+        <Link
+          className="project-investment-row"
+          key={item.id}
+          to={`/projects/${item.id}/costs${projectQuery}`}
+        >
+          <span title={item.name}>{item.name}</span>
+          <div aria-hidden="true">
+            <i style={{ width: width(item.total) }} />
+            <i style={{ width: width(item.previous_total) }} />
           </div>
-          <small className={item.delta_pct !== null && item.delta_pct > 0 ? "negative" : "positive"}>
-            {item.delta_pct === null ? "暂无可比" : `${item.delta_pct > 0 ? "+" : ""}${item.delta_pct.toFixed(1)}% 较上期`}
-          </small>
-        </div>
+          <strong>{amountText(item.total)}</strong>
+          <span>{amountText(item.previous_total)}</span>
+        </Link>
       ))}
-    </div>
+    </section>
   );
 }
 
@@ -130,10 +153,12 @@ export function UnitCostVisual({
         <div><span>单位交付投入 · {unit}</span><strong>{money(current)}</strong></div>
         {delta !== null && <em className={delta > 0 ? "negative" : "positive"}>{delta > 0 ? <ArrowUpRight size={14} /> : <ArrowDownRight size={14} />}{Math.abs(delta).toFixed(1)}%</em>}
       </div>
-      <div className="unit-cost-bars" role="img" aria-label={`单位交付投入对比，本期 ${money(current)}，上期 ${money(previous)}`}>
+      {current === null && previous === null ? (
+        <p className="pc-unit-note">批次结束且费用核对完成后，可对比本期与上期的单位投入。</p>
+      ) : <div className="unit-cost-bars" role="img" aria-label={`单位交付投入对比，本期 ${money(current)}，上期 ${money(previous)}`}>
         <div><span>上期</span><div><i className="previous" style={{ width: `${previous === null ? 0 : (previous / maximum) * 100}%` }} /></div><strong>{money(previous)}</strong></div>
         <div><span>本期</span><div><i className="current" style={{ width: `${current === null ? 0 : (current / maximum) * 100}%` }} /></div><strong>{money(current)}</strong></div>
-      </div>
+      </div>}
       <div className="unit-cost-outcomes">
         <div><BadgeCheck size={16} /><span>首次通过率</span><strong>{firstPass === null ? "—" : `${(firstPass * 100).toFixed(1)}%`}</strong><small>上期 {previousFirstPass === null ? "—" : `${(previousFirstPass * 100).toFixed(1)}%`}</small></div>
         <div><TimerReset size={16} /><span>周期中位数</span><strong>{cycle === null || previousCycle === null ? "等待对照" : cycle < previousCycle ? `缩短 ${(previousCycle - cycle).toFixed(1)} 天` : cycle > previousCycle ? `增加 ${(cycle - previousCycle).toFixed(1)} 天` : "与上期持平"}</strong><small>本期 {cycle === null ? "—" : `${cycle.toFixed(1)} 天`} · 上期 {previousCycle === null ? "—" : `${previousCycle.toFixed(1)} 天`}</small></div>
@@ -168,7 +193,7 @@ export function OpportunityVisual({
             <small>预期收益 · 需试行复盘验证</small>
           </div>
         );
-      }) : <div className="opportunity-empty"><CircleDollarSign size={26} /><strong>优化空间等待证据</strong><p>当前建议尚未给出可量化的金额区间，可先查看流程效率与样本依据。</p></div>}
+      }) : <div className="opportunity-empty"><CircleDollarSign size={26} /><strong>暂无可量化的优化建议</strong><p>可在「效率与瓶颈」查看节点耗时和等待情况。</p></div>}
     </div>
   );
 }

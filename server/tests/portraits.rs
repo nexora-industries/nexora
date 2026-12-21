@@ -831,6 +831,32 @@ async fn portrait_metrics_history_security_cases_goals_and_notifications() {
             .any(|item| item["kind"] == "ai" && item["metric_key"] == "efficiency"),
         "validated mock AI suggestions are stored alongside rule suggestions"
     );
+    // 单次业务推理记入统一 model_calls：source=business、画像模块 + 对象引用，
+    // 并生成带业务回执的用量记录（不产生 Agent Run）。
+    let business: Vec<(String, Option<String>, String, String, f64)> = sqlx::query_as(
+        "SELECT source,business_module,business_ref,status,cost::float8 FROM model_calls
+         WHERE tenant_id=$1 AND source='business' ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(fx.tenant_id)
+    .fetch_all(&fx.owner)
+    .await
+    .unwrap();
+    assert_eq!(business.len(), 1, "画像诊断应产生一条业务模型调用");
+    assert_eq!(business[0].0, "business");
+    assert_eq!(business[0].1.as_deref(), Some("portrait"));
+    assert!(business[0].2.starts_with("portrait:"));
+    assert_eq!(business[0].3, "completed");
+    assert!(business[0].4 >= 0.0);
+    let receipt: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM usage_entries u JOIN model_calls mc
+           ON u.receipt_key='business:'||mc.id::text
+         WHERE mc.tenant_id=$1 AND mc.source='business'",
+    )
+    .bind(fx.tenant_id)
+    .fetch_one(&fx.owner)
+    .await
+    .unwrap();
+    assert_eq!(receipt, 1, "业务模型调用按调用 ID 唯一入账");
 
     let rules = get(&fx.app, &fx.admin, "portraits/rules").await;
     let current_definition = rules["versions"][0]["definition"].clone();

@@ -27,8 +27,10 @@ services:
       NEXORA_ENV: production
       NEXORA_MIGRATE_ONLY: "1"
       NEXORA_WORKSPACE_ROOT: /data/nexora-workspaces
+      NEXORA_KNOWLEDGE_ROOT: /data/nexora-knowledge
     volumes:
       - nexora-workspaces:/data/nexora-workspaces
+      - nexora-knowledge:/data/nexora-knowledge
     depends_on:
       db:
         condition: service_healthy
@@ -52,6 +54,7 @@ services:
       NEXORA_OIDC_REDIRECT_URI: ${NEXORA_OIDC_REDIRECT_URI:-}
       NEXORA_GIT_ROOT: /data/nexora-git
       NEXORA_WORKSPACE_ROOT: /data/nexora-workspaces
+      NEXORA_KNOWLEDGE_ROOT: /data/nexora-knowledge
       NEXORA_ENV_SECRET_KEY: ${NEXORA_ENV_SECRET_KEY:?set NEXORA_ENV_SECRET_KEY}
       NEXORA_GIT_HTTP_BASE: ${NEXORA_GIT_HTTP_BASE:-http://localhost:8080/git}
       NEXORA_SSH_ADDR: 0.0.0.0:2222
@@ -66,6 +69,7 @@ services:
     volumes:
       - nexora-git:/data/nexora-git
       - nexora-workspaces:/data/nexora-workspaces
+      - nexora-knowledge:/data/nexora-knowledge
     ports:
       - "${NEXORA_SSH_PORT:-2222}:2222"
     depends_on:
@@ -157,11 +161,13 @@ services:
       PGDATABASE: ${NEXORA_DB_NAME:-nexora}
       NEXORA_BACKUP_DIR: /backups
       NEXORA_BACKUP_GIT_ROOT: /data/nexora-git
+      NEXORA_BACKUP_KNOWLEDGE_ROOT: /data/nexora-knowledge
       NEXORA_BACKUP_INTERVAL_SECONDS: ${NEXORA_BACKUP_INTERVAL_SECONDS:-86400}
       NEXORA_BACKUP_RETENTION_DAYS: ${NEXORA_BACKUP_RETENTION_DAYS:-14}
       NEXORA_BACKUP_OFFSITE_DIR: ${NEXORA_BACKUP_OFFSITE_DIR:-}
     volumes:
       - nexora-git:/data/nexora-git:ro
+      - nexora-knowledge:/data/nexora-knowledge:ro
       - nexora-backups:/backups
       - nexora-backups-offsite:/offsite
       - ../ops/code-backup-loop.sh:/usr/local/bin/code-backup-loop.sh:ro
@@ -196,6 +202,7 @@ volumes:
   nexora-db:
   nexora-git:
   nexora-workspaces:
+  nexora-knowledge:
   nexora-execution:
   nexora-backups:
   nexora-backups-offsite:

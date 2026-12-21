@@ -19,6 +19,7 @@ struct Fixture {
     admin: String,
     html_root: std::path::PathBuf,
     initial_version: Uuid,
+    field_binding: Uuid,
 }
 
 async fn request(
@@ -242,6 +243,63 @@ async fn fixture() -> Fixture {
     .await;
     assert_eq!(detail["data"]["prototype_html"]["kind"], "html_file");
     let initial_version = uuid(&detail["data"]["prototype_html"]["version_id"]);
+    // 字段编辑会话必须绑定一个 field_edit 授权。
+    let model = api(&app, &admin, "GET", "models", Value::Null, 200).await[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    api(
+        &app,
+        &admin,
+        "POST",
+        "agents",
+        json!({"name":"HTML 字段助手"}),
+        200,
+    )
+    .await;
+    let agent = api(&app, &admin, "GET", "agents", Value::Null, 200)
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|value| value["name"] == "HTML 字段助手")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    api(
+        &app,
+        &admin,
+        "PATCH",
+        &format!("agents/{agent}"),
+        json!({"definition":{
+            "model_id":model,"prompt":"","tools":[],"capabilities":["record.read"]
+        }}),
+        200,
+    )
+    .await;
+    let version = api(
+        &app,
+        &admin,
+        "GET",
+        &format!("agents/{agent}"),
+        Value::Null,
+        200,
+    )
+    .await["version"]
+        .as_i64()
+        .unwrap();
+    let binding = api(
+        &app,
+        &admin,
+        "PUT",
+        &format!("projects/{project}/agent-bindings/{agent}"),
+        json!({"expected_lock_version":0,"agent_version":version,
+            "purposes":["field_edit","chat"],"resources":{},"audience":{}}),
+        200,
+    )
+    .await;
+    let field_binding = uuid(&binding["binding_id"]);
     let (tenant, member): (Uuid, Uuid) = sqlx::query_as(
         "SELECT t.id,m.id FROM tenants t JOIN memberships m ON m.tenant_id=t.id
          JOIN users u ON u.id=m.user_id WHERE t.code=$1 AND u.username='chen'",
@@ -260,6 +318,7 @@ async fn fixture() -> Fixture {
         admin,
         html_root,
         initial_version,
+        field_binding,
     }
 }
 
@@ -269,8 +328,8 @@ async fn create_session(f: &Fixture, record: Uuid, field: &str) -> Value {
         &f.admin,
         "POST",
         &format!(
-            "projects/{}/records/{record}/html/{field}/agent-session",
-            f.project
+            "projects/{}/records/{record}/html/{field}/agent-session?binding_id={}",
+            f.project, f.field_binding
         ),
         Value::Null,
         200,
@@ -279,14 +338,12 @@ async fn create_session(f: &Fixture, record: Uuid, field: &str) -> Value {
 }
 
 async fn mark_attempt(f: &Fixture, run: Uuid, attempt: i32) {
-    sqlx::query(
-        "UPDATE agent_runtime_runs SET status='running',attempt=$2,started_at=now() WHERE id=$1",
-    )
-    .bind(run)
-    .bind(attempt)
-    .execute(&f.owner)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE agent_runs SET status='running',attempt=$2,started_at=now() WHERE id=$1")
+        .bind(run)
+        .bind(attempt)
+        .execute(&f.owner)
+        .await
+        .unwrap();
 }
 
 async fn runtime_token(f: &Fixture, run: Uuid, attempt: i32, tools: Vec<&str>) -> String {
@@ -404,8 +461,8 @@ async fn html_agent_session_saves_files_with_conflicts_scopes_and_replays() {
     .await;
     assert_eq!(initial["messages"].as_array().unwrap().len(), 0);
     let initial_runs: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM agent_runtime_runs r
-         JOIN agent_runtime_threads th ON th.id=r.thread_id
+        "SELECT count(*) FROM agent_runs r
+         JOIN agent_threads th ON th.id=r.thread_id
          WHERE th.origin_id=$1 AND th.origin_kind='workspace_session'",
     )
     .bind(session_id)
@@ -429,7 +486,7 @@ async fn html_agent_session_saves_files_with_conflicts_scopes_and_replays() {
         path,
         format!(".agent/record-html/{session_id}/content.html")
     );
-    let spec: Value = sqlx::query_scalar("SELECT spec FROM agent_runtime_runs WHERE id=$1")
+    let spec: Value = sqlx::query_scalar("SELECT spec FROM agent_runs WHERE id=$1")
         .bind(run)
         .fetch_one(&f.owner)
         .await
@@ -763,7 +820,7 @@ async fn html_agent_session_saves_files_with_conflicts_scopes_and_replays() {
         &f.admin,
         "POST",
         &format!("agent-workspaces/{workspace}/sessions"),
-        json!({"title":"普通工作空间会话"}),
+        json!({"title":"普通工作空间会话","binding_id":f.field_binding}),
         200,
     )
     .await;
@@ -778,12 +835,11 @@ async fn html_agent_session_saves_files_with_conflicts_scopes_and_replays() {
     )
     .await;
     let ordinary_run = uuid(&sent["run"]["id"]);
-    let ordinary_spec: Value =
-        sqlx::query_scalar("SELECT spec FROM agent_runtime_runs WHERE id=$1")
-            .bind(ordinary_run)
-            .fetch_one(&f.owner)
-            .await
-            .unwrap();
+    let ordinary_spec: Value = sqlx::query_scalar("SELECT spec FROM agent_runs WHERE id=$1")
+        .bind(ordinary_run)
+        .fetch_one(&f.owner)
+        .await
+        .unwrap();
     let mut ordinary_tools: Vec<&str> = ordinary_spec["mcp_servers"][0]["enabled_tools"]
         .as_array()
         .unwrap()
@@ -791,7 +847,7 @@ async fn html_agent_session_saves_files_with_conflicts_scopes_and_replays() {
         .filter_map(Value::as_str)
         .collect();
     ordinary_tools.sort_unstable();
-    assert_eq!(ordinary_tools, vec!["read_record", "search_knowledge"]);
+    assert_eq!(ordinary_tools, vec!["read_record"]);
     mark_attempt(&f, ordinary_run, 1).await;
     let ordinary_token = runtime_token(&f, ordinary_run, 1, vec!["write_record_field"]).await;
     let unbound = mcp_raw(
@@ -805,4 +861,118 @@ async fn html_agent_session_saves_files_with_conflicts_scopes_and_replays() {
     )
     .await;
     assert_eq!(tool_payload(&unbound, true)["code"], "tool_not_allowed");
+    // ---- 字段编辑绑定：使用项目授权（purpose=field_edit）并固定修订 ----
+    let models = api(&f.app, &f.admin, "GET", "models", Value::Null, 200).await;
+    let model = models[0]["id"].as_str().unwrap().to_owned();
+    api(
+        &f.app,
+        &f.admin,
+        "POST",
+        "agents",
+        json!({"name":"字段编辑助手"}),
+        200,
+    )
+    .await;
+    let agent = api(&f.app, &f.admin, "GET", "agents", Value::Null, 200)
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|value| value["name"] == "字段编辑助手")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    api(
+        &f.app,
+        &f.admin,
+        "PATCH",
+        &format!("agents/{agent}"),
+        json!({"definition":{
+            "model_id":model,"prompt":"字段编辑专业要求","tools":[],
+            "capabilities":["record.read"]
+        }}),
+        200,
+    )
+    .await;
+    let version = api(
+        &f.app,
+        &f.admin,
+        "GET",
+        &format!("agents/{agent}"),
+        Value::Null,
+        200,
+    )
+    .await["version"]
+        .as_i64()
+        .unwrap();
+    let created = api(
+        &f.app,
+        &f.admin,
+        "PUT",
+        &format!("projects/{}/agent-bindings/{agent}", f.project),
+        json!({"expected_lock_version":0,"agent_version":version,
+            "purposes":["field_edit"],"resources":{},"audience":{}}),
+        200,
+    )
+    .await;
+    let binding = created["binding_id"].as_str().unwrap().to_owned();
+    let html_session = api(
+        &f.app,
+        &f.admin,
+        "POST",
+        &format!(
+            "projects/{}/records/{}/html/prototype_html/agent-session?binding_id={binding}",
+            f.project, f.record
+        ),
+        Value::Null,
+        200,
+    )
+    .await;
+    let field_session = uuid(&html_session["session_id"]);
+    let field_workspace = uuid(&html_session["workspace_id"]);
+    let sent = api(
+        &f.app,
+        &f.admin,
+        "POST",
+        &format!("agent-workspaces/{field_workspace}/sessions/{field_session}/messages"),
+        json!({"content":"绑定字段编辑"}),
+        202,
+    )
+    .await;
+    let field_run = uuid(&sent["run"]["id"]);
+    let field_spec: Value = sqlx::query_scalar("SELECT spec FROM agent_runs WHERE id=$1")
+        .bind(field_run)
+        .fetch_one(&f.owner)
+        .await
+        .unwrap();
+    let (scenario, agent_id, binding_id, binding_revision): (
+        String,
+        Uuid,
+        Option<Uuid>,
+        Option<i32>,
+    ) = sqlx::query_as(
+        "SELECT scenario,agent_id,binding_id,binding_revision FROM agent_runs WHERE id=$1",
+    )
+    .bind(field_run)
+    .fetch_one(&f.owner)
+    .await
+    .unwrap();
+    assert_eq!(scenario, "field_edit");
+    assert_eq!(agent_id.to_string(), agent);
+    assert_eq!(binding_id.unwrap().to_string(), binding);
+    assert_eq!(binding_revision, Some(1));
+    assert_eq!(field_spec["environment"]["kind"], "empty");
+    assert_eq!(field_spec["toolbox"].as_array().unwrap().len(), 0);
+    let prompt = field_spec["system_prompt"].as_str().unwrap();
+    assert!(prompt.contains("字段编辑专业要求"));
+    assert!(prompt.contains("read_record_field"));
+    let mut field_tools: Vec<&str> = field_spec["mcp_servers"][0]["enabled_tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    field_tools.sort_unstable();
+    assert_eq!(field_tools, vec!["read_record_field", "write_record_field"]);
 }

@@ -1,4 +1,9 @@
 mod agent;
+pub(crate) mod agent_access;
+pub(crate) mod agent_activity;
+pub(crate) mod agent_catalog;
+pub(crate) mod agent_presets;
+pub(crate) mod agent_roles;
 pub(crate) mod agent_runtime;
 mod agent_workspace;
 mod audit;
@@ -17,9 +22,11 @@ mod integration;
 pub(crate) mod issue;
 pub(crate) mod jobs;
 mod knowledge;
+pub(crate) mod knowledge_store;
 pub(crate) mod mcp;
 pub(crate) mod mirror;
 mod model;
+pub(crate) mod model_gateway;
 mod monitoring;
 pub(crate) mod notification;
 mod oidc;
@@ -79,6 +86,10 @@ pub fn router() -> OpenApiRouter<App> {
         .merge(audit::router())
         .merge(calendar::router())
         .merge(agent::router())
+        .merge(agent_access::router())
+        .merge(agent_activity::router())
+        .merge(agent_catalog::router())
+        .merge(agent_roles::router())
         .merge(agent_workspace::router())
         .merge(knowledge::router())
         .merge(resource::router())
@@ -128,8 +139,8 @@ pub(crate) async fn resume_agent_tasks(
     scope(&mut tx, tenant).await?;
     let rows: Vec<(Uuid, Uuid, Uuid, String)> = sqlx::query_as(
         "SELECT DISTINCT ON (t.id) t.id,t.project_id,i.started_by,t.status
-         FROM agent_runtime_runs r
-         JOIN agent_runtime_threads th ON th.id=r.thread_id AND th.origin_kind='workflow_task'
+         FROM agent_runs r
+         JOIN agent_threads th ON th.id=r.thread_id AND th.origin_kind='workflow_task'
          JOIN tasks t ON t.id=th.origin_id
          JOIN flow_instances i ON i.id=t.instance_id
          WHERE r.status IN ('completed','failed','cancelled','interrupted')
@@ -141,7 +152,7 @@ pub(crate) async fn resume_agent_tasks(
                      ORDER BY ta.created_at DESC,ta.id DESC LIMIT 1)
                     = '等待模型调用：runtime:' || r.id::text))
            AND NOT EXISTS(
-               SELECT 1 FROM agent_runtime_runs newer
+               SELECT 1 FROM agent_runs newer
                WHERE newer.thread_id=r.thread_id
                  AND (newer.created_at>r.created_at
                       OR (newer.created_at=r.created_at AND newer.id>r.id)))

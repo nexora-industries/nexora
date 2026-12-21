@@ -123,7 +123,13 @@ async fn create_agent(app: &Router, admin: &str) -> String {
         200,
     )
     .await;
-    let agent = api(app, admin, "GET", "agents", Value::Null, 200).await[0]["id"]
+    let agent = api(app, admin, "GET", "agents", Value::Null, 200)
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["name"] == "委托办理助手")
+        .unwrap()["id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -142,14 +148,11 @@ async fn create_agent(app: &Router, admin: &str) -> String {
 }
 
 async fn runtime_run(owner: &PgPool, delegation: &str) -> Uuid {
-    sqlx::query_scalar(
-        "SELECT r.agent_runtime_run_id FROM task_delegations d
-         JOIN agent_runs r ON r.id=d.agent_run_id WHERE d.id=$1",
-    )
-    .bind(Uuid::parse_str(delegation).unwrap())
-    .fetch_one(owner)
-    .await
-    .unwrap()
+    sqlx::query_scalar("SELECT agent_run_id FROM task_delegations WHERE id=$1")
+        .bind(Uuid::parse_str(delegation).unwrap())
+        .fetch_one(owner)
+        .await
+        .unwrap()
 }
 
 async fn delegation_token(
@@ -289,6 +292,31 @@ async fn delegation_requires_tool_and_reuses_task_completion() {
         .as_str()
         .unwrap()
         .to_owned();
+    // 委托只从项目授权（purpose=delegation）解析执行者、版本与能力。
+    let agent_version = api(
+        &app,
+        &admin,
+        "GET",
+        &format!("agents/{agent}"),
+        Value::Null,
+        200,
+    )
+    .await["version"]
+        .as_i64()
+        .unwrap();
+    let binding = api(
+        &app,
+        &admin,
+        "PUT",
+        &format!("projects/{project}/agent-bindings/{agent}"),
+        json!({"expected_lock_version":0,"agent_version":agent_version,
+            "purposes":["delegation"],"resources":{},"audience":{}}),
+        200,
+    )
+    .await["binding_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let (tenant, member): (Uuid, Uuid) = sqlx::query_as(
         "SELECT t.id,m.id FROM tenants t JOIN memberships m ON m.tenant_id=t.id
          JOIN users u ON u.id=m.user_id WHERE t.code=$1 AND u.username='chen'",
@@ -382,8 +410,7 @@ async fn delegation_requires_tool_and_reuses_task_completion() {
             "SELECT d.workspace_root_id,w.owner_membership_id,w.owner_kind,w.relative_path,rr.spec
          FROM task_delegations d
          JOIN workspace_roots w ON w.id=d.workspace_root_id
-         JOIN agent_runs ar ON ar.id=d.agent_run_id
-         JOIN agent_runtime_runs rr ON rr.id=ar.agent_runtime_run_id
+         JOIN agent_runs rr ON rr.id=d.agent_run_id
          WHERE d.id=$1",
         )
         .bind(Uuid::parse_str(&delegation).unwrap())
@@ -476,7 +503,7 @@ async fn delegation_requires_tool_and_reuses_task_completion() {
     let delegation2 = created2["delegation"]["id"].as_str().unwrap().to_owned();
     assert_eq!(concurrent["delegation"]["id"], delegation2);
     let run2 = runtime_run(&owner, &delegation2).await;
-    sqlx::query("UPDATE agent_runtime_runs SET status='completed',result='{\"output_text\":\"已办理\"}',finished_at=now(),updated_at=now() WHERE id=$1")
+    sqlx::query("UPDATE agent_runs SET status='completed',result='{\"output_text\":\"已办理\"}',finished_at=now(),updated_at=now() WHERE id=$1")
         .bind(run2)
         .execute(&owner)
         .await
@@ -575,6 +602,57 @@ async fn delegation_requires_tool_and_reuses_task_completion() {
         200,
     )
     .await;
+    // 新定义版本要升级项目授权，并补齐仓库写资源映射与资源管理员确认。
+    let new_version = api(
+        &app,
+        &admin,
+        "GET",
+        &format!("agents/{agent}"),
+        Value::Null,
+        200,
+    )
+    .await["version"]
+        .as_i64()
+        .unwrap();
+    api(
+        &app,
+        &admin,
+        "PUT",
+        &format!("projects/{project}/agent-bindings/{agent}"),
+        json!({"expected_lock_version":1,"agent_version":new_version,
+            "purposes":["delegation"],
+            "resources":{"source":[{"type":"repository","id":repository_id,"access":"work_branch_write"}]},
+            "audience":{}}),
+        200,
+    )
+    .await;
+    let grants = api(
+        &app,
+        &admin,
+        "GET",
+        &format!("agent-bindings/{binding}/grants"),
+        Value::Null,
+        200,
+    )
+    .await;
+    let grant_id = grants["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|grant| grant["resource_id"] == json!(repository_id))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    api(
+        &app,
+        &admin,
+        "PUT",
+        &format!("agent-bindings/{binding}/grants/{grant_id}"),
+        json!({"status":"granted"}),
+        200,
+    )
+    .await;
 
     let activity = api(
         &app,
@@ -629,24 +707,21 @@ async fn delegation_requires_tool_and_reuses_task_completion() {
     .await;
     let delegation = created["delegation"]["id"].as_str().unwrap().to_owned();
     let run = runtime_run(&owner, &delegation).await;
-    let versions: Value =
-        sqlx::query_scalar("SELECT input_versions FROM agent_runtime_runs WHERE id=$1")
-            .bind(run)
-            .fetch_one(&owner)
-            .await
-            .unwrap();
+    let versions: Value = sqlx::query_scalar("SELECT input_versions FROM agent_runs WHERE id=$1")
+        .bind(run)
+        .fetch_one(&owner)
+        .await
+        .unwrap();
     let base = versions["repository_grants"][0]["base_commit"]
         .as_str()
         .unwrap()
         .to_owned();
     let agent_version = versions["agent_version"].as_str().unwrap();
-    sqlx::query(
-        "UPDATE agent_runtime_runs SET status='running',attempt=1,started_at=now() WHERE id=$1",
-    )
-    .bind(run)
-    .execute(&owner)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE agent_runs SET status='running',attempt=1,started_at=now() WHERE id=$1")
+        .bind(run)
+        .execute(&owner)
+        .await
+        .unwrap();
 
     let bare = git_root
         .join(tenant.to_string())

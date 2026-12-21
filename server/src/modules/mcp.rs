@@ -31,6 +31,7 @@ pub(crate) const RUNTIME_MCP_TOKEN_ENV: &str = "NEXORA_MCP_TOKEN";
 pub fn router() -> OpenApiRouter<App> {
     OpenApiRouter::new()
         .routes(routes!(mcp_tokens, mcp_token_create))
+        .routes(routes!(mcp_tools))
         .routes(routes!(mcp_token_rotate, mcp_token_delete))
 }
 
@@ -38,7 +39,7 @@ pub fn router() -> OpenApiRouter<App> {
 pub fn extra_router() -> Router<App> {
     Router::new()
         .route("/mcp", post(mcp_endpoint))
-        .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(3 * 1024 * 1024))
 }
 
 /// A started receipt is only visible after its transaction commits. If the
@@ -98,6 +99,65 @@ async fn mcp_tokens(mut a: Auth) -> Result<Json<Vec<McpTokenView>>> {
 
 fn mcp_permission() -> &'static str {
     "mcp"
+}
+
+/// Who may discover and call a tool. Mirrors `tool_service::ToolExposure`
+/// without exposing Rust-only concepts over the management API.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum McpToolSource {
+    /// Can be granted to a user MCP token.
+    UserToken,
+    /// Only workflow task runs.
+    WorkflowTask,
+    /// Only workspace sessions with the corresponding binding.
+    WorkspaceSession,
+    /// Only workflow and delegation runs completing their task.
+    TaskCompletion,
+}
+
+#[derive(Serialize, ToSchema)]
+struct McpToolView {
+    name: String,
+    title: String,
+    description: String,
+    read_only: bool,
+    /// Whether a user MCP token may select this tool in `allowed_tools`.
+    grantable: bool,
+    source: McpToolSource,
+    /// The same JSON Schema advertised by MCP `tools/list` as `inputSchema`.
+    input_schema: Value,
+}
+
+#[utoipa::path(get,path="/mcp-tools",responses((status=200,body=[McpToolView]),(status=403)))]
+async fn mcp_tools(a: Auth) -> Result<Json<Vec<McpToolView>>> {
+    a.require(mcp_permission()).await?;
+    let tools = super::tool_service::TOOL_SPECS
+        .iter()
+        .filter_map(|spec| {
+            let descriptor = super::agent_runtime::tool_descriptor_for(spec.name)?;
+            Some(McpToolView {
+                name: spec.name.to_owned(),
+                title: spec.title.to_owned(),
+                description: descriptor.description,
+                read_only: spec.read_only,
+                grantable: super::tool_service::user_tool(spec.name),
+                source: match spec.exposure {
+                    super::tool_service::ToolExposure::PublicRead
+                    | super::tool_service::ToolExposure::PublicWrite => McpToolSource::UserToken,
+                    super::tool_service::ToolExposure::WorkflowRun => McpToolSource::WorkflowTask,
+                    super::tool_service::ToolExposure::HtmlSessionRun => {
+                        McpToolSource::WorkspaceSession
+                    }
+                    super::tool_service::ToolExposure::TaskCompletionRun => {
+                        McpToolSource::TaskCompletion
+                    }
+                },
+                input_schema: descriptor.parameters,
+            })
+        })
+        .collect();
+    Ok(Json(tools))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -231,14 +291,15 @@ pub(crate) async fn issue_runtime_mcp_token(
     let token = random_mcp_token().map_err(|_| "无法生成运行时 MCP Token".to_owned())?;
     let hash = token_hash(&token);
     let prefix = token_prefix(&token);
-    let spec: Option<Value> = sqlx::query_scalar("SELECT spec FROM agent_runtime_runs WHERE id=$1")
-        .bind(run_id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|error| error.to_string())?;
-    let configured: Vec<String> = spec
+    let run: Option<(Value, Value)> =
+        sqlx::query_as("SELECT spec,input_versions FROM agent_runs WHERE id=$1")
+            .bind(run_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|error| error.to_string())?;
+    let configured: Vec<String> = run
         .as_ref()
-        .and_then(|spec| spec.get("mcp_servers"))
+        .and_then(|(spec, _)| spec.get("mcp_servers"))
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
@@ -261,10 +322,19 @@ pub(crate) async fn issue_runtime_mcp_token(
             .collect()
     };
     let project_ids: Vec<Uuid> = project_id.into_iter().collect();
+    let knowledge_base_ids: Vec<Uuid> = run
+        .as_ref()
+        .and_then(|(_, input)| input.get("knowledge_base_ids"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|value| Uuid::parse_str(value).ok())
+        .collect();
     sqlx::query(
         "INSERT INTO mcp_tokens(tenant_id,membership_id,name,token_prefix,token_hash,
-           allowed_tools,project_ids,repository_ids,expires_at,kind,run_id,attempt_no)
-         VALUES(current_tenant(),$1,$2,$3,$4,$5,$6,$7,now()+interval '24 hours','runtime',$8,$9)",
+           allowed_tools,project_ids,repository_ids,knowledge_base_ids,expires_at,kind,run_id,attempt_no)
+         VALUES(current_tenant(),$1,$2,$3,$4,$5,$6,$7,$8,now()+interval '24 hours','runtime',$9,$10)",
     )
     .bind(membership_id)
     .bind(format!("agent-runtime:{run_id}:{attempt_no}"))
@@ -273,6 +343,7 @@ pub(crate) async fn issue_runtime_mcp_token(
     .bind(&allowed_tools)
     .bind(&project_ids)
     .bind(repository_ids)
+    .bind(&knowledge_base_ids)
     .bind(run_id)
     .bind(attempt_no)
     .execute(&mut **tx)
@@ -335,11 +406,24 @@ async fn mcp_token_create(
         && input
             .allowed_tools
             .iter()
-            .any(|name| super::tool_service::tool_spec(name).is_some_and(|spec| !spec.read_only))
+            .any(|name| matches!(name.as_str(), "create_record" | "update_record"))
     {
         return Err(super::repository::field_error(
             "project_ids",
             "使用记录写工具时必须显式选择项目范围",
+        ));
+    }
+    if input.knowledge_base_ids.is_empty()
+        && input.allowed_tools.iter().any(|name| {
+            matches!(
+                name.as_str(),
+                "create_knowledge_document" | "update_knowledge_document"
+            )
+        })
+    {
+        return Err(super::repository::field_error(
+            "knowledge_base_ids",
+            "使用知识写工具时必须显式选择知识库范围",
         ));
     }
     validate_resource_scopes(&mut a, &input).await?;

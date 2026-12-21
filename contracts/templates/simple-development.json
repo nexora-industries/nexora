@@ -1,0 +1,908 @@
+{
+  "views": [
+    {
+      "key": "requirements",
+      "name": "需求",
+      "description": "说明需求场景、交互原型和验收标准，记录评审意见。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": []
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "status",
+        "current_node",
+        "assignee",
+        "priority",
+        "due_date",
+        "created_by",
+        "updated_at"
+      ],
+      "default_columns": [
+        "title",
+        "status",
+        "current_node",
+        "assignee",
+        "priority",
+        "due_date"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "priority",
+          "name": "优先级",
+          "type": "select",
+          "options": [
+            "高",
+            "中",
+            "低"
+          ],
+          "default": "中"
+        },
+        {
+          "key": "due_date",
+          "name": "期望完成日期",
+          "type": "date"
+        },
+        {
+          "key": "criteria",
+          "name": "验收标准",
+          "type": "text"
+        },
+        {
+          "key": "prototype_html",
+          "name": "交互原型",
+          "type": "html",
+          "system": false,
+          "required": false,
+          "html_preview": "interactive"
+        },
+        {
+          "key": "review_notes",
+          "name": "评审意见",
+          "type": "text"
+        }
+      ],
+      "form": [
+        "priority",
+        "due_date",
+        "criteria",
+        "prototype_html",
+        "review_notes"
+      ],
+      "approval_rules": [
+        {
+          "node": "review",
+          "field": "criteria",
+          "message": "请先写明验收标准，再通过需求评审。"
+        }
+      ]
+    },
+    {
+      "key": "tasks",
+      "name": "开发",
+      "description": "关联已评审的需求，记录实现方案、开发进度和自测结果。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": []
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "requirement",
+        "status",
+        "current_node",
+        "assignee",
+        "due_date",
+        "created_by",
+        "updated_at"
+      ],
+      "default_columns": [
+        "title",
+        "requirement",
+        "status",
+        "current_node",
+        "assignee",
+        "due_date"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "requirement",
+          "name": "关联需求",
+          "type": "record",
+          "ref_view": "requirements",
+          "required": true
+        },
+        {
+          "key": "solution",
+          "name": "实现方案",
+          "type": "text"
+        },
+        {
+          "key": "due_date",
+          "name": "计划提测日期",
+          "type": "date"
+        },
+        {
+          "key": "dev_notes",
+          "name": "自测说明",
+          "type": "text"
+        }
+      ],
+      "form": [
+        "requirement",
+        "solution",
+        "due_date",
+        "dev_notes"
+      ],
+      "approval_rules": []
+    },
+    {
+      "key": "tests",
+      "name": "测试",
+      "description": "关联开发记录，填写测试步骤和结果。发现问题后退回开发，修复后在原记录复测。",
+      "display": "list",
+      "permissions": {
+        "owner": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "editor": [
+          "view",
+          "create",
+          "update",
+          "submit",
+          "return",
+          "approve"
+        ],
+        "viewer": [
+          "view"
+        ],
+        "guest": []
+      },
+      "delete_scope": {
+        "owner": "all",
+        "editor": "own",
+        "viewer": "none",
+        "guest": "none"
+      },
+      "columns": [
+        "title",
+        "task",
+        "status",
+        "current_node",
+        "assignee",
+        "test_result",
+        "created_by",
+        "updated_at"
+      ],
+      "default_columns": [
+        "title",
+        "task",
+        "status",
+        "current_node",
+        "assignee",
+        "test_result"
+      ],
+      "fields": [
+        {
+          "key": "title",
+          "name": "标题",
+          "type": "text",
+          "system": true,
+          "required": true
+        },
+        {
+          "key": "body",
+          "name": "正文",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "status",
+          "name": "状态",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "links",
+          "name": "关联记录列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "attachments",
+          "name": "附件列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "comments",
+          "name": "评论列表",
+          "type": "list",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_flow",
+          "name": "当前流程",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "current_node",
+          "name": "当前流程节点",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "assignee",
+          "name": "处理人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_by",
+          "name": "创建人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "created_at",
+          "name": "创建时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_by",
+          "name": "最后编辑人",
+          "type": "member",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "updated_at",
+          "name": "最后编辑时间",
+          "type": "date",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "version",
+          "name": "记录版本",
+          "type": "number",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "parent",
+          "name": "父级记录",
+          "type": "record",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "project",
+          "name": "所属项目",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "tenant",
+          "name": "所属租户",
+          "type": "text",
+          "system": true,
+          "required": false
+        },
+        {
+          "key": "task",
+          "name": "关联开发",
+          "type": "record",
+          "ref_view": "tasks",
+          "required": true
+        },
+        {
+          "key": "steps",
+          "name": "测试步骤",
+          "type": "text"
+        },
+        {
+          "key": "expected",
+          "name": "预期结果",
+          "type": "text"
+        },
+        {
+          "key": "test_result",
+          "name": "测试结果",
+          "type": "select",
+          "options": [
+            "待测试",
+            "通过",
+            "未通过"
+          ],
+          "default": "待测试"
+        },
+        {
+          "key": "test_notes",
+          "name": "实际结果与复测说明",
+          "type": "text"
+        }
+      ],
+      "form": [
+        "task",
+        "steps",
+        "expected",
+        "test_result",
+        "test_notes"
+      ],
+      "approval_rules": [
+        {
+          "node": "test",
+          "field": "test_result",
+          "one_of": [
+            "通过"
+          ],
+          "message": "测试通过后才能提交验收。发现问题时请退回研发。"
+        },
+        {
+          "node": "accept",
+          "field": "test_result",
+          "one_of": [
+            "通过"
+          ],
+          "message": "请核对测试结果，测试通过后才能验收。"
+        }
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "key": "simple_development",
+      "name": "简单研发",
+      "description": "需求评审通过后自动生成开发记录，提测时生成测试记录，测试通过后由项目负责人验收。",
+      "start": "spec",
+      "input": {
+        "view": "requirements",
+        "multiple": false,
+        "required": true
+      },
+      "nodes": [
+        {
+          "key": "spec",
+          "name": "需求",
+          "x": 60,
+          "y": 160,
+          "mode": "direct",
+          "terminal": false,
+          "instructions": "写明使用场景和验收标准，可在交互原型字段中粘贴 HTML 并预览。",
+          "executor": {
+            "type": "role",
+            "role": "editor"
+          },
+          "views": [
+            {
+              "view": "requirements",
+              "actions": [
+                "view",
+                "update",
+                "submit"
+              ],
+              "scope": "input"
+            }
+          ]
+        },
+        {
+          "key": "review",
+          "name": "需求评审",
+          "x": 320,
+          "y": 160,
+          "mode": "direct",
+          "terminal": false,
+          "instructions": "核对需求、原型和验收标准，填写评审意见。通过后生成开发记录，需要补充时退回需求。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "requirements",
+              "actions": [
+                "view",
+                "update",
+                "return",
+                "approve"
+              ],
+              "scope": "input"
+            }
+          ]
+        },
+        {
+          "key": "develop",
+          "name": "开发",
+          "x": 580,
+          "y": 160,
+          "mode": "claim",
+          "terminal": false,
+          "instructions": "查看关联需求和原型，完成开发并填写自测说明后提测。退回时按反馈修复，再次提测。",
+          "executor": {
+            "type": "role",
+            "role": "editor"
+          },
+          "views": [
+            {
+              "view": "tasks",
+              "actions": [
+                "view",
+                "create",
+                "update",
+                "submit"
+              ],
+              "scope": "input"
+            },
+            {
+              "view": "requirements",
+              "actions": [
+                "view"
+              ],
+              "scope": "input"
+            }
+          ],
+          "maps": [
+            {
+              "view": "tasks",
+              "from_view": "requirements",
+              "ref_field": "requirement",
+              "title": "{title}"
+            }
+          ]
+        },
+        {
+          "key": "test",
+          "name": "测试",
+          "x": 840,
+          "y": 160,
+          "mode": "claim",
+          "terminal": false,
+          "instructions": "对照需求和开发记录执行测试，记录实际结果。未通过时退回开发，修复后在原测试记录复测。",
+          "executor": {
+            "type": "role",
+            "role": "editor"
+          },
+          "views": [
+            {
+              "view": "tests",
+              "actions": [
+                "view",
+                "create",
+                "update",
+                "return",
+                "approve"
+              ],
+              "scope": "input"
+            },
+            {
+              "view": "tasks",
+              "actions": [
+                "view"
+              ],
+              "scope": "input"
+            },
+            {
+              "view": "requirements",
+              "actions": [
+                "view"
+              ],
+              "scope": "input"
+            }
+          ],
+          "maps": [
+            {
+              "view": "tests",
+              "from_view": "tasks",
+              "ref_field": "task",
+              "title": "{title}"
+            }
+          ]
+        },
+        {
+          "key": "accept",
+          "name": "验收",
+          "x": 1100,
+          "y": 160,
+          "mode": "direct",
+          "terminal": true,
+          "instructions": "核对需求、开发和测试结果。符合验收标准则通过，否则退回开发，修复后重新测试。",
+          "executor": {
+            "type": "role",
+            "role": "owner"
+          },
+          "views": [
+            {
+              "view": "tests",
+              "actions": [
+                "view",
+                "return",
+                "approve"
+              ],
+              "scope": "input"
+            },
+            {
+              "view": "requirements",
+              "actions": [
+                "view"
+              ],
+              "scope": "input"
+            },
+            {
+              "view": "tasks",
+              "actions": [
+                "view"
+              ],
+              "scope": "input"
+            }
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "from": "spec",
+          "to": "review",
+          "kind": "normal",
+          "label": "提交评审"
+        },
+        {
+          "from": "review",
+          "to": "develop",
+          "kind": "normal",
+          "label": "评审通过"
+        },
+        {
+          "from": "develop",
+          "to": "test",
+          "kind": "normal",
+          "label": "提交测试"
+        },
+        {
+          "from": "test",
+          "to": "accept",
+          "kind": "normal",
+          "label": "测试通过"
+        },
+        {
+          "from": "review",
+          "to": "spec",
+          "kind": "return",
+          "label": "补充需求"
+        },
+        {
+          "from": "test",
+          "to": "develop",
+          "kind": "return",
+          "label": "修复问题"
+        },
+        {
+          "from": "accept",
+          "to": "develop",
+          "kind": "return",
+          "label": "退回修改"
+        }
+      ]
+    }
+  ],
+  "triggers": [
+    {
+      "key": "start_development",
+      "name": "发起研发流程",
+      "type": "manual",
+      "target_flow": "simple_development",
+      "enabled": true,
+      "roles": [
+        "owner",
+        "editor"
+      ],
+      "views": [
+        "requirements"
+      ],
+      "range_key": "full"
+    }
+  ]
+}

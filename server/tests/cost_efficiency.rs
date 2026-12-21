@@ -1334,7 +1334,7 @@ async fn runtime_sync_dedupes_model_receipts_and_keeps_failed_call_cost() {
     let call_ok = Uuid::new_v4();
     let call_failed = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO agent_runtime_threads(id,tenant_id,origin_kind,origin_id,title,created_by)
+        "INSERT INTO agent_threads(id,tenant_id,origin_kind,origin_id,title,created_by)
                  VALUES($1,$2,'standalone',$3,'成本运行时测试',$4::uuid)",
     )
     .bind(thread)
@@ -1345,7 +1345,7 @@ async fn runtime_sync_dedupes_model_receipts_and_keeps_failed_call_cost() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO agent_runtime_runs(id,tenant_id,thread_id,spec,status,created_by)
+        "INSERT INTO agent_runs(id,tenant_id,thread_id,spec,status,created_by)
                  VALUES($1,$2,$3,'{\"model\":\"测试模型\"}'::jsonb,'completed',$4::uuid)",
     )
     .bind(run)
@@ -1355,7 +1355,7 @@ async fn runtime_sync_dedupes_model_receipts_and_keeps_failed_call_cost() {
     .execute(&f.owner)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO agent_runtime_model_calls(id,tenant_id,run_id,step_no,client_request_id,status,
+    sqlx::query("INSERT INTO model_calls(id,tenant_id,run_id,step_no,client_request_id,status,
                  usage,cost,currency,created_at,finished_at)
                  VALUES($1,$2,$3,1,$4,'completed',
                    '{\"input_tokens\":1000000,\"cache_hit_input_tokens\":400000,\"output_tokens\":100000,\"usage_source\":\"actual\"}'::jsonb,
@@ -1363,7 +1363,7 @@ async fn runtime_sync_dedupes_model_receipts_and_keeps_failed_call_cost() {
         .bind(call_ok).bind(tenant_id).bind(run).bind(Uuid::new_v4())
         .execute(&f.owner).await.unwrap();
     sqlx::query(
-        "INSERT INTO usage_entries(tenant_id,project_id,agent_runtime_run_id,input_tokens,
+        "INSERT INTO usage_entries(tenant_id,project_id,agent_run_id,input_tokens,
                  cache_hit_input_tokens,output_tokens,cost,currency,receipt_key)
                  VALUES($1,$2::uuid,$3,1000000,400000,100000,9.8,'CNY',$4)",
     )
@@ -1374,7 +1374,7 @@ async fn runtime_sync_dedupes_model_receipts_and_keeps_failed_call_cost() {
     .execute(&f.owner)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO agent_runtime_model_calls(id,tenant_id,run_id,step_no,client_request_id,status,
+    sqlx::query("INSERT INTO model_calls(id,tenant_id,run_id,step_no,client_request_id,status,
                  usage,cost,currency,created_at,finished_at,error_code)
                  VALUES($1,$2,$3,2,$4,'failed',
                    '{\"input_tokens\":200000,\"cache_hit_input_tokens\":0,\"output_tokens\":1000,\"usage_source\":\"estimated\"}'::jsonb,
@@ -1455,6 +1455,53 @@ async fn runtime_sync_dedupes_model_receipts_and_keeps_failed_call_cost() {
     assert_eq!(unallocated_entry.0, "estimated");
     assert_eq!(unallocated_entry.1.as_deref(), Some("failed"));
     assert!((unallocated_entry.2 - 2.0).abs() < 0.0001);
+
+    // 单次业务推理（model_calls.source='business'）进入同一成本账本，
+    // 并在明细保留业务来源，不与任何 Agent Run 混淆。
+    let business_call = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO model_calls(id,tenant_id,run_id,step_no,client_request_id,status,
+           usage,cost,currency,source,business_module,business_ref,created_at,finished_at)
+         VALUES($1,$2,NULL,0,$3,'completed',
+           '{\"input_tokens\":1000,\"output_tokens\":200,\"usage_source\":\"actual\"}'::jsonb,
+           1.25,'CNY','business','portrait','portrait:test',now(),now())",
+    )
+    .bind(business_call)
+    .bind(tenant_id)
+    .bind(Uuid::new_v4())
+    .execute(&f.owner)
+    .await
+    .unwrap();
+    let synced = nexora::worker::tick_cost_tenant(&f.pool, tenant_id)
+        .await
+        .unwrap();
+    assert!(synced >= 1);
+    let business_entry: (Option<Uuid>, Option<String>, f64, Option<String>) = sqlx::query_as(
+        "SELECT project_id,detail->>'source',amount::float8,detail->>'business_module'
+         FROM cost_entries WHERE tenant_id=$1 AND source_line_id=$2",
+    )
+    .bind(tenant_id)
+    .bind(format!("model_call:{business_call}"))
+    .fetch_one(&f.owner)
+    .await
+    .unwrap();
+    assert_eq!(business_entry.0, None);
+    assert_eq!(business_entry.1.as_deref(), Some("business_model"));
+    assert!((business_entry.2 - 1.25).abs() < 0.0001);
+    assert_eq!(business_entry.3.as_deref(), Some("portrait"));
+    // 重复同步幂等：同一调用只入账一次。
+    nexora::worker::tick_cost_tenant(&f.pool, tenant_id)
+        .await
+        .unwrap();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM cost_entries WHERE tenant_id=$1 AND source_line_id=$2",
+    )
+    .bind(tenant_id)
+    .bind(format!("model_call:{business_call}"))
+    .fetch_one(&f.owner)
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
 }
 
 #[tokio::test]

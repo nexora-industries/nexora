@@ -8,12 +8,12 @@ async function login(page: Page, tenant = "atlas", user = "lin") {
   await page.getByPlaceholder("请输入密码").fill("Nexora-demo-42");
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await expect(
-    page.getByRole("heading", { name: /你好/ }).or(page.getByText("该账号关联多个租户")),
+    page.locator(".welcome h1").or(page.getByText("该账号关联多个租户")),
   ).toBeVisible();
   if (await page.getByText("该账号关联多个租户").isVisible()) {
     await page.getByRole("button", { name: new RegExp(tenant) }).click();
   }
-  await expect(page.getByRole("heading", { name: /你好/ })).toBeVisible();
+  await expect(page.locator(".welcome h1")).toBeVisible();
 }
 
 async function createProject(page: Page, name: string, template = "软件研发（v1）") {
@@ -137,7 +137,7 @@ test("项目计划：阶段纳入、独立排期、延期定位、基线与历�
 
   await page.goto(`/projects/${projectId}/plan`);
   await expect(page.getByRole("heading", { name: "项目计划", exact: true })).toBeVisible();
-  await expect(page.getByText("还没有计划项。先新建阶段或里程碑，为项目建立总计划。")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "从第一个阶段开始" })).toBeVisible();
 
   // Build the two batch stages and a voucher-backed business milestone through the UI.
   await createStage(page, "首批 · 需求与研发", "2027-03-08", "2027-04-15", "首批交付");
@@ -265,7 +265,7 @@ test("项目计划：阶段纳入、独立排期、延期定位、基线与历�
   });
   await page.goto(`/projects/${other.project_id}/plan`);
   await expect(page.getByRole("heading", { name: "项目计划", exact: true })).toBeVisible();
-  await expect(page.getByText("还没有计划项。先新建阶段或里程碑，为项目建立总计划。")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "从第一个阶段开始" })).toBeVisible();
   await expect(page.getByText("首批 · 需求与研发")).toHaveCount(0);
 
   // Archiving makes the plan read-only.

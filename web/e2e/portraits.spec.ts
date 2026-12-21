@@ -315,12 +315,16 @@ async function login(page: Page) {
   await page.getByPlaceholder("请输入密码").fill("Nexora-demo-42");
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await expect(
-    page.getByRole("heading", { name: /你好/ }).or(page.getByText("该账号关联多个租户")),
+    page
+      .getByRole("heading", { name: /早上好|中午好|下午好|晚上好|夜深了/ })
+      .or(page.getByText("该账号关联多个租户")),
   ).toBeVisible();
   if (await page.getByText("该账号关联多个租户").isVisible()) {
     await page.getByRole("button", { name: /atlas/ }).click();
   }
-  await expect(page.getByRole("heading", { name: /你好/ })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: /早上好|中午好|下午好|晚上好|夜深了/ }),
+  ).toBeVisible();
 }
 
 async function mockEvidence(page: Page) {
@@ -337,8 +341,20 @@ test("团队全景支持筛选、热力图证据、散点与岗位雷达，并�
   });
   await mockEvidence(page);
   await page.goto("/portraits");
-  await expect(page.locator(".portrait-heading h1, .portrait-heading p")).toHaveCount(0);
+  const heading = page.locator(".portrait-team-page .portrait-heading");
+  await expect(heading.getByRole("heading", { name: "用户画像", exact: true })).toBeVisible();
+  await expect(heading.getByRole("link", { name: "我的画像", exact: true })).toBeVisible();
+  await expect(heading.getByRole("link", { name: "画像设置", exact: true })).toBeVisible();
+  const filterbar = page.locator(".portrait-filterbar");
+  await expect(filterbar.getByRole("button", { name: "近 7 天", exact: true })).toBeVisible();
+  await expect(filterbar.getByText("更多筛选", { exact: true })).toBeVisible();
   await expect(page.locator(".portrait-summary-grid > article")).toHaveCount(5);
+  const supportCard = page.locator(".portrait-summary-grid article").filter({ hasText: "需要支持" });
+  await expect(supportCard.locator("strong")).toHaveText("1人");
+  await expect(supportCard.getByRole("link")).toHaveAttribute("href", "#portrait-support");
+  await expect(page.locator(".dimension-growth")).toContainText("按时率 +5 个百分点");
+  await expect(page.locator(".dimension-growth")).not.toContainText("一次通过率");
+  await expect(page.getByRole("img", { name: /团队数据覆盖率 100%/ })).toBeVisible();
   const strengths = page.getByRole("region", { name: "表现突出" });
   const support = page.getByRole("region", { name: "需要支持" });
   const dataAttention = page.getByRole("region", { name: "数据与样本提醒" });
@@ -380,6 +396,7 @@ test("团队全景支持筛选、热力图证据、散点与岗位雷达，并�
   await page.getByLabel("成员画像排序").selectOption("delivery");
   await expect(page.locator(".portrait-members-table tbody tr").first()).toContainText("陈画像");
 
+  await filterbar.getByText("更多筛选", { exact: true }).click();
   await page.getByLabel("筛选画像岗位").selectOption("后端工程师");
   await expect(page).toHaveURL(/job_title=/);
   await expect(page.getByRole("img", { name: "团队岗位目标达成度雷达图" })).toBeVisible();

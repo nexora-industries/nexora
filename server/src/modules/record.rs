@@ -1347,10 +1347,18 @@ async fn html_content(
     }))
 }
 
-#[utoipa::path(operation_id="record_html_agent_session",post,path="/projects/{id}/records/{record}/html/{fieldKey}/agent-session",params(("id"=Uuid,Path),("record"=Uuid,Path),("fieldKey"=String,Path)),responses((status=200,body=super::agent_workspace::RecordHtmlSessionView),(status=403),(status=404),(status=409),(status=422)))]
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct HtmlAgentSessionQuery {
+    /// 必填：支持字段编辑的项目授权。
+    binding_id: Uuid,
+}
+
+#[utoipa::path(operation_id="record_html_agent_session",post,path="/projects/{id}/records/{record}/html/{fieldKey}/agent-session",params(("id"=Uuid,Path),("record"=Uuid,Path),("fieldKey"=String,Path), HtmlAgentSessionQuery),responses((status=200,body=super::agent_workspace::RecordHtmlSessionView),(status=403),(status=404),(status=409),(status=422)))]
 async fn html_agent_session(
     mut a: Auth,
     Path((project_id, record_id, field_key)): Path<(Uuid, Uuid, String)>,
+    Query(query): Query<HtmlAgentSessionQuery>,
 ) -> Result<Json<super::agent_workspace::RecordHtmlSessionView>> {
     a = a.require("projects").await?;
     let Some((row, loaded)) =
@@ -1395,6 +1403,7 @@ async fn html_agent_session(
         &row.title,
         row.revision,
         &bytes,
+        query.binding_id,
     )
     .await?;
     a.finish_audit(

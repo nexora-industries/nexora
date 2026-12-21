@@ -1,6 +1,8 @@
+import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Search, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
+import { api } from "../lib/api";
 import type { nav } from "./nav";
 
 export function Navigation({
@@ -13,12 +15,21 @@ export function Navigation({
   compact: boolean;
 }) {
   const path = useLocation().pathname;
-  const [agents, show] = useState(path.startsWith("/agents/") || path.startsWith("/agent-workspaces"));
+  const agentPath = path.startsWith("/agents/") || path.startsWith("/agent-workspaces");
+  const adminPath =
+    path.startsWith("/admin") || path.startsWith("/costs/settings") || path.startsWith("/portraits/settings");
+  const [agents, show] = useState(agentPath);
+  const [adminOpen, setAdminOpen] = useState(adminPath);
+  const dashboard = useQuery({
+    queryKey: ["dashboard"],
+    queryFn: async () => (await api.GET("/api/v1/dashboard")).data,
+  });
   useEffect(() => {
-    if (path.startsWith("/agents/") || path.startsWith("/agent-workspaces")) show(true);
-  }, [path]);
+    if (agentPath) show(true);
+    if (adminPath) setAdminOpen(true);
+  }, [agentPath, adminPath]);
   const groups = [
-    { name: "工作空间", keys: ["home", "inbox", "projects", "cost", "cost.manage", "portraits", "portraits.admin", "repositories"] },
+    { name: "工作空间", keys: ["home", "inbox", "projects", "cost", "portraits", "repositories"] },
     {
       name: "平台配置",
       keys: [
@@ -33,7 +44,18 @@ export function Navigation({
     },
     {
       name: "系统管理",
-      keys: ["admin", "tenants", "users", "roles", "menus", "audit", "calendar", "mcp"],
+      keys: [
+        "admin",
+        "tenants",
+        "users",
+        "roles",
+        "menus",
+        "audit",
+        "calendar",
+        "mcp",
+        "cost.manage",
+        "portraits.admin",
+      ],
     },
   ];
   return (
@@ -46,14 +68,26 @@ export function Navigation({
         return (
           <div className="nav-group" key={group.name}>
             {hasAdmin ? (
-              <Link to="/admin" onClick={close} className="group-label">
-                {group.name}
-              </Link>
+              <div className="nav-group-heading">
+                <Link to="/admin" onClick={close} className="group-label">
+                  {group.name}
+                </Link>
+                <button
+                  type="button"
+                  className="nav-group-toggle"
+                  aria-label={adminOpen ? "折叠系统管理" : "展开系统管理"}
+                  aria-expanded={adminOpen}
+                  onClick={() => setAdminOpen((value) => !value)}
+                >
+                  <ChevronDown size={14} />
+                </button>
+              </div>
             ) : (
               <p className="group-label">{group.name}</p>
             )}
             {entries.map((m) => {
               if (m.key === "admin" && entries.length > 1 && !compact) return null;
+              if (hasAdmin && !adminOpen && !compact) return null;
               if (m.parent === "agents" && !agents && !compact) return null;
               return (
                 <div className="nav-item" key={m.key}>
@@ -65,8 +99,13 @@ export function Navigation({
                     onClick={close}
                     className={m.parent === "agents" ? "sub" : ""}
                   >
-                    <m.icon size={17} />
+                    <m.icon size={18} />
                     <span>{m.name}</span>
+                    {m.key === "inbox" && (dashboard.data?.pending_count ?? 0) > 0 && (
+                      <span className="nav-count" title={`${dashboard.data?.pending_count} 项待办`}>
+                        {(dashboard.data?.pending_count ?? 0) > 99 ? "99+" : dashboard.data?.pending_count}
+                      </span>
+                    )}
                   </NavLink>
                   {m.key === "agents" && hasAgents && (
                     <button

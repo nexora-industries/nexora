@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
+  Bot,
   CalendarClock,
   CheckCircle2,
   FolderOpen,
@@ -22,8 +23,10 @@ import { useConfirm } from "../components/dialog-provider";
 import { Button } from "../components/ui/button";
 import { api, type Models } from "../lib/api";
 import { formatTime, roleLabels, roles } from "../lib/fields";
+import { useProjectArchive } from "./project-archive";
 import { ProjectCodePanel } from "./project-code";
 import { ProjectWorkspaceSettings } from "./workspace-settings";
+import { ProjectAgentsPage } from "./project-agents";
 
 function useMemberOptions() {
   return useQuery({
@@ -41,7 +44,7 @@ function BasicInfoPanel({
 }) {
   const client = useQueryClient();
   const owner = project.role === "owner";
-  const confirm = useConfirm();
+  const archive = useProjectArchive();
   const [dirty, setDirty] = useState(false);
   const save = useMutation({
     mutationFn: async (input: { name: string; description: string }) => {
@@ -54,19 +57,6 @@ function BasicInfoPanel({
       setDirty(false);
       await client.invalidateQueries({ queryKey: ["project", projectId] });
       await client.invalidateQueries({ queryKey: ["projects"] });
-    },
-  });
-  const archive = useMutation({
-    mutationFn: async () => {
-      await api.PATCH("/api/v1/projects/{id}", {
-        params: { path: { id: projectId } },
-        body: { archived: !project.archived },
-      });
-    },
-    onSuccess: async () => {
-      await client.invalidateQueries({ queryKey: ["project", projectId] });
-      await client.invalidateQueries({ queryKey: ["projects"] });
-      await client.invalidateQueries({ queryKey: ["views", projectId] });
     },
   });
   return (
@@ -211,18 +201,7 @@ function BasicInfoPanel({
             variant="outline"
             className="settings-archive-button"
             disabled={archive.isPending}
-            onClick={async () => {
-              const confirmed = await confirm({
-                title: project.archived ? "取消归档该项目？" : "归档该项目？",
-                description: project.archived
-                  ? "取消归档后，项目将恢复可编辑。"
-                  : "归档后项目只读，不能新增或修改记录。",
-                confirmText: project.archived ? "取消归档" : "归档项目",
-                cancelText: project.archived ? "返回" : "取消",
-                destructive: !project.archived,
-              });
-              if (confirmed) archive.mutate();
-            }}
+            onClick={() => archive.request(project)}
           >
             <Archive size={15} />
             {archive.isPending ? "处理中…" : project.archived ? "取消归档" : "归档项目"}
@@ -493,7 +472,7 @@ function UpgradePanel({ projectId, role }: { projectId: string; role: string }) 
   );
 }
 
-export function ProjectSettingsPage({ projectId }: { projectId: string }) {
+export function ProjectSettingsPage({ projectId, me }: { projectId: string; me: Models["Profile"] }) {
   const pathname = useLocation().pathname;
   const project = useQuery({
     queryKey: ["project", projectId],
@@ -508,7 +487,9 @@ export function ProjectSettingsPage({ projectId }: { projectId: string }) {
         ? "code"
         : pathname.endsWith("/settings/workspace")
           ? "workspace"
-          : "general";
+          : pathname.endsWith("/settings/agents")
+            ? "agents"
+            : "general";
   const detail: Models["ProjectDetail"] | undefined = project.data;
   return (
     <div className="settings-page">
@@ -543,6 +524,12 @@ export function ProjectSettingsPage({ projectId }: { projectId: string }) {
             <div className="nav-group">
               <p className="settings-nav-label">开发与运行</p>
               <div className="nav-item">
+                <NavLink to={`/projects/${projectId}/settings/agents`} end title="智能体">
+                  <Bot size={17} />
+                  <span>智能体</span>
+                </NavLink>
+              </div>
+              <div className="nav-item">
                 <NavLink to={`/projects/${projectId}/settings/code`} end title="代码库">
                   <GitBranch size={17} />
                   <span>代码库</span>
@@ -562,6 +549,7 @@ export function ProjectSettingsPage({ projectId }: { projectId: string }) {
             {tab === "upgrade" && <UpgradePanel projectId={projectId} role={detail.role} />}
             {tab === "code" && <ProjectCodePanel projectId={projectId} role={detail.role} />}
             {tab === "workspace" && <ProjectWorkspaceSettings projectId={projectId} role={detail.role} />}
+            {tab === "agents" && <ProjectAgentsPage key={projectId} projectId={projectId} me={me} project={detail} />}
           </div>
         </div>
       )}

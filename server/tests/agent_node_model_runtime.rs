@@ -380,8 +380,8 @@ async fn agent_node_model_runtime_e2e() {
     let instance_id = started["instance_id"].as_str().unwrap().to_string();
     let task_id = Uuid::parse_str(started["task_ids"][0].as_str().unwrap()).unwrap();
     let runtime_run: Uuid = sqlx::query_scalar(
-        "SELECT r.id FROM agent_runtime_runs r
-         JOIN agent_runtime_threads t ON t.id=r.thread_id
+        "SELECT r.id FROM agent_runs r
+         JOIN agent_threads t ON t.id=r.thread_id
          WHERE t.origin_kind='workflow_task' AND t.origin_id=$1",
     )
     .bind(task_id)
@@ -420,7 +420,7 @@ async fn agent_node_model_runtime_e2e() {
         )
         .await
         .1;
-        runtime_state = sqlx::query_scalar("SELECT status FROM agent_runtime_runs WHERE id=$1")
+        runtime_state = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id=$1")
             .bind(runtime_run)
             .fetch_one(&owner)
             .await

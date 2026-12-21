@@ -25,6 +25,8 @@ pub(crate) enum ToolExposure {
 
 pub(crate) struct ToolSpec {
     pub name: &'static str,
+    /// Short Chinese label shown in the MCP tool catalog and token editor.
+    pub title: &'static str,
     pub read_only: bool,
     pub exposure: ToolExposure,
 }
@@ -35,81 +37,127 @@ pub(crate) struct ToolSpec {
 pub(crate) const TOOL_SPECS: &[ToolSpec] = &[
     ToolSpec {
         name: "read_record",
+        title: "读取记录",
         read_only: true,
         exposure: ToolExposure::PublicRead,
     },
     ToolSpec {
         name: "read_record_field",
+        title: "读取记录字段",
         read_only: true,
         exposure: ToolExposure::HtmlSessionRun,
     },
     ToolSpec {
-        name: "search_knowledge",
+        name: "list_knowledge_bases",
+        title: "列出知识库",
         read_only: true,
         exposure: ToolExposure::PublicRead,
     },
     ToolSpec {
+        name: "list_knowledge_documents",
+        title: "列出知识文档",
+        read_only: true,
+        exposure: ToolExposure::PublicRead,
+    },
+    ToolSpec {
+        name: "grop_knowledge",
+        title: "跨文件搜索知识",
+        read_only: true,
+        exposure: ToolExposure::PublicRead,
+    },
+    ToolSpec {
+        name: "download_knowledge_document",
+        title: "下载知识文档",
+        read_only: true,
+        exposure: ToolExposure::PublicRead,
+    },
+    ToolSpec {
+        name: "create_knowledge_document",
+        title: "创建知识文档",
+        read_only: false,
+        exposure: ToolExposure::PublicWrite,
+    },
+    ToolSpec {
+        name: "update_knowledge_document",
+        title: "更新知识文档",
+        read_only: false,
+        exposure: ToolExposure::PublicWrite,
+    },
+    ToolSpec {
         name: "list_projects",
+        title: "列出项目",
         read_only: true,
         exposure: ToolExposure::PublicRead,
     },
     ToolSpec {
         name: "search_records",
+        title: "搜索记录",
         read_only: true,
         exposure: ToolExposure::PublicRead,
     },
     ToolSpec {
         name: "list_inbox",
+        title: "查看待办",
         read_only: true,
         exposure: ToolExposure::PublicRead,
     },
     ToolSpec {
         name: "list_repositories",
+        title: "列出仓库",
         read_only: true,
         exposure: ToolExposure::PublicRead,
     },
     ToolSpec {
         name: "list_pipeline_runs",
+        title: "查看流水线",
         read_only: true,
         exposure: ToolExposure::PublicRead,
     },
     ToolSpec {
         name: "list_deployments",
+        title: "查看部署",
         read_only: true,
         exposure: ToolExposure::PublicRead,
     },
     ToolSpec {
         name: "create_record",
+        title: "新增记录",
         read_only: false,
         exposure: ToolExposure::PublicWrite,
     },
     ToolSpec {
         name: "update_record",
+        title: "修改记录",
         read_only: false,
         exposure: ToolExposure::PublicWrite,
     },
     ToolSpec {
         name: "write_record_field",
+        title: "写入记录字段",
         read_only: false,
         exposure: ToolExposure::HtmlSessionRun,
     },
     ToolSpec {
         name: "start_flow",
+        title: "发起流程",
         read_only: false,
         exposure: ToolExposure::WorkflowRun,
     },
     ToolSpec {
         name: "write_workspace",
+        title: "写入工作空间",
         read_only: false,
         exposure: ToolExposure::WorkflowRun,
     },
     ToolSpec {
         name: "manage_workspace",
+        title: "管理工作空间",
         read_only: false,
         exposure: ToolExposure::WorkflowRun,
     },
     ToolSpec {
         name: "complete_task",
+        title: "完成任务",
         read_only: false,
         exposure: ToolExposure::TaskCompletionRun,
     },
@@ -218,7 +266,12 @@ pub(crate) async fn execute(
         "read_record_field" | "write_record_field" => {
             super::record_html_tools::execute(tx, context, name, args).await
         }
-        "search_knowledge" => search_knowledge(tx, context, args).await,
+        "list_knowledge_bases" => list_knowledge_bases(tx, context).await,
+        "list_knowledge_documents" => list_knowledge_documents(tx, context, args).await,
+        "grop_knowledge" => grop_knowledge(tx, context, args).await,
+        "download_knowledge_document" => download_knowledge_document(tx, context, args).await,
+        "create_knowledge_document" => create_knowledge_document(tx, context, args).await,
+        "update_knowledge_document" => update_knowledge_document(tx, context, args).await,
         "list_projects" => list_projects(tx, context, args).await,
         "search_records" => search_records(tx, context, args).await,
         "list_inbox" => list_inbox(tx, context, args).await,
@@ -346,8 +399,8 @@ pub(super) async fn runtime_origin_kind(
         return Ok(None);
     };
     sqlx::query_scalar(
-        "SELECT th.origin_kind FROM agent_runtime_runs r
-         JOIN agent_runtime_threads th ON th.id=r.thread_id WHERE r.id=$1",
+        "SELECT th.origin_kind FROM agent_runs r
+         JOIN agent_threads th ON th.id=r.thread_id WHERE r.id=$1",
     )
     .bind(run_id)
     .fetch_optional(&mut **tx)
@@ -538,78 +591,221 @@ async fn readable_record(
     Ok(row)
 }
 
-async fn search_knowledge(
+fn require_knowledge_write_scope(
+    context: &ToolContext,
+) -> std::result::Result<(), (String, String)> {
+    if context.runtime_run_id.is_none() && context.allowed_knowledge_base_ids.is_empty() {
+        return Err((
+            "tool_not_allowed".into(),
+            "知识写工具要求 Token 显式限定知识库范围".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn knowledge_base_argument(args: &Value) -> std::result::Result<Uuid, (String, String)> {
+    optional_uuid(args, "knowledge_base_id")?.ok_or_else(|| {
+        (
+            "invalid_arguments".into(),
+            "需要合法的 knowledge_base_id".into(),
+        )
+    })
+}
+
+fn required_string<'a>(
+    args: &'a Value,
+    name: &str,
+) -> std::result::Result<&'a str, (String, String)> {
+    args.get(name)
+        .and_then(Value::as_str)
+        .ok_or_else(|| ("invalid_arguments".into(), format!("{name} 必须是字符串")))
+}
+
+fn optional_i32(args: &Value, name: &str) -> std::result::Result<Option<i32>, (String, String)> {
+    args.get(name)
+        .map(|value| {
+            value
+                .as_i64()
+                .and_then(|number| i32::try_from(number).ok())
+                .ok_or_else(|| ("invalid_arguments".into(), format!("{name} 必须是有效整数")))
+        })
+        .transpose()
+}
+
+async fn list_knowledge_bases(tx: &mut Tx, context: &ToolContext) -> ReadResult {
+    let bases = super::knowledge::tool_base_list(
+        tx,
+        context.membership_id,
+        context.admin,
+        context.project_id,
+        &context.allowed_project_ids,
+        &context.allowed_knowledge_base_ids,
+        context.runtime_run_id.is_some(),
+    )
+    .await
+    .map_err(workflow_tool_error)?;
+    Ok(json!({"ok":true,"knowledge_bases":bases}).to_string())
+}
+
+async fn list_knowledge_documents(tx: &mut Tx, context: &ToolContext, args: &Value) -> ReadResult {
+    let base = knowledge_base_argument(args)?;
+    let documents = super::knowledge::tool_document_list(
+        tx,
+        context.membership_id,
+        context.admin,
+        base,
+        args.get("path_prefix").and_then(Value::as_str),
+        context.project_id,
+        &context.allowed_project_ids,
+        &context.allowed_knowledge_base_ids,
+        context.runtime_run_id.is_some(),
+    )
+    .await
+    .map_err(workflow_tool_error)?;
+    Ok(json!({"ok":true,"knowledge_base_id":base,"documents":documents}).to_string())
+}
+
+async fn grop_knowledge(tx: &mut Tx, context: &ToolContext, args: &Value) -> ReadResult {
+    let base = knowledge_base_argument(args)?;
+    let input: super::knowledge::GropInput = serde_json::from_value(args.clone())
+        .map_err(|error| ("invalid_arguments".into(), format!("检索参数无效：{error}")))?;
+    let result = super::knowledge::tool_grop(
+        tx,
+        context.membership_id,
+        context.admin,
+        base,
+        &input,
+        context.project_id,
+        &context.allowed_project_ids,
+        &context.allowed_knowledge_base_ids,
+        context.runtime_run_id.is_some(),
+    )
+    .await
+    .map_err(workflow_tool_error)?;
+    Ok(json!({"ok":true,"knowledge_base_id":base,"result":result}).to_string())
+}
+
+async fn download_knowledge_document(
     tx: &mut Tx,
     context: &ToolContext,
     args: &Value,
-) -> std::result::Result<String, (String, String)> {
-    let query = args
-        .get("query")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or(("invalid_arguments".to_owned(), "query 不能为空".to_owned()))?;
-    let limit = args
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(5)
-        .clamp(1, 20) as i64;
-    let bases: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
-        "SELECT id,project_id FROM knowledge_bases
-         WHERE $1::uuid IS NULL OR project_id IS NULL OR project_id=$1",
+) -> ReadResult {
+    let base = knowledge_base_argument(args)?;
+    let document = super::knowledge::tool_document_content(
+        tx,
+        context.membership_id,
+        context.admin,
+        base,
+        required_string(args, "path")?,
+        optional_i32(args, "version")?,
+        optional_i32(args, "start_line")?,
+        optional_i32(args, "end_line")?,
+        context.project_id,
+        &context.allowed_project_ids,
+        &context.allowed_knowledge_base_ids,
+        context.runtime_run_id.is_some(),
     )
-    .bind(context.project_id)
-    .fetch_all(&mut **tx)
     .await
-    .map_err(|error| ("tool_failed".to_owned(), error.to_string()))?;
-    let admin = super::knowledge::member_is_admin(tx, context.membership_id)
-        .await
-        .unwrap_or(false);
-    let mut allowed = Vec::new();
-    for (base_id, project_id) in bases {
-        if !context.allowed_project_ids.is_empty()
-            && project_id.is_some_and(|id| !context.allowed_project_ids.contains(&id))
-        {
-            continue;
-        }
-        if !context.allowed_knowledge_base_ids.is_empty()
-            && !context.allowed_knowledge_base_ids.contains(&base_id)
-        {
-            continue;
-        }
-        if super::knowledge::can_access_base(tx, context.membership_id, admin, base_id, false)
+    .map_err(workflow_tool_error)?;
+    Ok(json!({"ok":true,"knowledge_base_id":base,"document":document}).to_string())
+}
+
+async fn create_knowledge_document(tx: &mut Tx, context: &ToolContext, args: &Value) -> ReadResult {
+    require_knowledge_write_scope(context)?;
+    let base = knowledge_base_argument(args)?;
+    if super::knowledge::tool_base(
+        tx,
+        context.membership_id,
+        context.admin,
+        base,
+        true,
+        context.project_id,
+        &context.allowed_project_ids,
+        &context.allowed_knowledge_base_ids,
+        context.runtime_run_id.is_some(),
+    )
+    .await
+    .map_err(workflow_tool_error)?
+    .is_none()
+    {
+        return Err(("tool_not_allowed".into(), "无权写入该知识库".into()));
+    }
+    let write = super::knowledge::create_document_version(
+        tx,
+        base,
+        required_string(args, "name")?,
+        Some(required_string(args, "path")?),
+        required_string(args, "content")?,
+        context.membership_id,
+        "mcp",
+        context.runtime_run_id,
+        args.get("change_summary")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    )
+    .await
+    .map_err(workflow_tool_error)?;
+    Ok(json!({"ok":true,"knowledge_base_id":base,"document":write}).to_string())
+}
+
+async fn update_knowledge_document(tx: &mut Tx, context: &ToolContext, args: &Value) -> ReadResult {
+    require_knowledge_write_scope(context)?;
+    let base = knowledge_base_argument(args)?;
+    if super::knowledge::tool_base(
+        tx,
+        context.membership_id,
+        context.admin,
+        base,
+        true,
+        context.project_id,
+        &context.allowed_project_ids,
+        &context.allowed_knowledge_base_ids,
+        context.runtime_run_id.is_some(),
+    )
+    .await
+    .map_err(workflow_tool_error)?
+    .is_none()
+    {
+        return Err(("tool_not_allowed".into(), "无权写入该知识库".into()));
+    }
+    let path = required_string(args, "path")?;
+    let expected_version = optional_i32(args, "expected_version")?.ok_or_else(|| {
+        (
+            "invalid_arguments".into(),
+            "expected_version 必须是有效的正整数".into(),
+        )
+    })?;
+    if expected_version < 1 {
+        return Err((
+            "invalid_arguments".into(),
+            "expected_version 必须是有效的正整数".into(),
+        ));
+    }
+    let document_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM documents WHERE knowledge_base_id=$1 AND path=$2")
+            .bind(base)
+            .bind(path)
+            .fetch_optional(&mut **tx)
             .await
-            .unwrap_or(false)
-        {
-            allowed.push(base_id);
-        }
-    }
-    if allowed.is_empty() {
-        return Ok(json!({"ok":true,"matches":[]}).to_string());
-    }
-    let rows: Vec<(String, i32, i32, String)> = sqlx::query_as(
-        "SELECT d.name,c.document_version,c.position,left(c.content,2000)
-         FROM chunks c
-         JOIN documents d ON d.id=c.document_id
-         WHERE d.knowledge_base_id = ANY($1) AND d.status='indexed'
-           AND c.document_version=d.version
-           AND c.content ILIKE '%' || $2 || '%'
-         ORDER BY d.name,c.position LIMIT $3",
+            .map_err(|error| ("tool_failed".to_owned(), error.to_string()))?;
+    let document_id = document_id.ok_or_else(|| ("not_found".into(), "知识文档不存在".into()))?;
+    let write = super::knowledge::revise_document_version(
+        tx,
+        base,
+        document_id,
+        None,
+        Some(expected_version),
+        required_string(args, "content")?,
+        context.membership_id,
+        "mcp",
+        context.runtime_run_id,
+        args.get("change_summary")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
     )
-    .bind(&allowed)
-    .bind(query)
-    .bind(limit)
-    .fetch_all(&mut **tx)
     .await
-    .map_err(|error| ("tool_failed".to_owned(), error.to_string()))?;
-    let matches: Vec<Value> = rows
-        .into_iter()
-        .map(|(document, version, position, content)| {
-            json!({"document":document,"document_version":version,
-                   "position":position,"content":content})
-        })
-        .collect();
-    Ok(json!({"ok":true,"matches":matches}).to_string())
+    .map_err(workflow_tool_error)?;
+    Ok(json!({"ok":true,"knowledge_base_id":base,"document":write}).to_string())
 }
 
 type ReadResult = std::result::Result<String, (String, String)>;

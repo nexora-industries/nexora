@@ -109,7 +109,7 @@ async fn insert_run(f: &Fixture, model_id: Uuid, token: &str) -> (Uuid, Uuid) {
     let run = Uuid::new_v4();
     let message = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO agent_runtime_threads(id,tenant_id,origin_kind,origin_id,title,created_by)
+        "INSERT INTO agent_threads(id,tenant_id,origin_kind,origin_id,title,created_by)
          VALUES($1,$2,'test',$3,'协议测试',$4)",
     )
     .bind(thread)
@@ -129,13 +129,13 @@ async fn insert_run(f: &Fixture, model_id: Uuid, token: &str) -> (Uuid, Uuid) {
     .execute(&f.owner)
     .await
     .unwrap();
-    sqlx::query("UPDATE agent_runtime_threads SET message_seq=1 WHERE id=$1")
+    sqlx::query("UPDATE agent_threads SET message_seq=1 WHERE id=$1")
         .bind(thread)
         .execute(&f.owner)
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO agent_runtime_runs(id,tenant_id,thread_id,trigger_message_id,spec,spec_hash,status,attempt,created_by,started_at)
+        "INSERT INTO agent_runs(id,tenant_id,thread_id,trigger_message_id,spec,spec_hash,status,attempt,created_by,started_at)
          VALUES($1,$2,$3,$4,$5,'test','running',1,$6,now())",
     )
     .bind(run)
@@ -148,7 +148,7 @@ async fn insert_run(f: &Fixture, model_id: Uuid, token: &str) -> (Uuid, Uuid) {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO agent_runtime_attempts(tenant_id,run_id,attempt_no,token_hash,ack_seq,state,lease_expires_at,heartbeat_at)
+        "INSERT INTO agent_attempts(tenant_id,run_id,attempt_no,token_hash,ack_seq,state,lease_expires_at,heartbeat_at)
          VALUES($1,$2,1,$3,0,'running',now()+interval '10 minutes',now())",
     )
     .bind(f.tenant)
@@ -309,7 +309,7 @@ async fn runtime_manager_protocol_bootstraps_events_and_finishes() {
         serde_json::from_slice::<Value>(&bytes).unwrap()["state"],
         "completed"
     );
-    let state: String = sqlx::query_scalar("SELECT status FROM agent_runtime_runs WHERE id=$1")
+    let state: String = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id=$1")
         .bind(run)
         .fetch_one(&f.owner)
         .await
@@ -397,43 +397,40 @@ async fn runtime_manager_model_gateway_streams_mock_and_replays_idempotently() {
     assert!(body.contains("list_files"));
     assert!(body.contains("\"type\":\"finished\""));
 
-    let calls: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM agent_runtime_model_calls WHERE run_id=$1")
-            .bind(run)
-            .fetch_one(&f.owner)
-            .await
-            .unwrap();
+    let calls: i64 = sqlx::query_scalar("SELECT count(*) FROM model_calls WHERE run_id=$1")
+        .bind(run)
+        .fetch_one(&f.owner)
+        .await
+        .unwrap();
     assert_eq!(calls, 1);
     let usage_count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM usage_entries WHERE agent_runtime_run_id=$1")
+        sqlx::query_scalar("SELECT count(*) FROM usage_entries WHERE agent_run_id=$1")
             .bind(run)
             .fetch_one(&f.owner)
             .await
             .unwrap();
     assert_eq!(usage_count, 1);
-    let stored: Value =
-        sqlx::query_scalar("SELECT response FROM agent_runtime_model_calls WHERE run_id=$1")
-            .bind(run)
-            .fetch_one(&f.owner)
-            .await
-            .unwrap();
+    let stored: Value = sqlx::query_scalar("SELECT response FROM model_calls WHERE run_id=$1")
+        .bind(run)
+        .fetch_one(&f.owner)
+        .await
+        .unwrap();
     assert!(stored.as_array().is_some_and(|events| !events.is_empty()));
 
     let (status, _, replay) = call_internal(&f.app, Some(&token), &path, request).await;
     assert_eq!(status, 200);
     assert_eq!(body, String::from_utf8(replay).unwrap());
-    let calls: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM agent_runtime_model_calls WHERE run_id=$1")
-            .bind(run)
-            .fetch_one(&f.owner)
-            .await
-            .unwrap();
+    let calls: i64 = sqlx::query_scalar("SELECT count(*) FROM model_calls WHERE run_id=$1")
+        .bind(run)
+        .fetch_one(&f.owner)
+        .await
+        .unwrap();
     assert_eq!(
         calls, 1,
         "idempotent replay must not create a second model call"
     );
     let usage_count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM usage_entries WHERE agent_runtime_run_id=$1")
+        sqlx::query_scalar("SELECT count(*) FROM usage_entries WHERE agent_run_id=$1")
             .bind(run)
             .fetch_one(&f.owner)
             .await
@@ -475,7 +472,7 @@ async fn runtime_manager_bootstrap_returns_cumulative_checkpoint() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO agent_runtime_tool_calls(tenant_id,run_id,call_id,step_no,attempt_no,name,status,content)
+        "INSERT INTO tool_receipts(tenant_id,run_id,call_id,step_no,attempt_no,name,status,content)
          VALUES($1,$2,'done-call',3,1,'echo','completed',$3)",
     )
     .bind(f.tenant)
@@ -499,7 +496,7 @@ async fn runtime_manager_bootstrap_returns_cumulative_checkpoint() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO agent_runtime_tool_calls(tenant_id,run_id,call_id,step_no,attempt_no,name,status)
+        "INSERT INTO tool_receipts(tenant_id,run_id,call_id,step_no,attempt_no,name,status)
          VALUES($1,$2,'open-call',3,1,'write_workspace','uncertain')",
     )
     .bind(f.tenant)
@@ -549,7 +546,7 @@ async fn runtime_manager_tool_gateway_accepts_started_reservation_without_double
         "policy": {"read_only": true, "requires_approval": false, "max_calls": null},
         "config": null
     }));
-    sqlx::query("UPDATE agent_runtime_runs SET spec=$1 WHERE id=$2")
+    sqlx::query("UPDATE agent_runs SET spec=$1 WHERE id=$2")
         .bind(run_spec)
         .bind(run)
         .execute(&f.owner)
@@ -575,7 +572,7 @@ async fn runtime_manager_tool_gateway_accepts_started_reservation_without_double
     assert_eq!(response["success"], true);
     assert!(response["content"].as_str().unwrap().contains("hi"));
     let row: (String, String) = sqlx::query_as(
-        "SELECT status,args_hash FROM agent_runtime_tool_calls WHERE run_id=$1 AND call_id='echo-started'",
+        "SELECT status,args_hash FROM tool_receipts WHERE run_id=$1 AND call_id='echo-started'",
     )
     .bind(run)
     .fetch_one(&f.owner)
@@ -591,7 +588,7 @@ async fn runtime_manager_tool_gateway_accepts_started_reservation_without_double
         "same call id must replay the saved receipt"
     );
     let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM agent_runtime_tool_calls WHERE run_id=$1 AND call_id='echo-started'",
+        "SELECT count(*) FROM tool_receipts WHERE run_id=$1 AND call_id='echo-started'",
     )
     .bind(run)
     .fetch_one(&f.owner)
@@ -686,23 +683,22 @@ async fn runtime_manager_public_snapshot_cancel_and_resume() {
     )
     .await;
     assert_eq!(status, 200);
-    let cancel: bool =
-        sqlx::query_scalar("SELECT cancel_requested FROM agent_runtime_runs WHERE id=$1")
-            .bind(run)
-            .fetch_one(&f.owner)
-            .await
-            .unwrap();
+    let cancel: bool = sqlx::query_scalar("SELECT cancel_requested FROM agent_runs WHERE id=$1")
+        .bind(run)
+        .fetch_one(&f.owner)
+        .await
+        .unwrap();
     assert!(cancel);
 
     sqlx::query(
-        "UPDATE agent_runtime_runs SET status='interrupted',finished_at=now(),cancel_requested=false WHERE id=$1",
+        "UPDATE agent_runs SET status='interrupted',finished_at=now(),cancel_requested=false WHERE id=$1",
     )
     .bind(run)
     .execute(&f.owner)
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO agent_runtime_tool_calls(tenant_id,run_id,call_id,attempt_no,name,status)
+        "INSERT INTO tool_receipts(tenant_id,run_id,call_id,attempt_no,name,status)
          VALUES($1,$2,'started-before-resume',1,'write_workspace','started')",
     )
     .bind(f.tenant)
@@ -719,14 +715,14 @@ async fn runtime_manager_public_snapshot_cancel_and_resume() {
     )
     .await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
-    let state: String = sqlx::query_scalar("SELECT status FROM agent_runtime_runs WHERE id=$1")
+    let state: String = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id=$1")
         .bind(run)
         .fetch_one(&f.owner)
         .await
         .unwrap();
     assert_eq!(state, "queued");
     let tool_status: String = sqlx::query_scalar(
-        "SELECT status FROM agent_runtime_tool_calls WHERE run_id=$1 AND call_id='started-before-resume'",
+        "SELECT status FROM tool_receipts WHERE run_id=$1 AND call_id='started-before-resume'",
     )
     .bind(run)
     .fetch_one(&f.owner)
@@ -749,7 +745,7 @@ async fn runtime_manager_public_snapshot_cancel_and_resume() {
 
     // A graceful manual stop is resumable through the same checkpoint path.
     sqlx::query(
-        "UPDATE agent_runtime_runs SET status='cancelled',cancel_requested=true,finished_at=now() WHERE id=$1",
+        "UPDATE agent_runs SET status='cancelled',cancel_requested=true,finished_at=now() WHERE id=$1",
     )
     .bind(run)
     .execute(&f.owner)
@@ -765,7 +761,7 @@ async fn runtime_manager_public_snapshot_cancel_and_resume() {
     .await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
     let (state, cancel_requested): (String, bool) =
-        sqlx::query_as("SELECT status,cancel_requested FROM agent_runtime_runs WHERE id=$1")
+        sqlx::query_as("SELECT status,cancel_requested FROM agent_runs WHERE id=$1")
             .bind(run)
             .fetch_one(&f.owner)
             .await
@@ -878,7 +874,7 @@ async fn insert_queued_run(f: &Fixture, model_id: Uuid) -> (Uuid, Uuid) {
     let run = Uuid::new_v4();
     let message = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO agent_runtime_threads(id,tenant_id,origin_kind,origin_id,title,created_by,message_seq)
+        "INSERT INTO agent_threads(id,tenant_id,origin_kind,origin_id,title,created_by,message_seq)
          VALUES($1,$2,'test',$3,'调度测试',$4,1)",
     )
     .bind(thread)
@@ -899,7 +895,7 @@ async fn insert_queued_run(f: &Fixture, model_id: Uuid) -> (Uuid, Uuid) {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO agent_runtime_runs(id,tenant_id,thread_id,trigger_message_id,spec,spec_hash,status,attempt,created_by)
+        "INSERT INTO agent_runs(id,tenant_id,thread_id,trigger_message_id,spec,spec_hash,status,attempt,created_by)
          VALUES($1,$2,$3,$4,$5,'test','queued',0,$6)",
     )
     .bind(run)
@@ -912,6 +908,58 @@ async fn insert_queued_run(f: &Fixture, model_id: Uuid) -> (Uuid, Uuid) {
     .await
     .unwrap();
     (run, thread)
+}
+
+/// 以租户管理员身份取一份可用的个人 chat 授权（平台预置通用助手）。
+async fn insert_chat_binding(f: &Fixture) -> Uuid {
+    let cookie = login_seed(&f.app).await;
+    let (status, bytes) = call_public(&f.app, Some(&cookie), "GET", "agents", None).await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let agents: Value = serde_json::from_slice(&bytes).unwrap();
+    let agent = agents
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| {
+            agent["name"]
+                .as_str()
+                .is_some_and(|name| name.contains("通用助手"))
+        })
+        .or_else(|| agents.as_array().unwrap().first())
+        .expect("至少有一个预置智能体");
+    let agent_id = agent["id"].as_str().unwrap();
+    let (status, bytes) = call_public(
+        &f.app,
+        Some(&cookie),
+        "GET",
+        "me/agent-bindings?purpose=chat",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let existing: Value = serde_json::from_slice(&bytes).unwrap();
+    if let Some(binding) = existing
+        .as_array()
+        .and_then(|list| list.iter().find(|binding| binding["agent_id"] == agent_id))
+    {
+        return Uuid::parse_str(binding["id"].as_str().unwrap()).unwrap();
+    }
+    let body = json!({
+        "expected_lock_version":0,"agent_version":1,"purposes":["chat"],
+        "audience":{},"resources":{},"limits":{},
+        "reason":"协议测试对话"
+    });
+    let (status, bytes) = call_public(
+        &f.app,
+        Some(&cookie),
+        "PUT",
+        &format!("me/agent-bindings/{agent_id}"),
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    let created: Value = serde_json::from_slice(&bytes).unwrap();
+    Uuid::parse_str(created["binding_id"].as_str().unwrap()).unwrap()
 }
 
 async fn insert_mock_model(f: &Fixture) -> Uuid {
@@ -1043,21 +1091,24 @@ async fn runtime_manager_scheduler_runs_agent_container() {
     .execute(&f.owner)
     .await
     .unwrap();
+    let binding = insert_chat_binding(&f).await;
     let session = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO agent_workspace_sessions(id,tenant_id,workspace_id,title,model_id,created_by)
-         VALUES($1,$2,$3,'新会话',$4,$5)",
+        "INSERT INTO agent_workspace_sessions(id,tenant_id,workspace_id,title,model_id,created_by,binding_id,binding_revision)
+         VALUES($1,$2,$3,'新会话',$4,$5,$6,$7)",
     )
     .bind(session)
     .bind(f.tenant)
     .bind(root)
     .bind(model)
     .bind(f.member)
+    .bind(binding)
+    .bind(1)
     .execute(&f.owner)
     .await
     .unwrap();
     sqlx::query(
-        "UPDATE agent_runtime_runs SET status='cancelled',finished_at=now()
+        "UPDATE agent_runs SET status='cancelled',finished_at=now()
          WHERE status IN ('queued','starting','running')",
     )
     .execute(&f.owner)
@@ -1102,7 +1153,7 @@ async fn runtime_manager_scheduler_runs_agent_container() {
     assert_eq!(status, 202, "{}", String::from_utf8_lossy(&bytes));
     let sent: Value = serde_json::from_slice(&bytes).unwrap();
     let run = Uuid::parse_str(sent["run"]["id"].as_str().unwrap()).unwrap();
-    let thread: Uuid = sqlx::query_scalar("SELECT thread_id FROM agent_runtime_runs WHERE id=$1")
+    let thread: Uuid = sqlx::query_scalar("SELECT thread_id FROM agent_runs WHERE id=$1")
         .bind(run)
         .fetch_one(&f.owner)
         .await
@@ -1114,7 +1165,7 @@ async fn runtime_manager_scheduler_runs_agent_container() {
         nexora::worker::tick_tenant_with_git_root(&pool, f.tenant, &git_root)
             .await
             .unwrap();
-        state = sqlx::query_scalar("SELECT status FROM agent_runtime_runs WHERE id=$1")
+        state = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id=$1")
             .bind(run)
             .fetch_one(&f.owner)
             .await
@@ -1129,7 +1180,7 @@ async fn runtime_manager_scheduler_runs_agent_container() {
         }
     }
     let error: Option<String> = sqlx::query_scalar(
-        "SELECT error_code || ': ' || COALESCE(error_message,'') FROM agent_runtime_runs WHERE id=$1",
+        "SELECT error_code || ': ' || COALESCE(error_message,'') FROM agent_runs WHERE id=$1",
     )
     .bind(run)
     .fetch_one(&f.owner)
@@ -1255,16 +1306,19 @@ async fn insert_input_workspace_session(f: &Fixture) -> (Uuid, Uuid) {
     .await
     .unwrap();
     let model = insert_mock_model(f).await;
+    let binding = insert_chat_binding(&f).await;
     let session = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO agent_workspace_sessions(id,tenant_id,workspace_id,title,model_id,created_by)
-         VALUES($1,$2,$3,'输入队列测试',$4,$5)",
+        "INSERT INTO agent_workspace_sessions(id,tenant_id,workspace_id,title,model_id,created_by,binding_id,binding_revision)
+         VALUES($1,$2,$3,'输入队列测试',$4,$5,$6,$7)",
     )
     .bind(session)
     .bind(f.tenant)
     .bind(workspace)
     .bind(model)
     .bind(f.member)
+    .bind(binding)
+    .bind(1)
     .execute(&f.owner)
     .await
     .unwrap();
@@ -1294,7 +1348,7 @@ async fn send_input_message(
 
 async fn make_run_running(f: &Fixture, run: Uuid, attempt: i32, token: &str) {
     sqlx::query(
-        "UPDATE agent_runtime_runs SET status='running',attempt=$2,started_at=now(),finished_at=NULL,
+        "UPDATE agent_runs SET status='running',attempt=$2,started_at=now(),finished_at=NULL,
          cancel_requested=false WHERE id=$1",
     )
     .bind(run)
@@ -1303,7 +1357,7 @@ async fn make_run_running(f: &Fixture, run: Uuid, attempt: i32, token: &str) {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO agent_runtime_attempts(tenant_id,run_id,attempt_no,token_hash,ack_seq,state,lease_expires_at,heartbeat_at)
+        "INSERT INTO agent_attempts(tenant_id,run_id,attempt_no,token_hash,ack_seq,state,lease_expires_at,heartbeat_at)
          VALUES($1,$2,$3,$4,0,'running',now()+interval '10 minutes',now())",
     )
     .bind(f.tenant)
@@ -1329,7 +1383,7 @@ async fn runtime_manager_workspace_commit_cas_and_idempotency() {
     let (run, _thread) = insert_run(&f, Uuid::new_v4(), &token).await;
     let mut run_spec = spec(Uuid::new_v4());
     run_spec["environment"]["snapshot_id"] = json!(root.to_string());
-    sqlx::query("UPDATE agent_runtime_runs SET spec=$1 WHERE id=$2")
+    sqlx::query("UPDATE agent_runs SET spec=$1 WHERE id=$2")
         .bind(run_spec)
         .bind(run)
         .execute(&f.owner)
@@ -1509,16 +1563,19 @@ async fn agent_workspace_message_send_uses_runtime_run_for_project_sessions() {
     .await
     .unwrap();
     let model = insert_mock_model(&f).await;
+    let binding = insert_chat_binding(&f).await;
     let session = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO agent_workspace_sessions(id,tenant_id,workspace_id,title,model_id,created_by)
-         VALUES($1,$2,$3,'新会话',$4,$5)",
+        "INSERT INTO agent_workspace_sessions(id,tenant_id,workspace_id,title,model_id,created_by,binding_id,binding_revision)
+         VALUES($1,$2,$3,'新会话',$4,$5,$6,$7)",
     )
     .bind(session)
     .bind(f.tenant)
     .bind(root)
     .bind(model)
     .bind(f.member)
+    .bind(binding)
+    .bind(1)
     .execute(&f.owner)
     .await
     .unwrap();
@@ -1538,13 +1595,12 @@ async fn agent_workspace_message_send_uses_runtime_run_for_project_sessions() {
     assert_eq!(sent["run"]["status"], "queued");
     let run = Uuid::parse_str(sent["run"]["id"].as_str().unwrap()).unwrap();
 
-    let (thread_id, run_status, spec): (Uuid, String, Value) = sqlx::query_as(
-        "SELECT r.thread_id,r.status,r.spec FROM agent_runtime_runs r WHERE r.id=$1",
-    )
-    .bind(run)
-    .fetch_one(&f.owner)
-    .await
-    .unwrap();
+    let (thread_id, run_status, spec): (Uuid, String, Value) =
+        sqlx::query_as("SELECT r.thread_id,r.status,r.spec FROM agent_runs r WHERE r.id=$1")
+            .bind(run)
+            .fetch_one(&f.owner)
+            .await
+            .unwrap();
     assert_eq!(run_status, "queued");
     assert_eq!(spec["environment"]["snapshot_id"], root.to_string());
     assert!(spec["toolbox"].as_array().unwrap().len() >= 7);
@@ -1582,12 +1638,11 @@ async fn agent_workspace_message_send_uses_runtime_run_for_project_sessions() {
             .ends_with("/mcp")
     );
     assert_eq!(mcp_servers[0]["required"], false);
-    let origin: String =
-        sqlx::query_scalar("SELECT origin_kind FROM agent_runtime_threads WHERE id=$1")
-            .bind(thread_id)
-            .fetch_one(&f.owner)
-            .await
-            .unwrap();
+    let origin: String = sqlx::query_scalar("SELECT origin_kind FROM agent_threads WHERE id=$1")
+        .bind(thread_id)
+        .fetch_one(&f.owner)
+        .await
+        .unwrap();
     assert_eq!(origin, "workspace_session");
 
     let (status, bytes) = call_public(
@@ -1643,18 +1698,17 @@ async fn agent_workspace_message_send_uses_runtime_run_for_project_sessions() {
     )
     .await;
     assert_eq!(status, 200);
-    let cancelled: String = sqlx::query_scalar("SELECT status FROM agent_runtime_runs WHERE id=$1")
+    let cancelled: String = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id=$1")
         .bind(run)
         .fetch_one(&f.owner)
         .await
         .unwrap();
     assert_eq!(cancelled, "cancelled");
-    let queued_status: String =
-        sqlx::query_scalar("SELECT status FROM agent_runtime_runs WHERE id=$1")
-            .bind(queued_run)
-            .fetch_one(&f.owner)
-            .await
-            .unwrap();
+    let queued_status: String = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id=$1")
+        .bind(queued_run)
+        .fetch_one(&f.owner)
+        .await
+        .unwrap();
     assert_eq!(
         queued_status, "queued",
         "stopping one run preserves later input"
@@ -1687,7 +1741,7 @@ async fn agent_workspace_message_send_uses_runtime_run_for_project_sessions() {
     .await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
     let resumed: (String, bool) =
-        sqlx::query_as("SELECT status,cancel_requested FROM agent_runtime_runs WHERE id=$1")
+        sqlx::query_as("SELECT status,cancel_requested FROM agent_runs WHERE id=$1")
             .bind(run)
             .fetch_one(&f.owner)
             .await
@@ -1726,7 +1780,7 @@ async fn agent_workspace_inputs_materialize_only_on_accept_and_requeue_finish_ra
     let empty_run = Uuid::parse_str(queued["run"]["id"].as_str().unwrap()).unwrap();
     let token = format!("input-token-{}", Uuid::new_v4());
     make_run_running(&f, run, 1, &token).await;
-    let thread: Uuid = sqlx::query_scalar("SELECT thread_id FROM agent_runtime_runs WHERE id=$1")
+    let thread: Uuid = sqlx::query_scalar("SELECT thread_id FROM agent_runs WHERE id=$1")
         .bind(run)
         .fetch_one(&f.owner)
         .await
@@ -1821,7 +1875,7 @@ async fn agent_workspace_inputs_materialize_only_on_accept_and_requeue_finish_ra
     assert_eq!(promoted["status"], "pending");
     assert_eq!(promoted["target_run_id"], run.to_string());
     let old_run: (String, Option<Uuid>) =
-        sqlx::query_as("SELECT status,trigger_input_id FROM agent_runtime_runs WHERE id=$1")
+        sqlx::query_as("SELECT status,trigger_input_id FROM agent_runs WHERE id=$1")
             .bind(empty_run)
             .fetch_one(&f.owner)
             .await
@@ -1905,15 +1959,14 @@ async fn agent_workspace_inputs_materialize_only_on_accept_and_requeue_finish_ra
     assert_eq!(input_status, "queued");
     assert_ne!(target, run);
     assert!(message_id.is_none());
-    let queued_status: String =
-        sqlx::query_scalar("SELECT status FROM agent_runtime_runs WHERE id=$1")
-            .bind(target)
-            .fetch_one(&f.owner)
-            .await
-            .unwrap();
+    let queued_status: String = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id=$1")
+        .bind(target)
+        .fetch_one(&f.owner)
+        .await
+        .unwrap();
     assert_eq!(queued_status, "queued");
     let paused: bool =
-        sqlx::query_scalar("SELECT input_queue_paused FROM agent_runtime_threads WHERE id=$1")
+        sqlx::query_scalar("SELECT input_queue_paused FROM agent_threads WHERE id=$1")
             .bind(thread)
             .fetch_one(&f.owner)
             .await
@@ -1979,13 +2032,13 @@ async fn agent_workspace_input_failures_pause_and_explicitly_resume() {
     )
     .await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
-    let thread: Uuid = sqlx::query_scalar("SELECT thread_id FROM agent_runtime_runs WHERE id=$1")
+    let thread: Uuid = sqlx::query_scalar("SELECT thread_id FROM agent_runs WHERE id=$1")
         .bind(run)
         .fetch_one(&f.owner)
         .await
         .unwrap();
     let paused: bool =
-        sqlx::query_scalar("SELECT input_queue_paused FROM agent_runtime_threads WHERE id=$1")
+        sqlx::query_scalar("SELECT input_queue_paused FROM agent_threads WHERE id=$1")
             .bind(thread)
             .fetch_one(&f.owner)
             .await
@@ -1999,12 +2052,11 @@ async fn agent_workspace_input_failures_pause_and_explicitly_resume() {
             .unwrap();
     assert_eq!(requeued, ("queue".into(), "queued".into()));
     let queued_run = Uuid::parse_str(queued["run"]["id"].as_str().unwrap()).unwrap();
-    let queued_status: String =
-        sqlx::query_scalar("SELECT status FROM agent_runtime_runs WHERE id=$1")
-            .bind(queued_run)
-            .fetch_one(&f.owner)
-            .await
-            .unwrap();
+    let queued_status: String = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id=$1")
+        .bind(queued_run)
+        .fetch_one(&f.owner)
+        .await
+        .unwrap();
     assert_eq!(queued_status, "queued");
     let (status, bytes) = call_public(
         &f.app,
@@ -2016,7 +2068,7 @@ async fn agent_workspace_input_failures_pause_and_explicitly_resume() {
     .await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
     let paused: bool =
-        sqlx::query_scalar("SELECT input_queue_paused FROM agent_runtime_threads WHERE id=$1")
+        sqlx::query_scalar("SELECT input_queue_paused FROM agent_threads WHERE id=$1")
             .bind(thread)
             .fetch_one(&f.owner)
             .await
@@ -2074,8 +2126,8 @@ async fn agent_workspace_input_failures_pause_and_explicitly_resume() {
     .await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
     let resumed: (String, bool) = sqlx::query_as(
-        "SELECT r.status,t.input_queue_paused FROM agent_runtime_runs r
-         JOIN agent_runtime_threads t ON t.id=r.thread_id WHERE r.id=$1",
+        "SELECT r.status,t.input_queue_paused FROM agent_runs r
+         JOIN agent_threads t ON t.id=r.thread_id WHERE r.id=$1",
     )
     .bind(run2)
     .fetch_one(&f.owner)
@@ -2124,7 +2176,7 @@ async fn runtime_manager_tool_gateway_checks_toolbox_and_is_idempotent() {
         "policy": {"read_only": true, "requires_approval": false, "max_calls": null},
         "config": null
     }));
-    sqlx::query("UPDATE agent_runtime_runs SET spec=$1 WHERE id=$2")
+    sqlx::query("UPDATE agent_runs SET spec=$1 WHERE id=$2")
         .bind(run_spec)
         .bind(run)
         .execute(&f.owner)
@@ -2141,7 +2193,7 @@ async fn runtime_manager_tool_gateway_checks_toolbox_and_is_idempotent() {
     assert_eq!(response["success"], true);
     assert!(response["content"].as_str().unwrap().contains("hi"));
     let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM agent_runtime_tool_calls WHERE run_id=$1 AND call_id='echo-1'",
+        "SELECT count(*) FROM tool_receipts WHERE run_id=$1 AND call_id='echo-1'",
     )
     .bind(run)
     .fetch_one(&f.owner)
@@ -2153,7 +2205,7 @@ async fn runtime_manager_tool_gateway_checks_toolbox_and_is_idempotent() {
     assert_eq!(status, 200);
     assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), response);
     let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM agent_runtime_tool_calls WHERE run_id=$1 AND call_id='echo-1'",
+        "SELECT count(*) FROM tool_receipts WHERE run_id=$1 AND call_id='echo-1'",
     )
     .bind(run)
     .fetch_one(&f.owner)
@@ -2217,16 +2269,19 @@ async fn runtime_manager_platform_read_tools_use_workspace_project_context() {
     .await
     .unwrap();
     let model = insert_mock_model(&f).await;
+    let binding = insert_chat_binding(&f).await;
     let session = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO agent_workspace_sessions(id,tenant_id,workspace_id,title,model_id,created_by)
-         VALUES($1,$2,$3,'新会话',$4,$5)",
+        "INSERT INTO agent_workspace_sessions(id,tenant_id,workspace_id,title,model_id,created_by,binding_id,binding_revision)
+         VALUES($1,$2,$3,'新会话',$4,$5,$6,$7)",
     )
     .bind(session)
     .bind(f.tenant)
     .bind(root)
     .bind(model)
     .bind(f.member)
+    .bind(binding)
+    .bind(1)
     .execute(&f.owner)
     .await
     .unwrap();
@@ -2255,32 +2310,21 @@ async fn runtime_manager_platform_read_tools_use_workspace_project_context() {
     .execute(&f.owner)
     .await
     .unwrap();
-    let document = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO documents(id,tenant_id,knowledge_base_id,name,content,created_by)
-         VALUES($1,$2,$3,'运行时文档','运行时知识检索命中',$4)",
+    let cookie = login_seed(&f.app).await;
+    let (status, bytes) = call_public(
+        &f.app,
+        Some(&cookie),
+        "POST",
+        &format!("knowledge-bases/{base}/documents"),
+        Some(json!({"name":"运行时文档","path":"runtime/guide.md","content":"运行时知识检索命中"})),
     )
-    .bind(document)
-    .bind(f.tenant)
-    .bind(base)
-    .bind(f.member)
-    .execute(&f.owner)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO chunks(tenant_id,document_id,document_version,position,content)
-         VALUES($1,$2,1,0,'运行时知识检索命中')",
-    )
-    .bind(f.tenant)
-    .bind(document)
-    .execute(&f.owner)
-    .await
-    .unwrap();
+    .await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
 
     let token = format!("platform-token-{}", Uuid::new_v4());
     let (run, thread) = insert_run(&f, model, &token).await;
     sqlx::query(
-        "UPDATE agent_runtime_threads SET origin_kind='workspace_session',origin_id=$1 WHERE id=$2",
+        "UPDATE agent_threads SET origin_kind='workspace_session',origin_id=$1 WHERE id=$2",
     )
     .bind(session)
     .bind(thread)
@@ -2288,15 +2332,16 @@ async fn runtime_manager_platform_read_tools_use_workspace_project_context() {
     .await
     .unwrap();
     let mut run_spec = spec(model);
-    for name in ["read_record", "search_knowledge"] {
+    for name in ["read_record", "grop_knowledge"] {
         run_spec["toolbox"].as_array_mut().unwrap().push(json!({
             "name": name, "location": "manager",
             "policy": {"read_only": true, "requires_approval": false, "max_calls": null},
             "config": null
         }));
     }
-    sqlx::query("UPDATE agent_runtime_runs SET spec=$1 WHERE id=$2")
+    sqlx::query("UPDATE agent_runs SET spec=$1,input_versions=$2 WHERE id=$3")
         .bind(&run_spec)
+        .bind(json!({"knowledge_base_ids":[base]}))
         .bind(run)
         .execute(&f.owner)
         .await
@@ -2323,8 +2368,8 @@ async fn runtime_manager_platform_read_tools_use_workspace_project_context() {
         Some(&token),
         &path,
         json!({
-            "protocol_version":1,"attempt":1,"call_id":"search-knowledge-1","name":"search_knowledge",
-            "arguments":{"query":"运行时知识"},"step_no":1
+            "protocol_version":1,"attempt":1,"call_id":"search-knowledge-1","name":"grop_knowledge",
+            "arguments":{"knowledge_base_id":base,"query":"运行时知识"},"step_no":1
         }),
     )
     .await;
@@ -2379,16 +2424,19 @@ async fn runtime_standalone_workspace_uses_container_snapshot_and_commit() {
     .await
     .unwrap();
     let model = insert_mock_model(&f).await;
+    let binding = insert_chat_binding(&f).await;
     let session = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO agent_workspace_sessions(id,tenant_id,workspace_id,title,model_id,created_by)
-         VALUES($1,$2,$3,'独立工作空间会话',$4,$5)",
+        "INSERT INTO agent_workspace_sessions(id,tenant_id,workspace_id,title,model_id,created_by,binding_id,binding_revision)
+         VALUES($1,$2,$3,'独立工作空间会话',$4,$5,$6,$7)",
     )
     .bind(session)
     .bind(f.tenant)
     .bind(workspace)
     .bind(model)
     .bind(f.member)
+    .bind(binding)
+    .bind(1)
     .execute(&f.owner)
     .await
     .unwrap();
@@ -2408,7 +2456,7 @@ async fn runtime_standalone_workspace_uses_container_snapshot_and_commit() {
     let sent: Value = serde_json::from_slice(&bytes).unwrap();
     let run = Uuid::parse_str(sent["run"]["id"].as_str().unwrap()).unwrap();
     let (thread, spec): (Uuid, Value) =
-        sqlx::query_as("SELECT thread_id,spec FROM agent_runtime_runs WHERE id=$1")
+        sqlx::query_as("SELECT thread_id,spec FROM agent_runs WHERE id=$1")
             .bind(run)
             .fetch_one(&f.owner)
             .await
@@ -2443,7 +2491,7 @@ async fn runtime_standalone_workspace_uses_container_snapshot_and_commit() {
     // container-facing commit endpoint can be exercised without Docker.
     let token = format!("standalone-token-{}", Uuid::new_v4());
     sqlx::query(
-        "INSERT INTO agent_runtime_attempts(tenant_id,run_id,attempt_no,token_hash,ack_seq,state,
+        "INSERT INTO agent_attempts(tenant_id,run_id,attempt_no,token_hash,ack_seq,state,
            lease_expires_at,heartbeat_at)
          VALUES($1,$2,1,$3,0,'running',now()+interval '10 minutes',now())",
     )
@@ -2453,13 +2501,11 @@ async fn runtime_standalone_workspace_uses_container_snapshot_and_commit() {
     .execute(&f.owner)
     .await
     .unwrap();
-    sqlx::query(
-        "UPDATE agent_runtime_runs SET status='running',attempt=1,started_at=now() WHERE id=$1",
-    )
-    .bind(run)
-    .execute(&f.owner)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE agent_runs SET status='running',attempt=1,started_at=now() WHERE id=$1")
+        .bind(run)
+        .execute(&f.owner)
+        .await
+        .unwrap();
 
     let path = format!("/internal/agent-runtime/v1/runs/{run}/workspace/commit");
     let create_id = Uuid::new_v4();
@@ -2583,16 +2629,19 @@ async fn runtime_standalone_workspace_snapshot_runs_in_container() {
     .await
     .unwrap();
     let model = insert_mock_model(&f).await;
+    let binding = insert_chat_binding(&f).await;
     let session = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO agent_workspace_sessions(id,tenant_id,workspace_id,title,model_id,created_by)
-         VALUES($1,$2,$3,'独立容器会话',$4,$5)",
+        "INSERT INTO agent_workspace_sessions(id,tenant_id,workspace_id,title,model_id,created_by,binding_id,binding_revision)
+         VALUES($1,$2,$3,'独立容器会话',$4,$5,$6,$7)",
     )
     .bind(session)
     .bind(f.tenant)
     .bind(workspace)
     .bind(model)
     .bind(f.member)
+    .bind(binding)
+    .bind(1)
     .execute(&f.owner)
     .await
     .unwrap();
@@ -2637,7 +2686,7 @@ async fn runtime_standalone_workspace_snapshot_runs_in_container() {
     assert_eq!(status, 202, "{}", String::from_utf8_lossy(&bytes));
     let sent: Value = serde_json::from_slice(&bytes).unwrap();
     let run = Uuid::parse_str(sent["run"]["id"].as_str().unwrap()).unwrap();
-    let thread: Uuid = sqlx::query_scalar("SELECT thread_id FROM agent_runtime_runs WHERE id=$1")
+    let thread: Uuid = sqlx::query_scalar("SELECT thread_id FROM agent_runs WHERE id=$1")
         .bind(run)
         .fetch_one(&f.owner)
         .await
@@ -2649,7 +2698,7 @@ async fn runtime_standalone_workspace_snapshot_runs_in_container() {
         nexora::worker::tick_tenant_with_git_root(&pool, f.tenant, &git_root)
             .await
             .unwrap();
-        state = sqlx::query_scalar("SELECT status FROM agent_runtime_runs WHERE id=$1")
+        state = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id=$1")
             .bind(run)
             .fetch_one(&f.owner)
             .await
@@ -2664,7 +2713,7 @@ async fn runtime_standalone_workspace_snapshot_runs_in_container() {
         }
     }
     let error: Option<String> = sqlx::query_scalar(
-        "SELECT error_code || ': ' || COALESCE(error_message,'') FROM agent_runtime_runs WHERE id=$1",
+        "SELECT error_code || ': ' || COALESCE(error_message,'') FROM agent_runs WHERE id=$1",
     )
     .bind(run)
     .fetch_one(&f.owner)
@@ -2703,7 +2752,7 @@ async fn runtime_standalone_workspace_snapshot_runs_in_container() {
         "hello from host"
     );
     let leftover: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM agent_runtime_attempts WHERE run_id=$1 AND container_id IS NOT NULL",
+        "SELECT count(*) FROM agent_attempts WHERE run_id=$1 AND container_id IS NOT NULL",
     )
     .bind(run)
     .fetch_one(&f.owner)
@@ -2712,7 +2761,7 @@ async fn runtime_standalone_workspace_snapshot_runs_in_container() {
     assert_eq!(leftover, 1);
 
     let container_id: String = sqlx::query_scalar(
-        "SELECT container_id FROM agent_runtime_attempts WHERE run_id=$1 AND container_id IS NOT NULL",
+        "SELECT container_id FROM agent_attempts WHERE run_id=$1 AND container_id IS NOT NULL",
     )
     .bind(run)
     .fetch_one(&f.owner)
@@ -2764,7 +2813,7 @@ async fn runtime_standalone_workspace_snapshot_runs_in_container() {
         nexora::worker::tick_tenant_with_git_root(&pool, f.tenant, &git_root)
             .await
             .unwrap();
-        state2 = sqlx::query_scalar("SELECT status FROM agent_runtime_runs WHERE id=$1")
+        state2 = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id=$1")
             .bind(run2)
             .fetch_one(&f.owner)
             .await
@@ -2780,7 +2829,7 @@ async fn runtime_standalone_workspace_snapshot_runs_in_container() {
     }
     assert_eq!(state2, "completed", "second run did not complete");
     let container2: String = sqlx::query_scalar(
-        "SELECT container_id FROM agent_runtime_attempts WHERE run_id=$1 AND container_id IS NOT NULL",
+        "SELECT container_id FROM agent_attempts WHERE run_id=$1 AND container_id IS NOT NULL",
     )
     .bind(run2)
     .fetch_one(&f.owner)
@@ -2791,12 +2840,11 @@ async fn runtime_standalone_workspace_snapshot_runs_in_container() {
         "second run must reuse the warm container"
     );
     assert!(!stale.exists(), "warm slot must be reset before reuse");
-    let uses: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM agent_runtime_attempts WHERE container_id=$1")
-            .bind(&container_id)
-            .fetch_one(&f.owner)
-            .await
-            .unwrap();
+    let uses: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_attempts WHERE container_id=$1")
+        .bind(&container_id)
+        .fetch_one(&f.owner)
+        .await
+        .unwrap();
     assert_eq!(uses, 2, "one warm container should serve both runs");
 
     // Expire the idle lease and let the worker sweep it.
@@ -2941,13 +2989,13 @@ async fn runtime_scheduler_materializes_one_queued_input_and_pauses_on_interrupt
     let run3 = Uuid::parse_str(third["run"]["id"].as_str().unwrap()).unwrap();
     let input2 = Uuid::parse_str(second["input"]["id"].as_str().unwrap()).unwrap();
     let input3 = Uuid::parse_str(third["input"]["id"].as_str().unwrap()).unwrap();
-    let thread: Uuid = sqlx::query_scalar("SELECT thread_id FROM agent_runtime_runs WHERE id=$1")
+    let thread: Uuid = sqlx::query_scalar("SELECT thread_id FROM agent_runs WHERE id=$1")
         .bind(run2)
         .fetch_one(&f.owner)
         .await
         .unwrap();
     sqlx::query(
-        "UPDATE agent_runtime_runs SET status='cancelled',finished_at=now()
+        "UPDATE agent_runs SET status='cancelled',finished_at=now()
          WHERE tenant_id=$1 AND status IN ('queued','starting','running') AND id<>$2 AND id<>$3",
     )
     .bind(f.tenant)
@@ -2987,7 +3035,7 @@ async fn runtime_scheduler_materializes_one_queued_input_and_pauses_on_interrupt
         ("NEXORA_AGENT_LOG_ROOT", log_root.into_os_string()),
     ]);
 
-    sqlx::query("UPDATE agent_runtime_threads SET input_queue_paused=true WHERE id=$1")
+    sqlx::query("UPDATE agent_threads SET input_queue_paused=true WHERE id=$1")
         .bind(thread)
         .execute(&f.owner)
         .await
@@ -2995,14 +3043,13 @@ async fn runtime_scheduler_materializes_one_queued_input_and_pauses_on_interrupt
     nexora::worker::tick_tenant_with_git_root(&f.pool, f.tenant, &git_root)
         .await
         .unwrap();
-    let paused_states: Vec<String> = sqlx::query_scalar(
-        "SELECT status FROM agent_runtime_runs WHERE id IN ($1,$2) ORDER BY created_at",
-    )
-    .bind(run2)
-    .bind(run3)
-    .fetch_all(&f.owner)
-    .await
-    .unwrap();
+    let paused_states: Vec<String> =
+        sqlx::query_scalar("SELECT status FROM agent_runs WHERE id IN ($1,$2) ORDER BY created_at")
+            .bind(run2)
+            .bind(run3)
+            .fetch_all(&f.owner)
+            .await
+            .unwrap();
     assert_eq!(paused_states, vec!["queued", "queued"]);
 
     let (status, bytes) = call_public(
@@ -3020,17 +3067,16 @@ async fn runtime_scheduler_materializes_one_queued_input_and_pauses_on_interrupt
     );
     left.unwrap();
     right.unwrap();
-    let states: Vec<String> = sqlx::query_scalar(
-        "SELECT status FROM agent_runtime_runs WHERE id IN ($1,$2) ORDER BY created_at",
-    )
-    .bind(run2)
-    .bind(run3)
-    .fetch_all(&f.owner)
-    .await
-    .unwrap();
+    let states: Vec<String> =
+        sqlx::query_scalar("SELECT status FROM agent_runs WHERE id IN ($1,$2) ORDER BY created_at")
+            .bind(run2)
+            .bind(run3)
+            .fetch_all(&f.owner)
+            .await
+            .unwrap();
     assert_eq!(states, vec!["running", "queued"]);
     let executing: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM agent_runtime_runs WHERE thread_id=$1 AND status IN ('starting','running')",
+        "SELECT count(*) FROM agent_runs WHERE thread_id=$1 AND status IN ('starting','running')",
     )
     .bind(thread)
     .fetch_one(&f.owner)
@@ -3046,7 +3092,7 @@ async fn runtime_scheduler_materializes_one_queued_input_and_pauses_on_interrupt
     assert_eq!(delivered.0, "delivered");
     assert!(delivered.1.is_some());
     let trigger: Option<Uuid> =
-        sqlx::query_scalar("SELECT trigger_message_id FROM agent_runtime_runs WHERE id=$1")
+        sqlx::query_scalar("SELECT trigger_message_id FROM agent_runs WHERE id=$1")
             .bind(run2)
             .fetch_one(&f.owner)
             .await
@@ -3069,7 +3115,7 @@ async fn runtime_scheduler_materializes_one_queued_input_and_pauses_on_interrupt
     assert_eq!(future_message, 0);
 
     sqlx::query(
-        "UPDATE agent_runtime_attempts SET lease_expires_at=now()-interval '1 minute'
+        "UPDATE agent_attempts SET lease_expires_at=now()-interval '1 minute'
          WHERE run_id=$1 AND attempt_no=1",
     )
     .bind(run2)
@@ -3080,8 +3126,8 @@ async fn runtime_scheduler_materializes_one_queued_input_and_pauses_on_interrupt
         .await
         .unwrap();
     let interrupted: (String, bool) = sqlx::query_as(
-        "SELECT r.status,t.input_queue_paused FROM agent_runtime_runs r
-         JOIN agent_runtime_threads t ON t.id=r.thread_id WHERE r.id=$1",
+        "SELECT r.status,t.input_queue_paused FROM agent_runs r
+         JOIN agent_threads t ON t.id=r.thread_id WHERE r.id=$1",
     )
     .bind(run2)
     .fetch_one(&f.owner)
@@ -3089,12 +3135,11 @@ async fn runtime_scheduler_materializes_one_queued_input_and_pauses_on_interrupt
     .unwrap();
     assert_eq!(interrupted.0, "interrupted");
     assert!(interrupted.1);
-    let third_status: String =
-        sqlx::query_scalar("SELECT status FROM agent_runtime_runs WHERE id=$1")
-            .bind(run3)
-            .fetch_one(&f.owner)
-            .await
-            .unwrap();
+    let third_status: String = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id=$1")
+        .bind(run3)
+        .fetch_one(&f.owner)
+        .await
+        .unwrap();
     assert_eq!(third_status, "queued", "interruption pauses later inputs");
 
     let (status, bytes) = call_public(
@@ -3110,8 +3155,8 @@ async fn runtime_scheduler_materializes_one_queued_input_and_pauses_on_interrupt
         .await
         .unwrap();
     let resumed: (String, i32, bool) = sqlx::query_as(
-        "SELECT r.status,r.attempt,t.input_queue_paused FROM agent_runtime_runs r
-         JOIN agent_runtime_threads t ON t.id=r.thread_id WHERE r.id=$1",
+        "SELECT r.status,r.attempt,t.input_queue_paused FROM agent_runs r
+         JOIN agent_threads t ON t.id=r.thread_id WHERE r.id=$1",
     )
     .bind(run2)
     .fetch_one(&f.owner)
@@ -3150,17 +3195,17 @@ async fn runtime_manager_injects_run_scoped_mcp_token_when_starting_container() 
         "required": false,
         "startup_timeout_ms": null,
         "tool_timeout_ms": null,
-        "enabled_tools": ["read_record", "search_knowledge"],
+        "enabled_tools": ["read_record", "grop_knowledge"],
         "disabled_tools": []
     }]);
-    sqlx::query("UPDATE agent_runtime_runs SET spec=$1 WHERE id=$2")
+    sqlx::query("UPDATE agent_runs SET spec=$1 WHERE id=$2")
         .bind(&run_spec)
         .bind(run)
         .execute(&f.owner)
         .await
         .unwrap();
     sqlx::query(
-        "UPDATE agent_runtime_runs SET status='cancelled',finished_at=now()
+        "UPDATE agent_runs SET status='cancelled',finished_at=now()
          WHERE tenant_id=$1 AND status IN ('queued','starting','running') AND id<>$2",
     )
     .bind(f.tenant)
@@ -3209,7 +3254,7 @@ async fn runtime_manager_injects_run_scoped_mcp_token_when_starting_container() 
         .await
         .unwrap();
 
-    let state: String = sqlx::query_scalar("SELECT status FROM agent_runtime_runs WHERE id=$1")
+    let state: String = sqlx::query_scalar("SELECT status FROM agent_runs WHERE id=$1")
         .bind(run)
         .fetch_one(&f.owner)
         .await
@@ -3236,7 +3281,7 @@ async fn runtime_manager_injects_run_scoped_mcp_token_when_starting_container() 
     assert!(expires_at.is_some());
     assert!(revoked_at.is_none());
     assert_eq!(allowed_tools.len(), 2);
-    for expected in ["read_record", "search_knowledge"] {
+    for expected in ["read_record", "grop_knowledge"] {
         assert!(allowed_tools.contains(&expected.to_string()));
     }
 
@@ -3272,7 +3317,7 @@ async fn runtime_manager_injects_run_scoped_mcp_token_when_starting_container() 
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    for expected in ["read_record", "search_knowledge"] {
+    for expected in ["read_record", "grop_knowledge"] {
         assert!(names.contains(&expected), "missing {expected}");
     }
     assert!(!names.contains(&"read_repository_file"));
@@ -3290,7 +3335,7 @@ async fn runtime_manager_injects_run_scoped_mcp_token_when_starting_container() 
 
     // Reaping an expired attempt revokes its runtime MCP token immediately.
     sqlx::query(
-        "UPDATE agent_runtime_attempts SET lease_expires_at=now()-interval '1 minute'
+        "UPDATE agent_attempts SET lease_expires_at=now()-interval '1 minute'
          WHERE run_id=$1 AND attempt_no=1",
     )
     .bind(run)

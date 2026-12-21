@@ -104,64 +104,100 @@ async fn knowledge_bases_documents_versions_and_retrieval() {
     .await;
     assert!(documents.as_array().unwrap().is_empty());
 
+    let original = "# 物料手册\n活动物料包括展台、海报和礼品。\n展台需要提前两天到场。";
     let uploaded = call(
         &app,
         &admin,
         "POST",
         &format!("knowledge-bases/{base_id}/documents"),
-        json!({"name":"物料手册","content_type":"text/plain",
-            "content":"活动物料包括展台、海报和礼品。\n展台需要提前两天到场。"}),
+        json!({"name":"物料手册","path":"guides/materials.md","content":original}),
         200,
     )
     .await
     .1;
     assert_eq!(uploaded["version"], 1);
-    assert!(uploaded["chunk_count"].as_i64().unwrap() >= 1);
+    assert_eq!(uploaded["path"], "guides/materials.md");
+    assert_eq!(uploaded["line_count"], 3);
     let document_id = uploaded["document_id"].as_str().unwrap().to_string();
+    call(
+        &app,
+        &admin,
+        "POST",
+        &format!("knowledge-bases/{base_id}/documents"),
+        json!({"name":"搭建指南","path":"guides/setup.md","content":"# 搭建\n展台搭建参考物料手册。"}),
+        200,
+    )
+    .await;
     let documents = get(
         &app,
         &admin,
         &format!("knowledge-bases/{base_id}/documents"),
     )
     .await;
-    assert_eq!(documents.as_array().unwrap().len(), 1);
-    assert_eq!(documents[0]["name"], "物料手册");
+    assert_eq!(documents.as_array().unwrap().len(), 2);
+    assert_eq!(documents[0]["path"], "guides/materials.md");
     assert_eq!(documents[0]["status"], "indexed");
-    assert!(documents[0]["chunk_count"].as_i64().unwrap() >= 1);
+    assert_eq!(documents[0]["line_count"], 3);
 
     let hits = call(
         &app,
         &admin,
         "POST",
         &format!("knowledge-bases/{base_id}/query"),
-        json!({"query":"展台"}),
+        json!({"query":"展台","context_lines":1}),
         200,
     )
     .await
     .1;
-    assert_eq!(hits["hits"].as_array().unwrap().len(), 1);
-    assert_eq!(hits["hits"][0]["document_name"], "物料手册");
-    assert_eq!(hits["hits"][0]["document_version"], 1);
+    let hit_rows = hits["hits"].as_array().unwrap();
+    assert_eq!(hit_rows.len(), 3);
     assert!(
-        hits["hits"][0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("展台")
+        hit_rows
+            .iter()
+            .any(|hit| hit["path"] == "guides/materials.md")
     );
-    assert!(hits["hits"][0]["position"].as_i64().unwrap() >= 0);
+    assert!(hit_rows.iter().any(|hit| hit["path"] == "guides/setup.md"));
+    assert!(
+        hit_rows
+            .iter()
+            .all(|hit| hit["line"].as_i64().unwrap() >= 2)
+    );
+    assert_eq!(hits["hits"][0]["document_version"], 1);
+    let content = get(
+        &app,
+        &admin,
+        &format!(
+            "knowledge-bases/{base_id}/documents/{document_id}/content?start_line=2&end_line=2"
+        ),
+    )
+    .await;
+    assert_eq!(content["content"], "活动物料包括展台、海报和礼品。");
+    assert_eq!(content["sha256"], uploaded["sha256"]);
 
-    // A new version replaces the retrievable content but keeps the old version snapshot.
+    // Updates use CAS and every historical body remains an immutable file.
     let versioned = call(
         &app,
         &admin,
         "POST",
         &format!("knowledge-bases/{base_id}/documents/{document_id}/versions"),
-        json!({"content":"新版物料手册：展台、灯光和宣传品。"}),
+        json!({"expected_version":1,"content":"新版物料手册：展台、灯光和宣传品。","change_summary":"更新物料"}),
         200,
     )
     .await
     .1;
     assert_eq!(versioned["version"], 2);
+    let conflict = call(
+        &app,
+        &admin,
+        "POST",
+        &format!("knowledge-bases/{base_id}/documents/{document_id}/versions"),
+        json!({"expected_version":1,"content":"过期写入不能覆盖"}),
+        409,
+    )
+    .await
+    .1;
+    assert_eq!(conflict["code"], "version_conflict");
+    assert_eq!(conflict["current_version"], 2);
     let versions = get(
         &app,
         &admin,
@@ -170,7 +206,16 @@ async fn knowledge_bases_documents_versions_and_retrieval() {
     .await;
     assert_eq!(versions.as_array().unwrap().len(), 2);
     assert_eq!(versions[0]["version"], 2);
-    assert_eq!(versions[1]["version"], 1);
+    assert_eq!(versions[0]["change_summary"], "更新物料");
+    assert!(versions[0].get("content").is_none());
+    let old_content = get(
+        &app,
+        &admin,
+        &format!("knowledge-bases/{base_id}/documents/{document_id}/content?version=1"),
+    )
+    .await;
+    assert_eq!(old_content["content"], original);
+    assert_eq!(old_content["current_version"], 2);
     let hits = call(
         &app,
         &admin,
@@ -194,63 +239,46 @@ async fn knowledge_bases_documents_versions_and_retrieval() {
     .1;
     assert!(old_hits["hits"].as_array().unwrap().is_empty());
 
-    // A failed document can rebuild its current-version index independently.
     let document_uuid = Uuid::parse_str(&document_id).unwrap();
-    sqlx::query("UPDATE documents SET status='failed' WHERE id=$1")
-        .bind(document_uuid)
-        .execute(&owner)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM chunks WHERE document_id=$1 AND document_version=2")
-        .bind(document_uuid)
-        .execute(&owner)
-        .await
-        .unwrap();
-    let documents = get(
-        &app,
-        &admin,
-        &format!("knowledge-bases/{base_id}/documents"),
+    let storage_key: String = sqlx::query_scalar(
+        "SELECT storage_key FROM document_versions WHERE document_id=$1 AND version=1",
     )
-    .await;
-    let failed = documents
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|document| document["id"] == document_id.as_str())
-        .unwrap();
-    assert_eq!(failed["status"], "failed");
-    assert_eq!(failed["chunk_count"], 0);
-    let reindexed = call(
+    .bind(document_uuid)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    let root = std::env::var("NEXORA_KNOWLEDGE_ROOT").unwrap_or_else(|_| "./data/knowledge".into());
+    assert_eq!(
+        std::fs::read_to_string(std::path::Path::new(&root).join(storage_key)).unwrap(),
+        original
+    );
+    let legacy_storage: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM information_schema.columns
+           WHERE table_name='documents' AND column_name='content')
+         OR EXISTS(SELECT FROM information_schema.tables WHERE table_name='chunks')",
+    )
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert!(!legacy_storage);
+    call(
         &app,
         &admin,
         "POST",
-        &format!("knowledge-bases/{base_id}/documents/{document_id}/reindex"),
-        Value::Null,
-        200,
-    )
-    .await
-    .1;
-    assert_eq!(reindexed["version"], 2);
-    assert!(reindexed["chunk_count"].as_i64().unwrap() >= 1);
-    let documents = get(
-        &app,
-        &admin,
         &format!("knowledge-bases/{base_id}/documents"),
+        json!({"name":"重复路径","path":"guides/materials.md","content":"不能重复"}),
+        409,
     )
     .await;
-    assert_eq!(documents[0]["status"], "indexed");
-    assert!(documents[0]["chunk_count"].as_i64().unwrap() >= 1);
-    let hits = call(
+    call(
         &app,
         &admin,
         "POST",
-        &format!("knowledge-bases/{base_id}/query"),
-        json!({"query":"灯光"}),
-        200,
+        &format!("knowledge-bases/{base_id}/documents"),
+        json!({"name":"非法路径","path":"../outside.md","content":"不能写入"}),
+        422,
     )
-    .await
-    .1;
-    assert_eq!(hits["hits"].as_array().unwrap().len(), 1);
+    .await;
 
     // Project-scoped knowledge bases are listed with the project and accept documents.
     let templates = get(&app, &admin, "templates").await;

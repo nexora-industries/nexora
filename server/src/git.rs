@@ -837,9 +837,9 @@ pub(crate) async fn resolve_access(
         }
         let active: bool = sqlx::query_scalar(
             "SELECT EXISTS(
-               SELECT 1 FROM agent_runtime_runs r
-               JOIN agent_runtime_attempts a ON a.run_id=r.id AND a.attempt_no=$2
-               JOIN agent_runtime_threads th ON th.id=r.thread_id
+               SELECT 1 FROM agent_runs r
+               JOIN agent_attempts a ON a.run_id=r.id AND a.attempt_no=$2
+               JOIN agent_threads th ON th.id=r.thread_id
                WHERE r.id=$1 AND r.status='running' AND NOT r.cancel_requested
                  AND r.attempt=$2 AND a.state IN ('starting','running')
                  AND (a.lease_expires_at IS NULL OR a.lease_expires_at>now())

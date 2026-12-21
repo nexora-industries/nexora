@@ -24,6 +24,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json","rust
 russh = "0.66"
 rand = { version = "0.10", features = ["thread_rng"] }
 serde_yaml = "0.9"
+regex = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "ansi", "chrono"] }
 tracing-appender = "0.2"

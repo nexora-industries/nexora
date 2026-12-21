@@ -89,12 +89,19 @@ async fn idempotent_existing(
     delegation_by_id(tx, id).await.map(Some)
 }
 
-#[derive(Serialize, ToSchema, FromRow)]
+#[derive(Serialize, ToSchema, FromRow, Clone)]
 struct DelegationAgentOption {
     id: Uuid,
     name: String,
     description: String,
     version: i32,
+    binding_id: Uuid,
+    binding_revision: i32,
+    runnable: bool,
+    required: Vec<String>,
+    effective: Vec<String>,
+    missing: Vec<String>,
+    blockers: Vec<super::agent_access::AccessBlocker>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -103,6 +110,7 @@ struct DelegationOptions {
     completion_action: String,
     task_version: i32,
     record_revision: i32,
+    required_capabilities: Vec<String>,
     agents: Vec<DelegationAgentOption>,
 }
 
@@ -132,26 +140,73 @@ async fn delegation_options(
         a.admin,
     )
     .await?;
-    let agents = sqlx::query_as(
-        "SELECT a.id,a.name,a.description,a.version FROM agents a
-         JOIN project_agents pa ON pa.agent_id=a.id AND pa.project_id=$1 AND pa.enabled
-         WHERE a.active AND a.owner_membership_id IS NULL ORDER BY a.name,a.id",
+    // 候选来自项目授权（purpose=delegation），并汇报与真实执行同一来源的
+    // 能力解释与阻塞原因；不再从 project_agents 推导可用性。
+    let views = super::agent_access::list_scope(
+        &mut a.tx,
+        super::agent_access::Scope::Project(project_id),
+        Some("delegation"),
     )
-    .bind(project_id)
-    .fetch_all(&mut *a.tx)
     .await?;
+    let member = a.member;
+    let role = loaded.role.clone();
+    let mut agents = Vec::new();
+    for view in &views {
+        if !super::agent_access::audience_allows(&view.audience, &role, member) {
+            continue;
+        }
+        let missing: Vec<String> = context
+            .required_capabilities
+            .iter()
+            .filter(|capability| !view.effective.contains(capability))
+            .cloned()
+            .collect();
+        let mut blockers = view.blockers.clone();
+        for capability in &missing {
+            blockers.push(super::agent_access::AccessBlocker {
+                code: "delegation_capability_missing".into(),
+                message: "本次任务需要这项能力".into(),
+                capability: Some(capability.clone()),
+                resource_slot: None,
+                remedy: Some("request_resource_grant".into()),
+            });
+        }
+        agents.push(DelegationAgentOption {
+            id: view.agent_id,
+            name: view.agent_name.clone(),
+            description: view.agent_description.clone(),
+            version: view.agent_version.unwrap_or(0),
+            binding_id: view.id,
+            binding_revision: view.current_revision,
+            runnable: view.runnable && missing.is_empty(),
+            required: context.required_capabilities.clone(),
+            effective: view.effective.clone(),
+            missing,
+            blockers,
+        });
+    }
+    let can_delegate = agents.iter().any(|agent| agent.runnable);
     Ok(Json(DelegationOptions {
-        can_delegate: true,
+        can_delegate,
         completion_action: context.completion_action,
         task_version: context.task_version,
         record_revision: context.record_revision,
+        required_capabilities: context.required_capabilities,
         agents,
     }))
 }
 
 #[derive(Deserialize, Serialize, ToSchema)]
 struct DelegationInput {
-    agent_id: Uuid,
+    /// 旧入口的智能体标识；由服务端解析为当前项目授权。
+    #[serde(default)]
+    agent_id: Option<Uuid>,
+    /// 明确选择项目授权；与 agent_id 至少提供一个。
+    #[serde(default)]
+    binding_id: Option<Uuid>,
+    /// 预览时的授权修订，提交时再次核对。
+    #[serde(default)]
+    expected_binding_revision: Option<i32>,
     record_id: Uuid,
     expected_task_version: i32,
     expected_record_revision: i32,
@@ -311,18 +366,149 @@ async fn delegation_create(
             ));
         }
     }
-    let agent: Option<(String, Value, i32)> = sqlx::query_as(
-        "SELECT a.name,a.draft,a.version FROM agents a
-         JOIN project_agents pa ON pa.agent_id=a.id AND pa.project_id=$2 AND pa.enabled
-         WHERE a.id=$1 AND a.active AND a.owner_membership_id IS NULL",
+    // 以项目授权（binding）为准解析本次委托的智能体、版本与可用能力。
+    let requested_binding: Option<Uuid> = match input.binding_id {
+        Some(binding) => Some(binding),
+        None => match input.agent_id {
+            Some(agent) => {
+                sqlx::query_scalar(
+                    "SELECT id FROM agent_bindings
+                     WHERE tenant_id=current_tenant() AND scope_kind='project'
+                       AND project_id=$1 AND agent_id=$2",
+                )
+                .bind(project_id)
+                .bind(agent)
+                .fetch_optional(&mut *a.tx)
+                .await?
+            }
+            None => None,
+        },
+    };
+    let Some(binding_id) = requested_binding else {
+        return Err(Error::detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "agent_not_authorized",
+            "该智能体尚未在当前项目获得可委托的授权",
+            json!({
+                "blockers":[{"code":"binding_missing","remedy":"assign_agent_binding"}],
+                "allowed_actions":["configure_agent_binding"]
+            }),
+        ));
+    };
+    let binding: Option<(String, i32, Uuid)> = sqlx::query_as(
+        "SELECT status,current_revision,agent_id FROM agent_bindings
+         WHERE id=$1 AND project_id=$2 AND scope_kind='project'
+           AND tenant_id=current_tenant()",
     )
-    .bind(input.agent_id)
+    .bind(binding_id)
     .bind(project_id)
     .fetch_optional(&mut *a.tx)
     .await?;
-    let Some((agent_name, draft, agent_version)) = agent else {
-        return Err(Error::invalid("智能体不存在、已停用或未在当前项目启用"));
+    let Some((binding_status, binding_revision, agent_id)) = binding else {
+        return Err(Error::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "项目授权不存在",
+        ));
     };
+    if binding_status != "active" {
+        return Err(Error::detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "delegation_not_runnable",
+            "项目授权当前不能用于新的委托",
+            json!({"blockers":[{"code":format!("binding_{binding_status}"),"remedy":"resume_binding"}],
+                   "binding_id":binding_id,"binding_revision":binding_revision}),
+        ));
+    }
+    if let Some(expected) = input.expected_binding_revision
+        && expected != binding_revision
+    {
+        return Err(Error::detail(
+            StatusCode::CONFLICT,
+            "conflict",
+            "授权已更新，请重新预览委托",
+            json!({"binding_id":binding_id,"binding_revision":binding_revision,
+                   "allowed_actions":["preview","retry"]}),
+        ));
+    }
+    let revision_row: Option<(i32, Value)> = sqlx::query_as(
+        "SELECT agent_version,audience FROM agent_binding_revisions
+         WHERE binding_id=$1 AND revision=$2 AND revoked_at IS NULL",
+    )
+    .bind(binding_id)
+    .bind(binding_revision)
+    .fetch_optional(&mut *a.tx)
+    .await?;
+    let Some((agent_version, audience)) = revision_row else {
+        return Err(Error::detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "delegation_not_runnable",
+            "授权修订不存在或已撤销",
+            json!({"blockers":[{"code":"binding_revision_revoked"}],"binding_id":binding_id}),
+        ));
+    };
+    if !super::agent_access::audience_allows(&audience, &loaded.role, a.member) {
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "当前成员不在该授权允许调用的范围内",
+        ));
+    }
+    let (effective, blocking) = super::agent_access::binding_revision_effective(
+        &mut a.tx,
+        binding_id,
+        binding_revision,
+        "delegation",
+    )
+    .await?;
+    let mut blockers = blocking;
+    for capability in &context.required_capabilities {
+        if !effective.iter().any(|value| value == capability) {
+            blockers.push(super::agent_access::AccessBlocker {
+                code: "delegation_capability_missing".into(),
+                message: "本次任务需要这项能力".into(),
+                capability: Some(capability.clone()),
+                resource_slot: None,
+                remedy: Some("request_resource_grant".into()),
+            });
+        }
+    }
+    if !blockers.is_empty() {
+        return Err(Error::detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "delegation_not_runnable",
+            "当前授权不能满足本次任务要求",
+            json!({
+                "binding_id":binding_id,
+                "binding_revision":binding_revision,
+                "required":context.required_capabilities,
+                "effective":effective,
+                "blockers":blockers,
+                "allowed_actions":["request_resource_grant","upgrade_binding"]
+            }),
+        ));
+    }
+    let agent: Option<(String, Value, bool)> = sqlx::query_as(
+        "SELECT a.name,av.snapshot,(a.active AND a.status='active' AND av.status='published')
+         FROM agents a JOIN agent_versions av ON av.agent_id=a.id AND av.version=$2
+         WHERE a.id=$1",
+    )
+    .bind(agent_id)
+    .bind(agent_version)
+    .fetch_optional(&mut *a.tx)
+    .await?;
+    let Some((agent_name, draft, agent_active)) = agent else {
+        return Err(Error::invalid("智能体或授权版本不存在、已停用"));
+    };
+    if !agent_active {
+        return Err(Error::detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "delegation_not_runnable",
+            "智能体或其授权版本已停用",
+            json!({"blockers":[{"code":"agent_version_not_published"}],
+                   "binding_id":binding_id,"binding_revision":binding_revision}),
+        ));
+    }
     let def: AgentDef =
         serde_json::from_value(draft).map_err(|_| Error::invalid("智能体定义无法解析"))?;
     let mut granted_def = def.clone();
@@ -412,7 +598,7 @@ async fn delegation_create(
     .bind(task_id)
     .bind(input.record_id)
     .bind(a.member)
-    .bind(input.agent_id)
+    .bind(agent_id)
     .bind(agent_version)
     .bind(root_id)
     .bind(&context.completion_action)
@@ -435,7 +621,7 @@ async fn delegation_create(
     };
     let mut mcp = super::agent_runtime::manager_mcp_server();
     mcp.required = true;
-    mcp.enabled_tools = ["read_record", "search_knowledge", "complete_task"]
+    mcp.enabled_tools = ["read_record", "complete_task"]
         .into_iter()
         .map(str::to_owned)
         .collect();
@@ -463,23 +649,7 @@ async fn delegation_create(
     };
     let task_packet = serde_json::to_string_pretty(&snapshot).unwrap_or_default();
     let input_text = format!("当前任务包：\n{task_packet}\n\n请直接办理，完成后调用完成工具。");
-    let agent_run_id = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO agent_runs(id,tenant_id,project_id,agent_id,agent_version,task_id,status,
-           input,output,model_id,created_by)
-         VALUES($1,current_tenant(),$2,$3,$4,$5,'pending',$6,'{}'::jsonb,$7,$8)",
-    )
-    .bind(agent_run_id)
-    .bind(project_id)
-    .bind(input.agent_id)
-    .bind(agent_version)
-    .bind(task_id)
-    .bind(json!({"delegation_id":delegation_id,"task":snapshot,"prompt":def.prompt}))
-    .bind(model_id)
-    .bind(a.member)
-    .execute(&mut *a.tx)
-    .await?;
-    let runtime_run_id = super::agent_runtime::create_task_delegation_run(
+    let agent_run_id = super::agent_runtime::create_task_delegation_run(
         &mut a.tx,
         delegation_id,
         &format!("委托 · {agent_name}"),
@@ -490,18 +660,47 @@ async fn delegation_create(
             "records": [{"record_id":input.record_id,"revision":context.record_revision}],
             "task_id": task_id,
             "task_version": context.task_version,
-            "agent_id": input.agent_id,
+            "agent_id": agent_id,
             "agent_version": agent_version.to_string(),
             "agent_name": agent_name,
             "repository_grants": repository_grants,
         }),
     )
     .await?;
-    sqlx::query("UPDATE agent_runs SET agent_runtime_run_id=$1 WHERE id=$2")
-        .bind(runtime_run_id)
-        .bind(agent_run_id)
-        .execute(&mut *a.tx)
-        .await?;
+    let effective_scope = json!({
+        "scenario": "delegation",
+        "task_id": task_id,
+        "task_version": context.task_version,
+        "completion_action": context.completion_action,
+        "workspace_root_id": root_id,
+        "required_capabilities": context.required_capabilities,
+        "effective": effective,
+        "binding_id": binding_id,
+        "binding_revision": binding_revision,
+    });
+    sqlx::query(
+        "UPDATE agent_runs SET scenario='delegation',agent_id=$2,agent_version=$3,project_id=$4,
+           requested_by=$5,effective_scope=$6,binding_id=$7,binding_revision=$8 WHERE id=$1",
+    )
+    .bind(agent_run_id)
+    .bind(agent_id)
+    .bind(agent_version)
+    .bind(project_id)
+    .bind(a.member)
+    .bind(&effective_scope)
+    .bind(binding_id)
+    .bind(binding_revision)
+    .execute(&mut *a.tx)
+    .await?;
+    sqlx::query(
+        "UPDATE agent_threads SET binding_id=$2,binding_revision=$3,kind='task'
+         WHERE id=(SELECT thread_id FROM agent_runs WHERE id=$1)",
+    )
+    .bind(agent_run_id)
+    .bind(binding_id)
+    .bind(binding_revision)
+    .execute(&mut *a.tx)
+    .await?;
     sqlx::query("UPDATE task_delegations SET agent_run_id=$1 WHERE id=$2")
         .bind(agent_run_id)
         .bind(delegation_id)
@@ -545,26 +744,17 @@ async fn delegation_cancel(
     if owner != a.member && !a.admin && !matches!(loaded.role.as_str(), "owner" | "editor") {
         return a.deny("tasks.delegation.cancel", delegation_id).await;
     }
-    let runtime_run: Option<Option<Uuid>> = sqlx::query_scalar(
-        "SELECT r.agent_runtime_run_id FROM task_delegations d
-         JOIN agent_runs r ON r.id=d.agent_run_id WHERE d.id=$1",
-    )
-    .bind(delegation_id)
-    .fetch_optional(&mut *a.tx)
-    .await?;
+    let runtime_run: Option<Option<Uuid>> =
+        sqlx::query_scalar("SELECT agent_run_id FROM task_delegations WHERE id=$1")
+            .bind(delegation_id)
+            .fetch_optional(&mut *a.tx)
+            .await?;
     if let Some(run_id) = runtime_run.flatten() {
         super::agent_runtime::cancel_run(&mut a.tx, run_id).await?;
     }
     sqlx::query(
         "UPDATE task_delegations SET status='cancelled',error='委托人已取消',finished_at=now(),updated_at=now()
          WHERE id=$1 AND status IN ('queued','running','waiting_action')",
-    )
-    .bind(delegation_id)
-    .execute(&mut *a.tx)
-    .await?;
-    sqlx::query(
-        "UPDATE agent_runs SET status='failed',output=jsonb_build_object('error','委托人已取消'),updated_at=now()
-         WHERE id=(SELECT agent_run_id FROM task_delegations WHERE id=$1) AND status='pending'",
     )
     .bind(delegation_id)
     .execute(&mut *a.tx)
@@ -580,8 +770,8 @@ pub(crate) async fn validate_workspace_write(
     root_id: Uuid,
 ) -> std::result::Result<(), String> {
     let origin: Option<(String, Uuid)> = sqlx::query_as(
-        "SELECT th.origin_kind,th.origin_id FROM agent_runtime_runs r
-         JOIN agent_runtime_threads th ON th.id=r.thread_id WHERE r.id=$1",
+        "SELECT th.origin_kind,th.origin_id FROM agent_runs r
+         JOIN agent_threads th ON th.id=r.thread_id WHERE r.id=$1",
     )
     .bind(run_id)
     .fetch_optional(&mut **tx)
@@ -666,7 +856,7 @@ pub(crate) async fn complete_from_tool(
             "SELECT d.id,d.project_id,d.task_id,d.record_id,d.delegated_by,
                d.expected_task_version,d.expected_record_revision,d.completion_action,d.status,d.result
              FROM task_delegations d JOIN agent_runs r ON r.id=d.agent_run_id
-             WHERE r.agent_runtime_run_id=$1 FOR UPDATE OF d",
+             WHERE d.agent_run_id=$1 FOR UPDATE OF d",
         )
         .bind(runtime_run_id)
         .fetch_optional(&mut **tx)
@@ -809,15 +999,6 @@ pub(crate) async fn complete_from_tool(
     .await
     .map_err(|error| ("tool_failed".into(), error.to_string()))?;
     sqlx::query(
-        "UPDATE agent_runs SET status='completed',output=$2,updated_at=now()
-         WHERE id=(SELECT agent_run_id FROM task_delegations WHERE id=$1)",
-    )
-    .bind(id)
-    .bind(json!({"text":summary,"summary":summary,"evidence":evidence,"completion":result}))
-    .execute(&mut **tx)
-    .await
-    .map_err(|error| ("tool_failed".into(), error.to_string()))?;
-    sqlx::query(
         "INSERT INTO audit_logs(tenant_id,membership_id,actor,action,target,result,request_id)
          SELECT current_tenant(),m.id,u.username,'tasks.delegation.complete',$2,'success',$3
          FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.id=$1",
@@ -837,11 +1018,10 @@ pub(crate) async fn deliver(pool: &PgPool, tenant: Uuid) -> std::result::Result<
     super::scope(&mut tx, tenant)
         .await
         .map_err(|error| error.message().to_owned())?;
-    let rows: Vec<(Uuid, Uuid, String, String, Option<Value>, Option<String>)> = sqlx::query_as(
-        "SELECT d.id,d.agent_run_id,d.status,rr.status,rr.result,rr.error_message
+    let rows: Vec<(Uuid, String, String, Option<Value>, Option<String>)> = sqlx::query_as(
+        "SELECT d.id,d.status,rr.status,rr.result,rr.error_message
          FROM task_delegations d
-         JOIN agent_runs ar ON ar.id=d.agent_run_id
-         JOIN agent_runtime_runs rr ON rr.id=ar.agent_runtime_run_id
+         JOIN agent_runs rr ON rr.id=d.agent_run_id
          WHERE d.status IN ('queued','running','waiting_action')
            AND rr.tenant_id=$1 ORDER BY d.created_at,d.id",
     )
@@ -850,7 +1030,7 @@ pub(crate) async fn deliver(pool: &PgPool, tenant: Uuid) -> std::result::Result<
     .await
     .map_err(|error| error.to_string())?;
     let mut delivered = 0;
-    for (id, agent_run_id, delegation_status, runtime_status, result, error) in rows {
+    for (id, delegation_status, runtime_status, _result, error) in rows {
         match runtime_status.as_str() {
             "starting" | "running" if delegation_status == "queued" => {
                 sqlx::query("UPDATE task_delegations SET status='running',started_at=COALESCE(started_at,now()),updated_at=now() WHERE id=$1 AND status='queued'")
@@ -861,21 +1041,9 @@ pub(crate) async fn deliver(pool: &PgPool, tenant: Uuid) -> std::result::Result<
                 delivered += 1;
             }
             "completed" if delegation_status != "waiting_action" => {
-                let text = result
-                    .as_ref()
-                    .and_then(|value| value.get("output_text"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
                 sqlx::query("UPDATE task_delegations SET status='waiting_action',error='智能体未成功调用 complete_task，流程尚未推进',updated_at=now() WHERE id=$1 AND status=$2")
                     .bind(id)
                     .bind(&delegation_status)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                sqlx::query("UPDATE agent_runs SET status='completed',output=$2,updated_at=now() WHERE id=$1 AND status='pending'")
-                    .bind(agent_run_id)
-                    .bind(json!({"text":text,"completion":{"success":false},"error":"未调用 complete_task"}))
                     .execute(&mut *tx)
                     .await
                     .map_err(|error| error.to_string())?;
@@ -888,12 +1056,6 @@ pub(crate) async fn deliver(pool: &PgPool, tenant: Uuid) -> std::result::Result<
                     .bind(if runtime_status == "cancelled" { "cancelled" } else { "failed" })
                     .bind(&message)
                     .bind(&delegation_status)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                sqlx::query("UPDATE agent_runs SET status='failed',output=$2,updated_at=now() WHERE id=$1 AND status='pending'")
-                    .bind(agent_run_id)
-                    .bind(json!({"error":message,"completion":{"success":false}}))
                     .execute(&mut *tx)
                     .await
                     .map_err(|error| error.to_string())?;

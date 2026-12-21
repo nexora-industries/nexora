@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 160" fill="none">
+  <defs>
+    <linearGradient id="dl-board" x1=".1" y1="0" x2=".85" y2="1">
+      <stop stop-color="#7fb2ff"/>
+      <stop offset=".55" stop-color="#4a72ef"/>
+      <stop offset="1" stop-color="#3648c6"/>
+    </linearGradient>
+    <linearGradient id="dl-paper" x1=".12" y1="0" x2=".82" y2="1">
+      <stop stop-color="#ffffff"/>
+      <stop offset=".62" stop-color="#f7fbff"/>
+      <stop offset="1" stop-color="#d5e7ff"/>
+    </linearGradient>
+    <linearGradient id="dl-head" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#e5f1ff"/>
+      <stop offset="1" stop-color="#b9d3ff"/>
+    </linearGradient>
+    <linearGradient id="dl-clip" x1=".08" y1="0" x2=".9" y2="1">
+      <stop stop-color="#a9d1ff"/>
+      <stop offset=".5" stop-color="#6a98ff"/>
+      <stop offset="1" stop-color="#4463eb"/>
+    </linearGradient>
+    <linearGradient id="dl-tick" x1=".12" y1=".05" x2=".85" y2=".95">
+      <stop stop-color="#8bf6e6"/>
+      <stop offset=".48" stop-color="#22c8b0"/>
+      <stop offset="1" stop-color="#039b88"/>
+    </linearGradient>
+    <linearGradient id="dl-ribbon" x1="0" y1="0" x2=".6" y2="1">
+      <stop stop-color="#4f86fa"/>
+      <stop offset="1" stop-color="#2857d8"/>
+    </linearGradient>
+    <filter id="dl-blur" x="-40%" y="-80%" width="180%" height="260%">
+      <feGaussianBlur stdDeviation="5"/>
+    </filter>
+  </defs>
+
+  <ellipse cx="106" cy="146" rx="66" ry="7" fill="#3868e2" opacity=".22" filter="url(#dl-blur)"/>
+  <path d="M189 20c1.5 8.5 3.9 10.9 12.4 12.4-8.5 1.5-10.9 3.9-12.4 12.4-1.5-8.5-3.9-10.9-12.4-12.4 8.5-1.5 10.9-3.9 12.4-12.4Z" fill="#a9c8ff"/>
+  <path d="M20 57c.9 5.2 2.4 6.7 7.6 7.6-5.2.9-6.7 2.4-7.6 7.6-.9-5.2-2.4-6.7-7.6-7.6 5.2-.9 6.7-2.4 7.6-7.6Z" fill="#93b9ff"/>
+  <circle cx="206" cy="84" r="3.2" fill="#ffc461"/>
+  <circle cx="38" cy="12" r="2.4" fill="#ffc461"/>
+  <circle cx="20" cy="122" r="2.2" fill="#86b2ff"/>
+  <path d="M24 98c4-1 6 1 5 5M196 52c3-2 6-1 7 2" stroke="#a3c4ff" stroke-width="2.4" stroke-linecap="round"/>
+
+  <g transform="rotate(-5 88 82)">
+    <rect x="39" y="26" width="102" height="120" rx="15" fill="url(#dl-board)"/>
+    <rect x="34" y="18" width="102" height="120" rx="15" fill="url(#dl-paper)" stroke="#f8fcff" stroke-width="1.6"/>
+    <path d="M34 33a15 15 0 0 1 15-15h72a15 15 0 0 1 15 15v17H34V33Z" fill="url(#dl-head)"/>
+    <path d="M34 50h102" stroke="#a9c7fb" stroke-opacity=".55"/>
+
+    <rect x="64" y="6" width="42" height="22" rx="11" fill="url(#dl-clip)"/>
+    <rect x="68" y="9" width="34" height="15" rx="7.5" fill="#dcecff" fill-opacity=".35"/>
+    <circle cx="85" cy="17" r="3.4" fill="#eaf4ff"/>
+
+    <rect x="48" y="62" width="20" height="20" rx="6" fill="url(#dl-tick)"/>
+    <path d="m53.2 72.4 4.3 4.3 6.6-7.7" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="78" y="66" width="43" height="7" rx="3.5" fill="#8eaffc"/>
+    <rect x="78" y="77" width="26" height="5" rx="2.5" fill="#cbdcfa"/>
+
+    <rect x="48" y="88" width="20" height="20" rx="6" fill="url(#dl-tick)"/>
+    <path d="m53.2 98.4 4.3 4.3 6.6-7.7" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="78" y="92" width="37" height="7" rx="3.5" fill="#8eaffc"/>
+    <rect x="78" y="103" width="29" height="5" rx="2.5" fill="#cbdcfa"/>
+
+    <rect x="48" y="114" width="20" height="20" rx="6" fill="#f3f8ff" stroke="#a3bdf5" stroke-width="1.6"/>
+    <rect x="78" y="118" width="40" height="7" rx="3.5" fill="#a9c2fb"/>
+    <rect x="78" y="129" width="22" height="5" rx="2.5" fill="#d3e1fa"/>
+  </g>
+
+  <g transform="rotate(5 166 113)">
+    <path d="m150 142-5 17 11-5 7 10 5-19z" fill="url(#dl-ribbon)"/>
+    <path d="m177 144 8 15 5-9 9 2-11-16z" fill="#6b9dff"/>
+    <circle cx="167" cy="115" r="33" fill="#0c786e" opacity=".22" filter="url(#dl-blur)"/>
+    <circle cx="166" cy="110" r="32" fill="#108c7d"/>
+    <circle cx="165" cy="108" r="30" fill="url(#dl-tick)" stroke="#c2fbf2" stroke-width="1.5"/>
+    <circle cx="165" cy="108" r="23.5" stroke="#e9fffb" stroke-opacity=".35" stroke-width="1.2" stroke-dasharray="2.5 5"/>
+    <path d="m151.8 108.4 9.2 9.2 17.6-19.4" stroke="#fff" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

@@ -5,34 +5,41 @@
 @import "./app/overview.css" layer(components);
 @import "./app/workspace.css" layer(components);
 @import "./features/project-overview.css" layer(components);
+@import "./features/deliveries.css" layer(components);
 @import "./features/models.css" layer(components);
 @import "./features/knowledge.css" layer(components);
 @import "./features/resources.css" layer(components);
 @import "./features/project-settings.css" layer(components);
 @import "./features/project-workspace.css" layer(components);
+@import "./features/project-agents.css" layer(components);
 @import "./app/plan.css";
 
 @layer base {
   :root {
     color-scheme: light dark;
-    --ink: light-dark(#18243c, #edf2fc);
-    --body: light-dark(#465570, #beccdf);
-    --muted: light-dark(#687691, #a0aec8);
-    --dim: light-dark(#8692a9, #8294b4);
-    --bg: light-dark(#f5f7fb, #0c1322);
-    --surface: light-dark(#fff, #131e32);
-    --soft: light-dark(#f3f6fc, #1d2a40);
-    --line: light-dark(#e2e7f1, #27354e);
-    --edge: light-dark(#d8dfec, #384966);
-    --positive: light-dark(#147556, #67d9ad);
-    --negative: light-dark(#bb3950, #ff95a0);
+    --ink: light-dark(#18243c, #f3f5fa);
+    --body: light-dark(#465570, #c5cad6);
+    --muted: light-dark(#687691, #929bad);
+    --dim: light-dark(#8692a9, #7f899b);
+    --bg: light-dark(#f5f7fb, #0b0d12);
+    --surface: light-dark(#fff, #14171f);
+    --sidebar: light-dark(#fff, #101218);
+    --soft: light-dark(#f3f6fc, #1b1f29);
+    --hover: light-dark(#edf1f8, #222735);
+    --line: light-dark(#e2e7f1, #ffffff0f);
+    --edge: light-dark(#d8dfec, #ffffff1a);
+    --positive: light-dark(#147556, #34d399);
+    --negative: light-dark(#bb3950, #fb7185);
+    --warning: light-dark(#9a610c, #fbbf24);
 
-    --primary: #4163df;
-    --accent: light-dark(#3256ce, #97b6ff);
+    --primary: #6674e8;
+    --brand: #7c8cff;
+    --brand-secondary: #a78bfa;
+    --accent: light-dark(#5264d8, #a5b4ff);
     --tint: color-mix(in srgb, var(--accent) 10%, var(--surface));
-    --ring: color-mix(in srgb, var(--accent) 18%, transparent);
-    --padding: clamp(20px, 2vw, 36px);
-    font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    --ring: color-mix(in srgb, var(--accent) 20%, transparent);
+    --padding: clamp(20px, 2vw, 32px);
+    font-family: "Geist Sans", Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
     color: var(--ink);
     background: var(--bg);
     font-size: 15px;
@@ -49,8 +56,8 @@
     --accent: light-dark(#067565, #5bddc2);
   }
   [data-accent="blue"] {
-    --primary: #4163df;
-    --accent: light-dark(#3256ce, #97b6ff);
+    --primary: #6674e8;
+    --accent: light-dark(#5264d8, #a5b4ff);
   }
   [data-accent="violet"] {
     --primary: #7050c7;
@@ -77,8 +84,8 @@
       box-shadow 0.15s;
   }
   :focus-visible {
-    outline: 3px solid var(--accent);
-    outline-offset: 3px;
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   ::selection {
     background: var(--ring);
@@ -90,8 +97,8 @@
     }
     @supports selector(::-webkit-scrollbar) {
       ::-webkit-scrollbar {
-        width: 10px;
-        height: 10px;
+        width: 7px;
+        height: 7px;
       }
       ::-webkit-scrollbar-track,
       ::-webkit-scrollbar-corner {
@@ -104,7 +111,7 @@
         margin-inline: 6px;
       }
       ::-webkit-scrollbar-thumb {
-        border: 2px solid transparent;
+        border: 1px solid transparent;
         border-radius: 999px;
         background-color: var(--scroll-thumb);
         background-clip: padding-box;

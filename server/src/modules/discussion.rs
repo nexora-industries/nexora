@@ -514,7 +514,7 @@ struct DiscussionSyncResult {
     version: i32,
     source_post_count: i64,
     source_updated_at: DateTime<Utc>,
-    chunk_count: i64,
+    line_count: i32,
 }
 
 #[utoipa::path(post,path="/repositories/{id}/discussions/{number}/sync-knowledge",request_body=DiscussionSyncInput,responses((status=200,body=DiscussionSyncResult),(status=403),(status=404),(status=422)))]
@@ -582,13 +582,14 @@ async fn discussion_sync_knowledge(
     .chars()
     .take(200)
     .collect::<String>();
-    let (document_id, version) = if let Some((document_id, link_id)) = existing {
-        let next = super::knowledge::revise_document(
+    let write = if let Some((document_id, link_id)) = existing {
+        let write = super::knowledge::revise_document(
             &mut a.tx,
             input.knowledge_base_id,
             document_id,
             Some(&name),
             &content,
+            a.member,
         )
         .await?;
         sqlx::query(
@@ -602,9 +603,9 @@ async fn discussion_sync_knowledge(
         .bind(a.member)
         .execute(&mut *a.tx)
         .await?;
-        (document_id, next)
+        write
     } else {
-        let document_id = super::knowledge::create_document(
+        let write = super::knowledge::create_document(
             &mut a.tx,
             input.knowledge_base_id,
             &name,
@@ -621,16 +622,16 @@ async fn discussion_sync_knowledge(
         .bind(id)
         .bind(topic.id)
         .bind(input.knowledge_base_id)
-        .bind(document_id)
+        .bind(write.document_id)
         .bind(source_post_count)
         .bind(topic.updated_at)
         .bind(a.member)
         .execute(&mut *a.tx)
         .await?;
-        (document_id, 1)
+        write
     };
-    let chunk_count =
-        super::knowledge::insert_chunks(&mut a.tx, document_id, version, &content).await?;
+    let document_id = write.document_id;
+    let version = write.version;
     record_event(
         &mut a.tx,
         id,
@@ -659,7 +660,7 @@ async fn discussion_sync_knowledge(
         version,
         source_post_count,
         source_updated_at: topic.updated_at,
-        chunk_count,
+        line_count: write.line_count,
     }))
 }
 

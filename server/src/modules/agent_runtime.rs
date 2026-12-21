@@ -215,14 +215,111 @@ pub(crate) async fn load_input(tx: &mut Tx, input_id: Uuid) -> RtResult<InputVie
 }
 
 async fn load_run(tx: &mut Tx, run_id: Uuid) -> RtResult<RunRow> {
-    sqlx::query_as::<_, RunRow>(&format!(
-        "SELECT {RUN_COLUMNS} FROM agent_runtime_runs WHERE id=$1"
-    ))
+    sqlx::query_as::<_, RunRow>(&format!("SELECT {RUN_COLUMNS} FROM agent_runs WHERE id=$1"))
+        .bind(run_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db_error)?
+        .ok_or_else(|| RtError::new(StatusCode::NOT_FOUND, "run_not_found", "Run 不存在"))
+}
+
+/// 复验此 Run 的原始授权是否仍然有效：绑定 active、修订未撤销、智能体/版本可用。
+/// 暂停只阻止新工作，不阻断已受理的 Run，所以这里不把 paused 视为失效。
+#[derive(sqlx::FromRow)]
+struct RunAuthorizationRow {
+    binding_id: Option<Uuid>,
+    binding_revision: Option<i32>,
+    agent_id: Option<Uuid>,
+    agent_version: Option<i32>,
+}
+
+async fn run_authorization_valid(tx: &mut Tx, run_id: Uuid) -> RtResult<bool> {
+    let row: Option<RunAuthorizationRow> = sqlx::query_as(
+        "SELECT binding_id,binding_revision,agent_id,agent_version FROM agent_runs WHERE id=$1",
+    )
     .bind(run_id)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(db_error)?
-    .ok_or_else(|| RtError::new(StatusCode::NOT_FOUND, "run_not_found", "Run 不存在"))
+    .map_err(db_error)?;
+    let Some(RunAuthorizationRow {
+        binding_id,
+        binding_revision,
+        agent_id,
+        agent_version,
+    }) = row
+    else {
+        return Ok(false);
+    };
+    if let Some(agent_id) = agent_id {
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agents WHERE id=$1 AND status='active' AND active)",
+        )
+        .bind(agent_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db_error)?;
+        if !active {
+            return Ok(false);
+        }
+        if let Some(version) = agent_version {
+            let published: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM agent_versions
+                 WHERE agent_id=$1 AND version=$2 AND status='published')",
+            )
+            .bind(agent_id)
+            .bind(version)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(db_error)?;
+            if !published {
+                return Ok(false);
+            }
+        }
+    }
+    if let Some(binding_id) = binding_id {
+        let valid: bool = sqlx::query_scalar(
+            "SELECT EXISTS(
+               SELECT 1 FROM agent_bindings b
+               JOIN agent_binding_revisions br ON br.tenant_id=b.tenant_id
+                 AND br.binding_id=b.id AND br.revision=$2
+               WHERE b.id=$1 AND b.status='active' AND br.revoked_at IS NULL
+             )",
+        )
+        .bind(binding_id)
+        .bind(binding_revision.unwrap_or(0))
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db_error)?;
+        if !valid {
+            return Ok(false);
+        }
+    }
+    // 人工委托：委托人失去项目办理资格（owner/editor）且不再是租户管理员时，
+    // 已受理的委托也不能继续执行。
+    let delegator_lost: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+           SELECT 1 FROM task_delegations td
+           WHERE td.agent_run_id=$1
+             AND td.status IN ('queued','running','waiting_action')
+             AND NOT EXISTS (
+               SELECT 1 FROM project_members pm
+               WHERE pm.project_id=td.project_id AND pm.membership_id=td.delegated_by
+                 AND pm.role IN ('owner','editor')
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM membership_roles mr JOIN roles r ON r.id=mr.role_id
+               WHERE mr.membership_id=td.delegated_by AND r.builtin
+             )
+         )",
+    )
+    .bind(run_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    if delegator_lost {
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 #[derive(FromRow, Clone)]
@@ -238,7 +335,7 @@ async fn load_thread(tx: &mut Tx, thread_id: Uuid, for_update: bool) -> RtResult
     let lock = if for_update { " FOR UPDATE" } else { "" };
     sqlx::query_as::<_, ThreadRow>(&format!(
         "SELECT id,summary,summary_before_seq,message_seq,event_seq
-         FROM agent_runtime_threads WHERE id=$1{lock}"
+         FROM agent_threads WHERE id=$1{lock}"
     ))
     .bind(thread_id)
     .fetch_optional(&mut **tx)
@@ -259,7 +356,7 @@ struct AttemptRow {
 async fn load_attempt(tx: &mut Tx, run_id: Uuid, attempt_no: i32) -> RtResult<AttemptRow> {
     sqlx::query_as::<_, AttemptRow>(
         "SELECT run_id,attempt_no,ack_seq,lease_expires_at
-         FROM agent_runtime_attempts WHERE run_id=$1 AND attempt_no=$2",
+         FROM agent_attempts WHERE run_id=$1 AND attempt_no=$2",
     )
     .bind(run_id)
     .bind(attempt_no)
@@ -420,7 +517,7 @@ async fn load_run_checkpoint(tx: &mut Tx, run: &RunRow) -> RtResult<proto::RunCh
     let max_step: i32 = sqlx::query_scalar(
         "SELECT GREATEST(
            COALESCE((SELECT max(step_no) FROM agent_runtime_steps WHERE run_id=$1),0),
-           COALESCE((SELECT max(step_no) FROM agent_runtime_model_calls WHERE run_id=$1),0)
+           COALESCE((SELECT max(step_no) FROM model_calls WHERE run_id=$1),0)
          )",
     )
     .bind(run.id)
@@ -428,7 +525,7 @@ async fn load_run_checkpoint(tx: &mut Tx, run: &RunRow) -> RtResult<proto::RunCh
     .await
     .map_err(db_error)?;
     let tool_calls_used: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM agent_runtime_tool_calls WHERE run_id=$1")
+        sqlx::query_scalar("SELECT count(*) FROM tool_receipts WHERE run_id=$1")
             .bind(run.id)
             .fetch_one(&mut **tx)
             .await
@@ -436,7 +533,7 @@ async fn load_run_checkpoint(tx: &mut Tx, run: &RunRow) -> RtResult<proto::RunCh
     let elapsed_ms: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(GREATEST(0,
            (EXTRACT(EPOCH FROM (COALESCE(finished_at, now()) - started_at)) * 1000)::bigint
-         )),0)::bigint FROM agent_runtime_attempts WHERE run_id=$1",
+         )),0)::bigint FROM agent_attempts WHERE run_id=$1",
     )
     .bind(run.id)
     .fetch_one(&mut **tx)
@@ -445,7 +542,7 @@ async fn load_run_checkpoint(tx: &mut Tx, run: &RunRow) -> RtResult<proto::RunCh
     let rows: Vec<ToolReceiptRow> = sqlx::query_as(
         "SELECT tc.call_id,tc.step_no,tc.name,tc.status,tc.content,tc.error_code,tc.error_message,
                 wc.response AS commit_response
-         FROM agent_runtime_tool_calls tc
+         FROM tool_receipts tc
          LEFT JOIN LATERAL (
            SELECT response FROM agent_runtime_workspace_commits c
            WHERE c.run_id=tc.run_id AND c.tool_call_id=tc.call_id
@@ -579,7 +676,7 @@ pub(crate) fn tool_descriptor_for(name: &str) -> Option<proto::ToolDescriptor> {
             json!({"type":"object","additionalProperties":true}),
         ),
         "read_record" => (
-            "读取当前 Run 所属项目中的一条记录（只读）。",
+            "按记录 ID 读取当前成员有权访问的项目记录（只读）。",
             json!({"type":"object","properties":{"record_id":{"type":"string"}},"required":["record_id"],"additionalProperties":false}),
         ),
         "read_record_field" => (
@@ -590,9 +687,29 @@ pub(crate) fn tool_descriptor_for(name: &str) -> Option<proto::ToolDescriptor> {
             "通过 MCP 把 content 保存为当前 HTML 字段的新不可变版本，并同步内部编辑状态。必须提供读取时的记录版本和内容 SHA-256；任一变化都会拒绝覆盖。",
             json!({"type":"object","properties":{"record_id":{"type":"string"},"field_key":{"type":"string"},"content":{"type":"string"},"expected_revision":{"type":"integer","minimum":1},"source_file_version":{"type":"string","minLength":64,"maxLength":64}},"required":["record_id","field_key","content","expected_revision","source_file_version"],"additionalProperties":false}),
         ),
-        "search_knowledge" => (
-            "在发起人可读的知识库中按内容搜索（只读）。",
-            json!({"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":20}},"required":["query"],"additionalProperties":false}),
+        "list_knowledge_bases" => (
+            "列出发起人可读且 Token 范围允许的知识库（只读）。",
+            json!({"type":"object","properties":{},"additionalProperties":false}),
+        ),
+        "list_knowledge_documents" => (
+            "列出知识库中的 Markdown 文档及版本元数据；path_prefix 可收窄目录范围（只读）。",
+            json!({"type":"object","properties":{"knowledge_base_id":{"type":"string","format":"uuid"},"path_prefix":{"type":"string"}},"required":["knowledge_base_id"],"additionalProperties":false}),
+        ),
+        "grop_knowledge" => (
+            "跨知识库内所有匹配的当前 Markdown 文件搜索，返回文件路径、行号、列号和上下文；path_prefix 仅用于收窄目录范围（只读）。",
+            json!({"type":"object","properties":{"knowledge_base_id":{"type":"string","format":"uuid"},"query":{"type":"string","minLength":1,"maxLength":200},"path_prefix":{"type":"string"},"regex":{"type":"boolean","default":false},"case_sensitive":{"type":"boolean","default":false},"context_lines":{"type":"integer","minimum":0,"maximum":5,"default":0},"limit":{"type":"integer","minimum":1,"maximum":100,"default":50},"cursor":{"type":"integer","minimum":0,"default":0}},"required":["knowledge_base_id","query"],"additionalProperties":false}),
+        ),
+        "download_knowledge_document" => (
+            "按逻辑路径下载 Markdown 正文和版本元数据；可指定历史版本及行范围（只读）。",
+            json!({"type":"object","properties":{"knowledge_base_id":{"type":"string","format":"uuid"},"path":{"type":"string"},"version":{"type":"integer","minimum":1},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1}},"required":["knowledge_base_id","path"],"additionalProperties":false}),
+        ),
+        "create_knowledge_document" => (
+            "在指定知识库创建 Markdown 文档的第一个不可变版本。外部 Token 必须显式限定知识库范围。",
+            json!({"type":"object","properties":{"knowledge_base_id":{"type":"string","format":"uuid"},"name":{"type":"string","minLength":1,"maxLength":200},"path":{"type":"string"},"content":{"type":"string","minLength":1},"change_summary":{"type":"string"}},"required":["knowledge_base_id","name","path","content"],"additionalProperties":false}),
+        ),
+        "update_knowledge_document" => (
+            "按 expected_version 乐观并发控制创建 Markdown 新不可变版本，不覆盖历史文件。外部 Token 必须显式限定知识库范围。",
+            json!({"type":"object","properties":{"knowledge_base_id":{"type":"string","format":"uuid"},"path":{"type":"string"},"expected_version":{"type":"integer","minimum":1},"content":{"type":"string","minLength":1},"change_summary":{"type":"string"}},"required":["knowledge_base_id","path","expected_version","content"],"additionalProperties":false}),
         ),
         "list_projects" => (
             "列出发起人可访问且 Token 范围允许的项目（只读）。",
@@ -795,6 +912,9 @@ async fn events(
     if run.status != "running" {
         return Err(conflict("run_terminal", "Run 已不在运行状态"));
     }
+    if run.cancel_requested {
+        return Err(conflict("run_cancelled", "运行已收到取消或撤权请求"));
+    }
     let mut thread = load_thread(&mut tx, run.thread_id, true).await?;
     let attempt = load_attempt(&mut tx, run_id, auth.attempt_no).await?;
     let mut ack = attempt.ack_seq;
@@ -924,7 +1044,7 @@ async fn events(
             }
             proto::RuntimeEvent::ToolStarted(payload) => {
                 sqlx::query(
-                    "INSERT INTO agent_runtime_tool_calls(tenant_id,run_id,call_id,attempt_no,name,status)
+                    "INSERT INTO tool_receipts(tenant_id,run_id,call_id,attempt_no,name,status)
                      VALUES(current_tenant(),$1,$2,$3,$4,'started')
                      ON CONFLICT (run_id,call_id) DO NOTHING",
                 )
@@ -938,7 +1058,7 @@ async fn events(
             }
             proto::RuntimeEvent::ToolCompleted(payload) => {
                 sqlx::query(
-                    "INSERT INTO agent_runtime_tool_calls(tenant_id,run_id,call_id,attempt_no,name,status,content)
+                    "INSERT INTO tool_receipts(tenant_id,run_id,call_id,attempt_no,name,status,content)
                      VALUES(current_tenant(),$1,$2,$3,$4,'completed',$5)
                      ON CONFLICT (run_id,call_id) DO UPDATE
                        SET status='completed',content=EXCLUDED.content,attempt_no=EXCLUDED.attempt_no,
@@ -955,10 +1075,10 @@ async fn events(
             }
             proto::RuntimeEvent::ToolFailed(payload) => {
                 sqlx::query(
-                    "INSERT INTO agent_runtime_tool_calls(tenant_id,run_id,call_id,attempt_no,name,status,error_code,error_message)
+                    "INSERT INTO tool_receipts(tenant_id,run_id,call_id,attempt_no,name,status,error_code,error_message)
                      VALUES(current_tenant(),$1,$2,$3,$4,'failed',$5,$6)
                      ON CONFLICT (run_id,call_id) DO UPDATE
-                       SET status=CASE WHEN agent_runtime_tool_calls.status='uncertain'
+                       SET status=CASE WHEN tool_receipts.status='uncertain'
                                             AND EXCLUDED.error_code='tool_result_uncertain'
                                        THEN 'uncertain' ELSE 'failed' END,
                            error_code=EXCLUDED.error_code,error_message=EXCLUDED.error_message,
@@ -1064,7 +1184,7 @@ async fn events(
     }
 
     sqlx::query(
-        "UPDATE agent_runtime_threads SET message_seq=$1,event_seq=$2,summary=$3,
+        "UPDATE agent_threads SET message_seq=$1,event_seq=$2,summary=$3,
            summary_before_seq=$4,updated_at=now() WHERE id=$5",
     )
     .bind(message_seq)
@@ -1076,7 +1196,7 @@ async fn events(
     .await
     .map_err(db_error)?;
     sqlx::query(
-        "UPDATE agent_runtime_attempts SET ack_seq=$1,heartbeat_at=now(),
+        "UPDATE agent_attempts SET ack_seq=$1,heartbeat_at=now(),
            lease_expires_at=now()+make_interval(secs => $2)
          WHERE run_id=$3 AND attempt_no=$4",
     )
@@ -1088,7 +1208,7 @@ async fn events(
     .await
     .map_err(db_error)?;
     let lease: Option<DateTime<Utc>> = sqlx::query_scalar(
-        "SELECT lease_expires_at FROM agent_runtime_attempts WHERE run_id=$1 AND attempt_no=$2",
+        "SELECT lease_expires_at FROM agent_attempts WHERE run_id=$1 AND attempt_no=$2",
     )
     .bind(run_id)
     .bind(auth.attempt_no)
@@ -1136,7 +1256,7 @@ async fn heartbeat(
         return Err(conflict("attempt_stale", "attempt 不匹配"));
     }
     sqlx::query(
-        "UPDATE agent_runtime_attempts SET heartbeat_at=now(),
+        "UPDATE agent_attempts SET heartbeat_at=now(),
            lease_expires_at=now()+make_interval(secs => $1)
          WHERE run_id=$2 AND attempt_no=$3",
     )
@@ -1157,7 +1277,7 @@ async fn heartbeat(
     .await
     .map_err(db_error)?;
     let lease: Option<DateTime<Utc>> = sqlx::query_scalar(
-        "SELECT lease_expires_at FROM agent_runtime_attempts WHERE run_id=$1 AND attempt_no=$2",
+        "SELECT lease_expires_at FROM agent_attempts WHERE run_id=$1 AND attempt_no=$2",
     )
     .bind(run_id)
     .bind(auth.attempt_no)
@@ -1231,7 +1351,7 @@ async fn materialize_input(
         ));
     }
     let seq: i64 = sqlx::query_scalar(
-        "UPDATE agent_runtime_threads SET message_seq=message_seq+1,updated_at=now()
+        "UPDATE agent_threads SET message_seq=message_seq+1,updated_at=now()
          WHERE id=$1 RETURNING message_seq",
     )
     .bind(run.thread_id)
@@ -1293,7 +1413,7 @@ async fn materialize_input(
 /// cannot change an input between selection and the state transition.
 async fn settle_inputs_for_terminal(tx: &mut Tx, run: &RunRow, pause_queue: bool) -> RtResult<()> {
     let was_paused: bool =
-        sqlx::query_scalar("SELECT input_queue_paused FROM agent_runtime_threads WHERE id=$1")
+        sqlx::query_scalar("SELECT input_queue_paused FROM agent_threads WHERE id=$1")
             .bind(run.thread_id)
             .fetch_one(&mut **tx)
             .await
@@ -1327,10 +1447,10 @@ async fn settle_inputs_for_terminal(tx: &mut Tx, run: &RunRow, pause_queue: bool
     for input in inputs {
         let new_run_id = Uuid::new_v4();
         sqlx::query(
-            "INSERT INTO agent_runtime_runs(id,tenant_id,thread_id,spec,spec_hash,status,attempt,
+            "INSERT INTO agent_runs(id,tenant_id,thread_id,spec,spec_hash,status,attempt,
                     created_by,input_versions,created_at)
              SELECT $1,tenant_id,thread_id,spec,spec_hash,'queued',0,$2,input_versions,$3
-             FROM agent_runtime_runs WHERE id=$4",
+             FROM agent_runs WHERE id=$4",
         )
         .bind(new_run_id)
         .bind(input.created_by)
@@ -1349,7 +1469,7 @@ async fn settle_inputs_for_terminal(tx: &mut Tx, run: &RunRow, pause_queue: bool
         .execute(&mut **tx)
         .await
         .map_err(db_error)?;
-        sqlx::query("UPDATE agent_runtime_runs SET trigger_input_id=$2 WHERE id=$1")
+        sqlx::query("UPDATE agent_runs SET trigger_input_id=$2 WHERE id=$1")
             .bind(new_run_id)
             .bind(input.id)
             .execute(&mut **tx)
@@ -1368,14 +1488,12 @@ async fn settle_inputs_for_terminal(tx: &mut Tx, run: &RunRow, pause_queue: bool
         .map_err(db_error)?;
     }
     if was_paused != pause_queue {
-        sqlx::query(
-            "UPDATE agent_runtime_threads SET input_queue_paused=$2,updated_at=now() WHERE id=$1",
-        )
-        .bind(run.thread_id)
-        .bind(pause_queue)
-        .execute(&mut **tx)
-        .await
-        .map_err(db_error)?;
+        sqlx::query("UPDATE agent_threads SET input_queue_paused=$2,updated_at=now() WHERE id=$1")
+            .bind(run.thread_id)
+            .bind(pause_queue)
+            .execute(&mut **tx)
+            .await
+            .map_err(db_error)?;
         emit_input_queue_updated(tx, run.thread_id, run.id, pause_queue)
             .await
             .map_err(db_error)?;
@@ -1493,7 +1611,7 @@ async fn finish(
         proto::FinishOutcome::Cancelled => ("cancelled", None, None, None),
     };
     sqlx::query(
-        "UPDATE agent_runtime_runs SET status=$1,error_code=$2,error_message=$3,result=$4,
+        "UPDATE agent_runs SET status=$1,error_code=$2,error_message=$3,result=$4,
            finished_at=now(),updated_at=now(),cancel_requested=CASE WHEN $1='cancelled' THEN true ELSE cancel_requested END
          WHERE id=$5 AND status IN ('starting','running')",
     )
@@ -1514,7 +1632,7 @@ async fn finish(
     .await
     .map_err(db_error)?;
     sqlx::query(
-        "UPDATE agent_runtime_attempts SET state=$1,finished_at=now(),lease_expires_at=NULL
+        "UPDATE agent_attempts SET state=$1,finished_at=now(),lease_expires_at=NULL
          WHERE run_id=$2 AND attempt_no=$3",
     )
     .bind(status)
@@ -1542,7 +1660,7 @@ async fn finish(
     // instead of removing it immediately. If the number of idle containers is
     // over the cap, the extra ones are marked expired and swept by the worker.
     let attempt_container: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT container_id FROM agent_runtime_attempts WHERE run_id=$1 AND attempt_no=$2",
+        "SELECT container_id FROM agent_attempts WHERE run_id=$1 AND attempt_no=$2",
     )
     .bind(run_id)
     .bind(auth.attempt_no)
@@ -1738,7 +1856,7 @@ async fn mark_model_call_failed(
         return;
     }
     let _ = sqlx::query(
-        "UPDATE agent_runtime_model_calls SET status='failed',error_code=$1,error_message=$2,
+        "UPDATE model_calls SET status='failed',error_code=$1,error_message=$2,
            finished_at=now() WHERE id=$3",
     )
     .bind(code)
@@ -1786,7 +1904,7 @@ async fn persist_model_usage(
     };
     let response = serde_json::to_value(events).unwrap_or_else(|_| json!([]));
     let _ = sqlx::query(
-        "UPDATE agent_runtime_model_calls SET status=$1,response=$2,usage=$3,cost=$4,
+        "UPDATE model_calls SET status=$1,response=$2,usage=$3,cost=$4,
            currency=$5,error_code=$6,error_message=$7,finished_at=now() WHERE id=$8",
     )
     .bind(status)
@@ -1801,7 +1919,7 @@ async fn persist_model_usage(
     .await;
     if status == "completed" {
         let _ = sqlx::query(
-            "INSERT INTO usage_entries(tenant_id,project_id,agent_runtime_run_id,model_id,
+            "INSERT INTO usage_entries(tenant_id,project_id,agent_run_id,model_id,
                input_tokens,cache_hit_input_tokens,output_tokens,cost,currency,receipt_key)
              VALUES(current_tenant(),NULL,$1,$2,$3,$4,$5,$6::numeric,$7,$8)
              ON CONFLICT DO NOTHING",
@@ -1817,7 +1935,7 @@ async fn persist_model_usage(
         .execute(&mut *tx)
         .await;
         let _ = sqlx::query(
-            "UPDATE agent_runtime_runs SET usage=jsonb_build_object(
+            "UPDATE agent_runs SET usage=jsonb_build_object(
                'input_tokens',COALESCE((usage->>'input_tokens')::bigint,0)+$2,
                'cache_hit_input_tokens',COALESCE((usage->>'cache_hit_input_tokens')::bigint,0)+$3,
                'output_tokens',COALESCE((usage->>'output_tokens')::bigint,0)+$4
@@ -2192,6 +2310,9 @@ async fn model_calls(
     if run.status != "running" {
         return Err(conflict("run_terminal", "Run 已不在运行状态"));
     }
+    if run.cancel_requested {
+        return Err(conflict("run_cancelled", "运行已收到取消或撤权请求"));
+    }
     let spec: proto::RunSpec = serde_json::from_value(run.spec.clone()).map_err(|error| {
         RtError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2200,7 +2321,7 @@ async fn model_calls(
         )
     })?;
     let existing: Option<ModelCallRow> = sqlx::query_as(
-        "SELECT id,status,response,error_code,error_message FROM agent_runtime_model_calls
+        "SELECT id,status,response,error_code,error_message FROM model_calls
          WHERE run_id=$1 AND client_request_id=$2",
     )
     .bind(run_id)
@@ -2231,7 +2352,7 @@ async fn model_calls(
         "SELECT COALESCE(SUM(cost),0)::float8,
                 COALESCE(SUM((usage->>'input_tokens')::bigint),0)::bigint,
                 COALESCE(SUM((usage->>'output_tokens')::bigint),0)::bigint
-         FROM agent_runtime_model_calls WHERE run_id=$1 AND status='completed'",
+         FROM model_calls WHERE run_id=$1 AND status='completed'",
     )
     .bind(run_id)
     .fetch_one(&mut *tx)
@@ -2278,7 +2399,7 @@ async fn model_calls(
 
     let model_call_id = Uuid::new_v4();
     let inserted: Option<Uuid> = sqlx::query_scalar(
-        "INSERT INTO agent_runtime_model_calls(id,tenant_id,run_id,step_no,client_request_id,status)
+        "INSERT INTO model_calls(id,tenant_id,run_id,step_no,client_request_id,status)
          VALUES($1,current_tenant(),$2,$3,$4,'running')
          ON CONFLICT (run_id,client_request_id) DO NOTHING RETURNING id",
     )
@@ -2433,7 +2554,7 @@ async fn append_raw_thread_event(
     payload: Value,
 ) -> std::result::Result<(), sqlx::Error> {
     let seq: i64 = sqlx::query_scalar(
-        "UPDATE agent_runtime_threads SET event_seq=event_seq+1,updated_at=now()
+        "UPDATE agent_threads SET event_seq=event_seq+1,updated_at=now()
          WHERE id=$1 RETURNING event_seq",
     )
     .bind(thread_id)
@@ -2591,7 +2712,7 @@ pub(super) async fn cancel_run(tx: &mut Tx, run_id: Uuid) -> Result<()> {
         .await
         .map_err(rt_error_to_api)?;
     let changed: Option<String> = sqlx::query_scalar(
-        "UPDATE agent_runtime_runs SET cancel_requested=true,
+        "UPDATE agent_runs SET cancel_requested=true,
        status=CASE WHEN status='running' THEN status ELSE 'cancelled' END,
        finished_at=CASE WHEN status='running' THEN finished_at ELSE now() END, updated_at=now()
        WHERE id=$1 AND status IN ('queued','starting','running')
@@ -2613,7 +2734,7 @@ pub(super) async fn cancel_run(tx: &mut Tx, run_id: Uuid) -> Result<()> {
     }
     if status == "cancelled" {
         sqlx::query(
-            "UPDATE agent_runtime_attempts SET state='cancelled',finished_at=now()
+            "UPDATE agent_attempts SET state='cancelled',finished_at=now()
           WHERE run_id=$1 AND state IN ('starting','running')",
         )
         .bind(run_id)
@@ -2640,7 +2761,7 @@ pub(super) async fn cancel_run(tx: &mut Tx, run_id: Uuid) -> Result<()> {
             .map_err(rt_error_to_api)?;
     } else {
         sqlx::query(
-            "UPDATE agent_runtime_threads SET input_queue_paused=true,updated_at=now() WHERE id=$1",
+            "UPDATE agent_threads SET input_queue_paused=true,updated_at=now() WHERE id=$1",
         )
         .bind(current.thread_id)
         .execute(&mut **tx)
@@ -2659,7 +2780,7 @@ pub(super) async fn cancel_run(tx: &mut Tx, run_id: Uuid) -> Result<()> {
 
 pub(super) async fn cancel_workspace_member(tx: &mut Tx, ws: Uuid, member: Uuid) -> Result<()> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT r.id FROM agent_runtime_runs r JOIN agent_runtime_threads t ON t.id=r.thread_id
+        "SELECT r.id FROM agent_runs r JOIN agent_threads t ON t.id=r.thread_id
        JOIN agent_workspace_sessions s ON s.id=t.origin_id
        WHERE t.origin_kind='workspace_session' AND s.workspace_id=$1 AND r.created_by=$2
        AND r.status IN ('queued','starting','running') ORDER BY r.id",
@@ -2692,11 +2813,21 @@ pub(super) async fn resume_run(tx: &mut Tx, run_id: Uuid) -> Result<()> {
             "只有已中断或已停止的运行可以恢复",
         ));
     }
+    if !run_authorization_valid(tx, run_id)
+        .await
+        .map_err(rt_error_to_api)?
+    {
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "permission_revoked",
+            "授权已撤销或智能体/版本已停用，不能恢复",
+        ));
+    }
     let _thread = load_thread(tx, run.thread_id, true)
         .await
         .map_err(rt_error_to_api)?;
     sqlx::query(
-        "UPDATE agent_runtime_tool_calls
+        "UPDATE tool_receipts
          SET status='uncertain',error_code=COALESCE(error_code,'tool_result_uncertain'),
              error_message=COALESCE(error_message,'运行中断，工具调用结果未知'),updated_at=now()
          WHERE run_id=$1 AND status='started'",
@@ -2705,7 +2836,7 @@ pub(super) async fn resume_run(tx: &mut Tx, run_id: Uuid) -> Result<()> {
     .execute(&mut **tx)
     .await?;
     let updated = sqlx::query(
-        "UPDATE agent_runtime_runs SET status='queued',cancel_requested=false,
+        "UPDATE agent_runs SET status='queued',cancel_requested=false,
            error_code=NULL,error_message=NULL,finished_at=NULL,updated_at=now()
          WHERE id=$1 AND status IN ('interrupted','cancelled')",
     )
@@ -2721,12 +2852,10 @@ pub(super) async fn resume_run(tx: &mut Tx, run_id: Uuid) -> Result<()> {
         ));
     }
     let current = load_run(tx, run_id).await.map_err(rt_error_to_api)?;
-    sqlx::query(
-        "UPDATE agent_runtime_threads SET input_queue_paused=false,updated_at=now() WHERE id=$1",
-    )
-    .bind(current.thread_id)
-    .execute(&mut **tx)
-    .await?;
+    sqlx::query("UPDATE agent_threads SET input_queue_paused=false,updated_at=now() WHERE id=$1")
+        .bind(current.thread_id)
+        .execute(&mut **tx)
+        .await?;
     emit_input_queue_updated(tx, current.thread_id, run_id, false).await?;
     append_thread_event(
         tx,
@@ -3015,10 +3144,7 @@ pub(crate) fn manager_mcp_server() -> proto::McpServerConfig {
         required: false,
         startup_timeout_ms: None,
         tool_timeout_ms: None,
-        enabled_tools: ["read_record", "search_knowledge"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
+        enabled_tools: ["read_record"].into_iter().map(str::to_owned).collect(),
         disabled_tools: Vec::new(),
     }
 }
@@ -3061,12 +3187,24 @@ async fn claim_next(
         .map_err(|error| error.error.message)?;
     let row: Option<(Uuid, i32, Value, Value, Uuid, Uuid)> = sqlx::query_as(
         "SELECT r.id,r.attempt,r.spec,r.input_versions,r.created_by,r.thread_id
-         FROM agent_runtime_runs r
-         JOIN agent_runtime_threads t ON t.id=r.thread_id
+         FROM agent_runs r
+         JOIN agent_threads t ON t.id=r.thread_id
          WHERE r.status='queued' AND NOT r.cancel_requested
-           AND NOT EXISTS(SELECT 1 FROM agent_runtime_runs active
+           AND NOT EXISTS(SELECT 1 FROM agent_runs active
              WHERE active.thread_id=r.thread_id AND active.status IN ('starting','running'))
            AND (r.trigger_input_id IS NULL OR NOT t.input_queue_paused)
+           AND (r.binding_id IS NULL
+             OR COALESCE((SELECT (br.limits->>'max_concurrent')::int
+                          FROM agent_binding_revisions br
+                          WHERE br.tenant_id=r.tenant_id AND br.binding_id=r.binding_id
+                            AND br.revision=r.binding_revision),0) <= 0
+             OR (SELECT count(*) FROM agent_runs running
+                 WHERE running.tenant_id=r.tenant_id AND running.binding_id=r.binding_id
+                   AND running.status IN ('starting','running'))
+                < (SELECT (br.limits->>'max_concurrent')::int
+                   FROM agent_binding_revisions br
+                   WHERE br.tenant_id=r.tenant_id AND br.binding_id=r.binding_id
+                     AND br.revision=r.binding_revision))
          ORDER BY r.created_at,r.id LIMIT 1",
     )
     .fetch_optional(&mut *tx)
@@ -3079,22 +3217,34 @@ async fn claim_next(
     };
     // All input/claim/finish paths lock the thread before changing run state.
     // This serialises two workers choosing different queued runs in one thread.
-    sqlx::query("SELECT id FROM agent_runtime_threads WHERE id=$1 FOR UPDATE")
+    sqlx::query("SELECT id FROM agent_threads WHERE id=$1 FOR UPDATE")
         .bind(thread_id)
         .execute(&mut *tx)
         .await
         .map_err(|error| error.to_string())?;
-    sqlx::query("SELECT id FROM agent_runtime_runs WHERE id=$1 FOR UPDATE")
+    sqlx::query("SELECT id FROM agent_runs WHERE id=$1 FOR UPDATE")
         .bind(run_id)
         .execute(&mut *tx)
         .await
         .map_err(|error| error.to_string())?;
     let runnable: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent_runtime_runs r
-           JOIN agent_runtime_threads t ON t.id=r.thread_id
+        "SELECT EXISTS(SELECT 1 FROM agent_runs r
+           JOIN agent_threads t ON t.id=r.thread_id
            WHERE r.id=$1 AND r.status='queued' AND NOT r.cancel_requested
-             AND (r.trigger_input_id IS NULL OR NOT t.input_queue_paused))
-           AND NOT EXISTS(SELECT 1 FROM agent_runtime_runs
+             AND (r.trigger_input_id IS NULL OR NOT t.input_queue_paused)
+           AND (r.binding_id IS NULL
+             OR COALESCE((SELECT (br.limits->>'max_concurrent')::int
+                          FROM agent_binding_revisions br
+                          WHERE br.tenant_id=r.tenant_id AND br.binding_id=r.binding_id
+                            AND br.revision=r.binding_revision),0) <= 0
+             OR (SELECT count(*) FROM agent_runs running
+                 WHERE running.tenant_id=r.tenant_id AND running.binding_id=r.binding_id
+                   AND running.status IN ('starting','running'))
+                < (SELECT (br.limits->>'max_concurrent')::int
+                   FROM agent_binding_revisions br
+                   WHERE br.tenant_id=r.tenant_id AND br.binding_id=r.binding_id
+                     AND br.revision=r.binding_revision)))
+           AND NOT EXISTS(SELECT 1 FROM agent_runs
              WHERE thread_id=$2 AND status IN ('starting','running'))",
     )
     .bind(run_id)
@@ -3109,13 +3259,45 @@ async fn claim_next(
     let run_row = load_run(&mut tx, run_id)
         .await
         .map_err(|error| error.error.message)?;
+    if !run_authorization_valid(&mut tx, run_id)
+        .await
+        .map_err(|error| error.error.message)?
+    {
+        // 领取代之前复验授权：已撤销的授权不能再取得新尝试或新凭据。
+        sqlx::query(
+            "UPDATE agent_runs SET status='cancelled',error_code='permission_revoked',
+               error_message='授权已撤销或智能体/版本已停用',
+               finished_at=COALESCE(finished_at,now()),updated_at=now()
+             WHERE id=$1 AND status='queued'",
+        )
+        .bind(run_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        let cancelled = load_run(&mut tx, run_id)
+            .await
+            .map_err(|error| error.error.message)?;
+        settle_inputs_for_terminal(&mut tx, &cancelled, true)
+            .await
+            .map_err(|error| error.error.message)?;
+        append_thread_event(
+            &mut tx,
+            cancelled.thread_id,
+            run_id,
+            proto::RuntimeEvent::RunUpdated(run_view(&cancelled)),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        tx.commit().await.map_err(|error| error.to_string())?;
+        return Ok(None);
+    }
     if run_row.trigger_message_id.is_none()
         && let Some(input_id) = run_row.trigger_input_id
     {
         let message = materialize_input(&mut tx, &run_row, input_id, "queued")
             .await
             .map_err(|error| error.error.message)?;
-        sqlx::query("UPDATE agent_runtime_runs SET trigger_message_id=$2 WHERE id=$1")
+        sqlx::query("UPDATE agent_runs SET trigger_message_id=$2 WHERE id=$1")
             .bind(run_id)
             .bind(message.id)
             .execute(&mut *tx)
@@ -3127,7 +3309,7 @@ async fn claim_next(
         Err(error) => {
             let message = format!("Run spec 无效：{error}");
             sqlx::query(
-                "UPDATE agent_runtime_runs SET status='failed',error_code='invalid_spec',
+                "UPDATE agent_runs SET status='failed',error_code='invalid_spec',
                    error_message=$1,finished_at=now(),updated_at=now() WHERE id=$2",
             )
             .bind(&message)
@@ -3157,7 +3339,7 @@ async fn claim_next(
     let token = format!("{}.{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let digest = agent_image();
     sqlx::query(
-        "UPDATE agent_runtime_runs SET status='running',attempt=$1,error_code=NULL,
+        "UPDATE agent_runs SET status='running',attempt=$1,error_code=NULL,
            error_message=NULL,updated_at=now(),started_at=COALESCE(started_at,now()),
            image_digest=$2 WHERE id=$3",
     )
@@ -3168,7 +3350,7 @@ async fn claim_next(
     .await
     .map_err(|error| error.to_string())?;
     sqlx::query(
-        "INSERT INTO agent_runtime_attempts(tenant_id,run_id,attempt_no,token_hash,state,
+        "INSERT INTO agent_attempts(tenant_id,run_id,attempt_no,token_hash,state,
            lease_expires_at,image_digest,started_at)
          VALUES($1,$2,$3,$4,'starting',now()+make_interval(secs => $5),$6,now())",
     )
@@ -3724,7 +3906,7 @@ async fn launch_claimed(
         .map_err(|error| error.error.message)?;
     let ended = if let Some(failure) = &failure {
         sqlx::query(
-            "UPDATE agent_runtime_runs SET status='failed',error_code='container_start_failed',
+            "UPDATE agent_runs SET status='failed',error_code='container_start_failed',
                error_message=$1,finished_at=now(),updated_at=now() WHERE id=$2",
         )
         .bind(failure.chars().take(500).collect::<String>())
@@ -3733,7 +3915,7 @@ async fn launch_claimed(
         .await
         .map_err(|error| error.to_string())?;
         sqlx::query(
-            "UPDATE agent_runtime_attempts SET state='failed',finished_at=now(),
+            "UPDATE agent_attempts SET state='failed',finished_at=now(),
                error_code='container_start_failed',error_message=$1
              WHERE run_id=$2 AND attempt_no=$3",
         )
@@ -3752,7 +3934,7 @@ async fn launch_claimed(
         true
     } else {
         sqlx::query(
-            "UPDATE agent_runtime_attempts SET state='running',container_id=$1
+            "UPDATE agent_attempts SET state='running',container_id=$1
              WHERE run_id=$2 AND attempt_no=$3",
         )
         .bind(container_id.as_deref())
@@ -3798,8 +3980,8 @@ async fn reap_expired(pool: &PgPool, tenant: Uuid) -> std::result::Result<usize,
         .map_err(|error| error.error.message)?;
     let expired: Vec<(Uuid, i32, Option<String>)> = sqlx::query_as(
         "SELECT a.run_id,a.attempt_no,a.container_id
-         FROM agent_runtime_attempts a
-         JOIN agent_runtime_runs r ON r.id=a.run_id
+         FROM agent_attempts a
+         JOIN agent_runs r ON r.id=a.run_id
          WHERE r.status IN ('starting','running')
            AND a.state IN ('starting','running')
            AND (a.lease_expires_at IS NULL OR a.lease_expires_at < now())",
@@ -3817,7 +3999,7 @@ async fn reap_expired(pool: &PgPool, tenant: Uuid) -> std::result::Result<usize,
             .await
             .map_err(|error| error.error.message)?;
         let changed = sqlx::query(
-            "UPDATE agent_runtime_runs SET status='interrupted',error_code='lease_expired',
+            "UPDATE agent_runs SET status='interrupted',error_code='lease_expired',
                error_message='运行租约过期，结果待确认',finished_at=now(),updated_at=now()
              WHERE id=$1 AND status IN ('starting','running')",
         )
@@ -3831,7 +4013,7 @@ async fn reap_expired(pool: &PgPool, tenant: Uuid) -> std::result::Result<usize,
         }
         reaped += 1;
         sqlx::query(
-            "UPDATE agent_runtime_attempts SET state='interrupted',finished_at=now()
+            "UPDATE agent_attempts SET state='interrupted',finished_at=now()
              WHERE run_id=$1 AND attempt_no=$2",
         )
         .bind(run_id)
@@ -3846,7 +4028,7 @@ async fn reap_expired(pool: &PgPool, tenant: Uuid) -> std::result::Result<usize,
             .await
             .map_err(|error| error.to_string())?;
         sqlx::query(
-            "UPDATE agent_runtime_tool_calls
+            "UPDATE tool_receipts
              SET status='uncertain',error_code=COALESCE(error_code,'tool_result_uncertain'),
                  error_message=COALESCE(error_message,'运行中断，工具调用结果未知'),updated_at=now()
              WHERE run_id=$1 AND status='started'",
@@ -4531,7 +4713,7 @@ async fn commit_standalone_workspace(
 
     let applied_paths: Vec<String> = plans.iter().map(|plan| plan.path.clone()).collect();
     let origin: Option<(String, Uuid)> =
-        sqlx::query_as("SELECT origin_kind,origin_id FROM agent_runtime_threads WHERE id=$1")
+        sqlx::query_as("SELECT origin_kind,origin_id FROM agent_threads WHERE id=$1")
             .bind(run.thread_id)
             .fetch_optional(&mut **tx)
             .await
@@ -4562,7 +4744,7 @@ async fn commit_standalone_workspace(
             .map_err(db_error)?;
         }
         let seq: i64 = sqlx::query_scalar(
-            "UPDATE agent_runtime_threads SET event_seq=event_seq+1,updated_at=now()
+            "UPDATE agent_threads SET event_seq=event_seq+1,updated_at=now()
              WHERE id=$1 RETURNING event_seq",
         )
         .bind(run.thread_id)
@@ -4661,6 +4843,9 @@ async fn workspace_commit_handler(
     }
     if run.status != "running" {
         return Err(conflict("run_terminal", "Run 已不在运行状态"));
+    }
+    if run.cancel_requested {
+        return Err(conflict("run_cancelled", "运行已收到取消或撤权请求"));
     }
     if request.changes.is_empty() || request.changes.len() > 20 {
         return Err(bad("invalid_commit", "一次 commit 需要 1 到 20 个变更"));
@@ -4926,7 +5111,7 @@ async fn workspace_commit_handler(
         .collect();
     if !applied_paths.is_empty() {
         let origin: Option<(String, Uuid)> =
-            sqlx::query_as("SELECT origin_kind,origin_id FROM agent_runtime_threads WHERE id=$1")
+            sqlx::query_as("SELECT origin_kind,origin_id FROM agent_threads WHERE id=$1")
                 .bind(run.thread_id)
                 .fetch_optional(&mut *tx)
                 .await
@@ -4968,7 +5153,7 @@ async fn workspace_commit_handler(
                     .map_err(db_error)?;
                 }
                 let seq: i64 = sqlx::query_scalar(
-                    "UPDATE agent_runtime_threads SET event_seq=event_seq+1,updated_at=now()
+                    "UPDATE agent_threads SET event_seq=event_seq+1,updated_at=now()
                      WHERE id=$1 RETURNING event_seq",
                 )
                 .bind(run.thread_id)
@@ -5121,8 +5306,8 @@ pub(super) async fn emit_question_event(
     question: &QuestionView,
 ) -> std::result::Result<(), sqlx::Error> {
     let origin: Option<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT r.thread_id,t.origin_id FROM agent_runtime_runs r
-         JOIN agent_runtime_threads t ON t.id=r.thread_id AND t.origin_kind='workspace_session'
+        "SELECT r.thread_id,t.origin_id FROM agent_runs r
+         JOIN agent_threads t ON t.id=r.thread_id AND t.origin_kind='workspace_session'
          WHERE r.id=$1",
     )
     .bind(question.run_id)
@@ -5132,7 +5317,7 @@ pub(super) async fn emit_question_event(
         return Ok(());
     };
     let seq: i64 = sqlx::query_scalar(
-        "UPDATE agent_runtime_threads SET event_seq=event_seq+1,updated_at=now()
+        "UPDATE agent_threads SET event_seq=event_seq+1,updated_at=now()
          WHERE id=$1 RETURNING event_seq",
     )
     .bind(thread_id)
@@ -5179,7 +5364,7 @@ fn tool_failure_response(call_id: &str, code: &str, message: &str) -> proto::Too
 
 async fn runtime_initiator_can_use_tools(tx: &mut Tx, run: &RunRow) -> RtResult<bool> {
     let origin: Option<(String, Uuid)> =
-        sqlx::query_as("SELECT origin_kind,origin_id FROM agent_runtime_threads WHERE id=$1")
+        sqlx::query_as("SELECT origin_kind,origin_id FROM agent_threads WHERE id=$1")
             .bind(run.thread_id)
             .fetch_optional(&mut **tx)
             .await
@@ -5251,7 +5436,7 @@ async fn tool_calls(
     let request_hash = sha256_hex(&serde_json::to_string(&request.arguments).unwrap_or_default());
     let existing: Option<ExistingToolCall> = sqlx::query_as(
         "SELECT status,content,error_code,error_message,name,attempt_no,args_hash
-         FROM agent_runtime_tool_calls WHERE run_id=$1 AND call_id=$2 FOR UPDATE",
+         FROM tool_receipts WHERE run_id=$1 AND call_id=$2 FOR UPDATE",
     )
     .bind(run_id)
     .bind(&request.call_id)
@@ -5342,6 +5527,9 @@ async fn tool_calls(
     if run.status != "running" {
         return Err(conflict("run_terminal", "Run 已不在运行状态"));
     }
+    if run.cancel_requested {
+        return Err(conflict("run_cancelled", "运行已收到取消或撤权请求"));
+    }
     let spec: proto::RunSpec = serde_json::from_value(run.spec.clone()).map_err(|error| {
         RtError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -5390,7 +5578,7 @@ async fn tool_calls(
     }
     if resume_existing {
         sqlx::query(
-            "UPDATE agent_runtime_tool_calls SET status='started',attempt_no=$2,step_no=$3,
+            "UPDATE tool_receipts SET status='started',attempt_no=$2,step_no=$3,
                arguments=$4,args_hash=$5,content=NULL,error_code=NULL,error_message=NULL,updated_at=now()
              WHERE run_id=$1 AND call_id=$6",
         )
@@ -5405,7 +5593,7 @@ async fn tool_calls(
         .map_err(db_error)?;
     } else {
         let inserted = sqlx::query(
-            "INSERT INTO agent_runtime_tool_calls(tenant_id,run_id,call_id,step_no,attempt_no,
+            "INSERT INTO tool_receipts(tenant_id,run_id,call_id,step_no,attempt_no,
                name,arguments,args_hash,status)
              VALUES(current_tenant(),$1,$2,$3,$4,$5,$6,$7,'started')
              ON CONFLICT (run_id,call_id) DO NOTHING",
@@ -5438,7 +5626,7 @@ async fn tool_calls(
     let response = match outcome {
         Ok(content) => {
             sqlx::query(
-                "UPDATE agent_runtime_tool_calls SET status='completed',content=$3,
+                "UPDATE tool_receipts SET status='completed',content=$3,
                    error_code=NULL,error_message=NULL,updated_at=now()
                  WHERE run_id=$1 AND call_id=$2",
             )
@@ -5460,7 +5648,7 @@ async fn tool_calls(
         Err((code, message)) => {
             let content = json!({"ok": false, "code": &code, "error": &message}).to_string();
             sqlx::query(
-                "UPDATE agent_runtime_tool_calls SET status='failed',content=$3,
+                "UPDATE tool_receipts SET status='failed',content=$3,
                    error_code=$4,error_message=$5,updated_at=now()
                  WHERE run_id=$1 AND call_id=$2",
             )
@@ -5546,7 +5734,7 @@ pub(super) async fn create_origin_run(
     input_versions: &Value,
 ) -> std::result::Result<Uuid, sqlx::Error> {
     let thread_id: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM agent_runtime_threads
+        "SELECT id FROM agent_threads
          WHERE origin_kind=$1 AND origin_id=$2",
     )
     .bind(origin_kind)
@@ -5558,7 +5746,7 @@ pub(super) async fn create_origin_run(
         None => {
             let id = Uuid::new_v4();
             sqlx::query(
-                "INSERT INTO agent_runtime_threads(id,tenant_id,origin_kind,origin_id,title,created_by)
+                "INSERT INTO agent_threads(id,tenant_id,origin_kind,origin_id,title,created_by)
                  VALUES($1,current_tenant(),$2,$3,$4,$5)",
             )
             .bind(id)
@@ -5572,7 +5760,7 @@ pub(super) async fn create_origin_run(
         }
     };
     let seq: i64 = sqlx::query_scalar(
-        "UPDATE agent_runtime_threads SET message_seq=message_seq+1,updated_at=now()
+        "UPDATE agent_threads SET message_seq=message_seq+1,updated_at=now()
          WHERE id=$1 RETURNING message_seq",
     )
     .bind(thread_id)
@@ -5602,7 +5790,7 @@ pub(super) async fn enqueue(
 ) -> std::result::Result<Uuid, sqlx::Error> {
     let run_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO agent_runtime_runs(id,tenant_id,thread_id,trigger_message_id,spec,spec_hash,
+        "INSERT INTO agent_runs(id,tenant_id,thread_id,trigger_message_id,spec,spec_hash,
            status,attempt,created_by,input_versions)
          VALUES($1,current_tenant(),$2,$3,$4,'','queued',0,$5,$6)",
     )
@@ -5617,90 +5805,6 @@ pub(super) async fn enqueue(
     Ok(run_id)
 }
 
-/// Publishes terminal agent-definition test runs into the `agent_runs` rows
-/// that the existing runs API and UI read. Test runs execute as ordinary
-/// unified runtime runs; this is the same delivery step the worker performs
-/// for workflow agent nodes.
-type AgentTestDeliveryRow = (
-    Uuid,
-    String,
-    Option<Value>,
-    Option<String>,
-    Option<String>,
-    String,
-    Option<String>,
-);
-
-pub(crate) async fn deliver_agent_tests(
-    pool: &PgPool,
-    tenant: Uuid,
-) -> std::result::Result<usize, String> {
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
-    set_tenant(&mut tx, tenant)
-        .await
-        .map_err(|error| error.error.message)?;
-    let rows: Vec<AgentTestDeliveryRow> = sqlx::query_as(
-        "SELECT r.id,rr.status,rr.result,rr.error_code,rr.error_message,a.name,m.name
-         FROM agent_runs r
-         JOIN agent_runtime_runs rr ON rr.id=r.agent_runtime_run_id
-         JOIN agents a ON a.id=r.agent_id
-         LEFT JOIN models m ON m.id=r.model_id
-         WHERE r.status='pending'
-           AND rr.status IN ('completed','failed','cancelled','interrupted')",
-    )
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?;
-    let mut delivered = 0usize;
-    for (run_id, status, result, error_code, error_message, agent_name, model_name) in rows {
-        let (new_status, output) = if status == "completed" {
-            let value = result.unwrap_or(Value::Null);
-            let text = value
-                .get("output_text")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let structured = value.get("structured").cloned().unwrap_or(Value::Null);
-            (
-                "completed",
-                json!({
-                    "text": text,
-                    "model": model_name,
-                    "agent": agent_name,
-                    "actions": [],
-                    "structured": structured,
-                }),
-            )
-        } else {
-            (
-                "failed",
-                json!({
-                    "error": error_message
-                        .or(error_code.clone())
-                        .unwrap_or_else(|| format!("智能体运行状态为 {status}")),
-                    "error_code": error_code,
-                    "model": model_name,
-                    "agent": agent_name,
-                    "actions": [],
-                }),
-            )
-        };
-        delivered += sqlx::query(
-            "UPDATE agent_runs SET status=$2,output=$3,updated_at=now()
-             WHERE id=$1 AND status='pending'",
-        )
-        .bind(run_id)
-        .bind(new_status)
-        .bind(&output)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| error.to_string())?
-        .rows_affected() as usize;
-    }
-    tx.commit().await.map_err(|error| error.to_string())?;
-    Ok(delivered)
-}
-
 // ---- Read-only platform tools ---------------------------------------------
 
 async fn run_project_id(tx: &mut Tx, run: &RunRow) -> RtResult<Option<Uuid>> {
@@ -5709,7 +5813,7 @@ async fn run_project_id(tx: &mut Tx, run: &RunRow) -> RtResult<Option<Uuid>> {
 
 async fn project_id_for_thread(tx: &mut Tx, thread_id: Uuid) -> RtResult<Option<Uuid>> {
     let origin: Option<(String, Uuid)> =
-        sqlx::query_as("SELECT origin_kind,origin_id FROM agent_runtime_threads WHERE id=$1")
+        sqlx::query_as("SELECT origin_kind,origin_id FROM agent_threads WHERE id=$1")
             .bind(thread_id)
             .fetch_optional(&mut **tx)
             .await
@@ -5815,7 +5919,7 @@ async fn execute_platform_tool(
             });
     }
     let input_versions: Value =
-        sqlx::query_scalar("SELECT input_versions FROM agent_runtime_runs WHERE id=$1")
+        sqlx::query_scalar("SELECT input_versions FROM agent_runs WHERE id=$1")
             .bind(run.id)
             .fetch_one(&mut **tx)
             .await
@@ -5829,11 +5933,20 @@ async fn execute_platform_tool(
         .filter_map(Value::as_str)
         .filter_map(|id| Uuid::parse_str(id).ok())
         .collect();
+    let allowed_knowledge_base_ids = input_versions
+        .get("knowledge_base_ids")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|id| Uuid::parse_str(id).ok())
+        .collect();
     let context = super::tool_service::ToolContext {
         membership_id: run.created_by,
         project_id: run_project_id(tx, run).await.unwrap_or(None),
         runtime_run_id: Some(run.id),
         allowed_repository_ids,
+        allowed_knowledge_base_ids,
         ..Default::default()
     };
     match name {

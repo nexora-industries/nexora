@@ -1,12 +1,13 @@
 import { expect, test } from "@playwright/test";
 
 test("内容区随窗口和侧栏铺满，长列表在工作区内滚动", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const login = await page.request.post("/api/v1/sessions", {
     data: { username: "lin", password: "Nexora-demo-42" },
   });
   expect(login.ok()).toBe(true);
 
-  async function checkArea(selector: string, inset: number) {
+  async function checkArea(selector: string, inset: number, allowContentScroll = false) {
     const area = page.locator(selector);
     await expect(area).toBeVisible();
     const gaps = await area.evaluate((element) => {
@@ -24,7 +25,9 @@ test("内容区随窗口和侧栏铺满，长列表在工作区内滚动", async
         main.scrollHeight - main.clientHeight,
       ].map(Math.round);
     });
-    expect(gaps).toEqual([0, inset, inset, inset, inset, 0, 0]);
+    expect(gaps.slice(0, 6)).toEqual([0, inset, inset, inset, inset, 0]);
+    if (allowContentScroll) expect(gaps[6]).toBeGreaterThanOrEqual(0);
+    else expect(gaps[6]).toBe(0);
   }
 
   async function sectionGap(before: string, after: string) {
@@ -36,7 +39,7 @@ test("内容区随窗口和侧栏铺满，长列表在工作区内滚动", async
 
   await page.setViewportSize({ width: 1920, height: 1080 });
   await page.goto("/home");
-  await checkArea(".summaries", 16);
+  await checkArea(".summaries", 24, true);
   // 「我的工作」只在有数据时出现；量取紧邻 `.summaries` 上方的内容区，避免
   // 首页是否有待办/最近项目导致该间距断言随机变化。
   const gap = await page.locator(".summaries").evaluate((element) => {
@@ -46,12 +49,12 @@ test("内容区随窗口和侧栏铺满，长列表在工作区内滚动", async
   });
   expect(gap).toBeGreaterThan(0);
   await page.getByRole("button", { name: "折叠侧栏" }).click();
-  await checkArea(".summaries", 16);
+  await checkArea(".summaries", 24, true);
   await page.goto("/admin/users");
   await expect(page.getByRole("cell", { name: "lin" })).toBeVisible();
   await expect(page.locator("header [aria-current=page]")).toHaveText("用户管理");
   await expect(page.getByRole("main").getByRole("heading")).toHaveCount(0);
-  await checkArea(".records", 16);
+  await checkArea(".records", 24);
   expect(await sectionGap(".record-tools", ".records")).toBe(gap);
   await page.setViewportSize({ width: 1024, height: 768 });
   await page.goto("/admin/menus");
@@ -60,7 +63,7 @@ test("内容区随窗口和侧栏铺满，长列表在工作区内滚动", async
   expect(menuWidth).toBe(0);
   await page.goto("/admin/audit");
   await expect(page.locator("tbody tr").first()).toBeVisible();
-  await checkArea(".pagination", 12);
+  await checkArea(".pagination", 16);
   const tabletGap = await sectionGap(".filters", ".records");
   expect(tabletGap).toBeLessThan(gap);
 

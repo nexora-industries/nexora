@@ -15,6 +15,8 @@ import { DialogProvider } from "./components/dialog-provider";
 import { Button } from "./components/ui/button";
 import { TooltipProvider } from "./components/ui/tooltip";
 import { Agents } from "./features/agents";
+import { AgentRuns } from "./features/agent-runs";
+import { Assistants } from "./features/assistants";
 import { AgentWorkspaces } from "./features/agent-workspaces";
 import { Audit } from "./features/audit";
 import { CalendarPage } from "./features/calendar";
@@ -96,7 +98,7 @@ function Shell({ me }: Props) {
     );
   }
   const projectMatch = path.match(
-    /^\/projects\/([^/]+)(?:\/(?:views\/([^/]+)|(overview)|(settings)(?:\/(?:general|members|upgrade|code|workspace))?|(workspace)|(plan)|(costs)|(deliveries)))?$/,
+    /^\/projects\/([^/]+)(?:\/(?:views\/([^/]+)|(overview)|(settings)(?:\/(?:general|members|upgrade|code|workspace|agents))?|(workspace)|(plan)|(costs)|(deliveries)|(agents)))?$/,
   );
   if (projectMatch && allowed.some((item) => item.key === "projects")) {
     return (
@@ -115,7 +117,9 @@ function Shell({ me }: Props) {
                   ? "plan"
                   : projectMatch[7] === "costs"
                     ? "cost"
-                    : projectMatch[8] === "deliveries" ? "deliveries" : undefined
+                    : projectMatch[8] === "deliveries"
+                      ? "deliveries"
+                      : projectMatch[9] === "agents" ? "agents" : undefined
         }
       />
     );
@@ -164,6 +168,8 @@ function Shell({ me }: Props) {
     audit: Audit,
     calendar: CalendarPage,
     mcp: Mcp,
+    "agent-runs": AgentRuns,
+    assistants: Assistants,
   };
   const Page = page && pages[page.key];
   const links = allowed.filter((m) => m.parent === (page?.key === "agents" ? "agents" : "admin"));

@@ -2,19 +2,39 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   ArrowDown,
   ArrowUp,
+  CalendarDays,
   Check,
   ChevronDown,
+  CircleCheck,
+  CircleDot,
+  Columns3,
   Copy,
+  FileCode2,
+  Hash,
+  Layers,
+  ListChecks,
+  ListFilter,
+  LockKeyhole,
+  type LucideIcon,
+  PanelsTopLeft,
   PlayCircle,
   Plus,
   Redo2,
   Save,
   Send,
+  Settings2,
+  ShieldCheck,
+  TableProperties,
+  ToggleLeft,
   Trash2,
+  Type,
   Undo2,
+  UserRound,
+  Waypoints,
+  Workflow,
   X,
 } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { TemplateLayout } from "../app/template-layout";
 import { Feedback, field, Modal, RecordFilters, Table } from "../components/common";
@@ -34,6 +54,7 @@ import {
 } from "../lib/fields";
 import type { Props } from "./members";
 import { FlowDesigner, JsonEditor, type TemplateDraft } from "./flow-designer";
+import "./template-editor.css";
 
 type FieldDef = Models["FieldDef"];
 type ViewDef = Models["ViewDef"];
@@ -204,7 +225,11 @@ export function Templates({ me }: Props) {
         </div>
       </div>
       <Feedback error={list.error} loading={list.isPending} />
-      <Table kind="templates" heads={["模板", "说明", "视图", "版本", "更新时间", "操作"]} empty={pageRows.length === 0}>
+      <Table
+        kind="templates"
+        heads={["模板", "说明", "视图", "版本", "更新时间", "操作"]}
+        empty={pageRows.length === 0}
+      >
         {pageRows.map((t) => (
           <tr key={t.id}>
             <td>
@@ -227,7 +252,11 @@ export function Templates({ me }: Props) {
                 <Button
                   variant="link"
                   title="复制模板"
-                  onClick={() => save.mutate(() => api.POST("/api/v1/templates/{id}/copy", { params: { path: { id: t.id } } }))}
+                  onClick={() =>
+                    save.mutate(() =>
+                      api.POST("/api/v1/templates/{id}/copy", { params: { path: { id: t.id } } }),
+                    )
+                  }
                 >
                   <Copy size={15} />
                 </Button>
@@ -260,11 +289,7 @@ export function Templates({ me }: Props) {
           <span className="muted text-sm mr-auto">
             第 {currentPage} / {totalPages} 页
           </span>
-          <Button
-            variant="outline"
-            disabled={currentPage <= 1}
-            onClick={() => setPage(currentPage - 1)}
-          >
+          <Button variant="outline" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>
             上一页
           </Button>
           {currentPage}
@@ -356,46 +381,74 @@ export function Templates({ me }: Props) {
         </Modal>
       )}
       <p className="muted text-sm mt-4">
-        {me.permissions.includes("templates") ? "默认提供通用协作、活动筹备和软件研发三个示例模板。" : ""}
+        {me.permissions.includes("templates")
+          ? "默认提供通用协作、活动筹备和软件研发三个示例模板。"
+          : ""}
       </p>
     </>
   );
 }
 
+const fieldIcons: Record<string, LucideIcon> = {
+  text: Type,
+  html: FileCode2,
+  number: Hash,
+  date: CalendarDays,
+  boolean: ToggleLeft,
+  select: CircleDot,
+  multiselect: ListChecks,
+  member: UserRound,
+  record: Waypoints,
+  list: ListFilter,
+};
+
+function FieldHead() {
+  return (
+    <div className="field-head" aria-hidden="true">
+      <span>字段名称</span>
+      <span>字段标识</span>
+      <span>字段类型</span>
+      <span>选项 / 引用</span>
+      <span>默认值</span>
+      <span>必填</span>
+    </div>
+  );
+}
+
 function FieldRow({
   field,
-  index,
   system,
   onSave,
   onRemove,
 }: {
   field: FieldDef;
-  index: number;
   system: boolean;
   onSave: (field: FieldDef) => void;
   onRemove: () => void;
 }) {
+  const Icon = fieldIcons[field.type] ?? Type;
+  const hasOptions = field.type === "select" || field.type === "multiselect";
+  // Keep the trailing separator visible while the next item is being typed.
+  const [optionsText, setOptionsText] = useState<string | null>(null);
+  const [multiDefault, setMultiDefault] = useState<string | null>(null);
   return (
     <div className="field-row">
-      <div className="row gap-2">
+      <label className="field-name">
+        <span className={`field-icon type-${field.type}`}>
+          <Icon size={16} />
+        </span>
         <input
-          aria-label="字段标识"
-          className="mono"
-          value={field.key}
-          disabled={system}
-          onChange={(e) => onSave({ ...field, key: e.target.value })}
+          aria-label="字段名称"
+          value={field.name}
+          onChange={(e) => onSave({ ...field, name: e.target.value })}
         />
-        <span className="tag">{system ? "系统字段" : `字段 ${index + 1}`}</span>
-        {!system && (
-          <Button variant="ghost" title="删除字段" onClick={onRemove}>
-            <X size={15} />
-          </Button>
-        )}
-      </div>
+      </label>
       <input
-        aria-label="字段名称"
-        value={field.name}
-        onChange={(e) => onSave({ ...field, name: e.target.value })}
+        aria-label="字段标识"
+        className="mono"
+        value={field.key}
+        disabled={system}
+        onChange={(e) => onSave({ ...field, key: e.target.value })}
       />
       <select
         aria-label="字段类型"
@@ -422,28 +475,23 @@ function FieldRow({
         ))}
         {field.type === "list" && <option value="list">列表（系统）</option>}
       </select>
-      <label className="inline-check">
-        <input
-          type="checkbox"
-          checked={field.required}
-          onChange={(e) => onSave({ ...field, required: e.target.checked })}
-        />
-        必填
-      </label>
-      {(field.type === "select" || field.type === "multiselect") && (
+      {hasOptions && (
         <input
           aria-label="选项"
-          placeholder="选项用逗号分隔"
-          value={(field.options ?? []).join(",")}
-          onChange={(e) =>
+          placeholder="用逗号分隔"
+          title="多个选项用逗号分隔"
+          value={optionsText ?? (field.options ?? []).join("，")}
+          onBlur={() => setOptionsText(null)}
+          onChange={(e) => {
+            setOptionsText(e.target.value);
             onSave({
               ...field,
               options: e.target.value
-                .split(/[,，]/)
+                .split(/[,，、]/)
                 .map((item) => item.trim())
                 .filter(Boolean),
-            })
-          }
+            });
+          }}
         />
       )}
       {field.type === "record" && (
@@ -453,6 +501,76 @@ function FieldRow({
           value={field.ref_view ?? ""}
           onChange={(e) => onSave({ ...field, ref_view: e.target.value || null })}
         />
+      )}
+      {!hasOptions && field.type !== "record" && <span className="field-dash">—</span>}
+      {field.type === "list" && <span className="field-dash">—</span>}
+      {field.type !== "list" && (
+        // biome-ignore lint/a11y/noLabelWithoutControl: the input depends on the field type
+        <label className="field-default">
+          <span className="sr-only">默认值</span>
+          {field.type === "boolean" ? (
+            <select
+              value={defaultText(field)}
+              onChange={(e) => onSave({ ...field, default: parseDefault(field, e.target.value) })}
+            >
+              <option value="">未设置</option>
+              <option value="true">是</option>
+              <option value="false">否</option>
+            </select>
+          ) : field.type === "select" ? (
+            <select
+              value={defaultText(field)}
+              onChange={(e) => onSave({ ...field, default: parseDefault(field, e.target.value) })}
+            >
+              <option value="">未设置</option>
+              {(field.options ?? []).map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
+            </select>
+          ) : field.type === "html" ? (
+            <textarea
+              className="textarea"
+              rows={2}
+              placeholder="可粘贴 HTML"
+              value={defaultText(field)}
+              onChange={(e) => onSave({ ...field, default: parseDefault(field, e.target.value) })}
+            />
+          ) : (
+            <input
+              placeholder={field.type === "multiselect" ? "用逗号分隔" : "未设置"}
+              value={multiDefault ?? defaultText(field)}
+              onBlur={() => setMultiDefault(null)}
+              onChange={(e) => {
+                if (field.type === "multiselect") setMultiDefault(e.target.value);
+                onSave({ ...field, default: parseDefault(field, e.target.value) });
+              }}
+            />
+          )}
+        </label>
+      )}
+      <label className="inline-check field-required">
+        <input
+          type="checkbox"
+          aria-label="必填"
+          checked={field.required}
+          onChange={(e) => onSave({ ...field, required: e.target.checked })}
+        />
+        <span>必填</span>
+      </label>
+      {system ? (
+        <LockKeyhole className="field-lock" size={14} aria-label="系统字段" />
+      ) : (
+        <Button
+          variant="ghost"
+          className="field-remove"
+          aria-label="删除字段"
+          title="删除字段"
+          onClick={onRemove}
+        >
+          <Trash2 size={15} />
+        </Button>
       )}
       {field.type === "html" && (
         <label className="inline-default">
@@ -495,48 +613,6 @@ function FieldRow({
           />
         </label>
       )}
-      {field.type !== "list" && (
-        // biome-ignore lint/a11y/noLabelWithoutControl: the input depends on the field type
-        <label className="inline-default">
-          默认值
-          {field.type === "boolean" ? (
-            <select
-              value={defaultText(field)}
-              onChange={(e) => onSave({ ...field, default: parseDefault(field, e.target.value) })}
-            >
-              <option value="">未设置</option>
-              <option value="true">是</option>
-              <option value="false">否</option>
-            </select>
-          ) : field.type === "select" ? (
-            <select
-              value={defaultText(field)}
-              onChange={(e) => onSave({ ...field, default: parseDefault(field, e.target.value) })}
-            >
-              <option value="">未设置</option>
-              {(field.options ?? []).map((option) => (
-                <option key={option} value={option}>
-                  {option}
-                </option>
-              ))}
-            </select>
-          ) : field.type === "html" ? (
-            <textarea
-              className="textarea"
-              rows={2}
-              placeholder="可粘贴 HTML"
-              value={defaultText(field)}
-              onChange={(e) => onSave({ ...field, default: parseDefault(field, e.target.value) })}
-            />
-          ) : (
-            <input
-              placeholder={field.type === "multiselect" ? "用逗号分隔" : ""}
-              value={defaultText(field)}
-              onChange={(e) => onSave({ ...field, default: parseDefault(field, e.target.value) })}
-            />
-          )}
-        </label>
-      )}
     </div>
   );
 }
@@ -549,6 +625,55 @@ function layoutKey(layout: Models["ObjectLayout"]) {
   return key;
 }
 
+const sections = [
+  { id: "basics", name: "基础信息", icon: Settings2 },
+  { id: "fields", name: "字段管理", icon: TableProperties },
+  { id: "form", name: "表单与列", icon: Columns3 },
+  { id: "permissions", name: "角色权限", icon: ShieldCheck },
+  { id: "layouts", name: "布局与审批", icon: Layers },
+];
+
+function DisplayPreview({ mode }: { mode: string }) {
+  return (
+    <svg viewBox="0 0 104 56" aria-hidden="true" className="display-preview">
+      {mode === "grid" ? (
+        [0, 1, 2, 3].map((item) => (
+          <g key={item} transform={`translate(${(item % 2) * 50 + 5} ${Math.floor(item / 2) * 26 + 4})`}>
+            <rect width="44" height="21" rx="4" fill="currentColor" opacity=".14" />
+            <rect x="5" y="5" width="11" height="4" rx="2" fill="currentColor" />
+            <rect x="5" y="13" width="29" height="3" rx="1.5" fill="currentColor" opacity=".5" />
+          </g>
+        ))
+      ) : mode === "tree" ? (
+        <g fill="currentColor">
+          <path
+            d="M14 12v32h24M14 28h24"
+            stroke="currentColor"
+            strokeWidth="2"
+            fill="none"
+            opacity=".6"
+          />
+          {[0, 1, 2].map((item) => (
+            <g key={item} transform={`translate(${item ? 34 : 8} ${item * 16 + 6})`}>
+              <rect width="12" height="12" rx="3" />
+              <rect x="18" y="3" width="39" height="6" rx="3" opacity=".4" />
+            </g>
+          ))}
+        </g>
+      ) : (
+        [0, 1, 2].map((item) => (
+          <g key={item} transform={`translate(5 ${item * 17 + 4})`} fill="currentColor">
+            <rect width="94" height="14" rx="3" opacity=".14" />
+            <circle cx="9" cy="7" r="3" />
+            <rect x="18" y="5" width={item === 1 ? 30 : 40} height="4" rx="2" opacity=".75" />
+            <rect x="73" y="5" width="15" height="4" rx="2" opacity=".4" />
+          </g>
+        ))
+      )}
+    </svg>
+  );
+}
+
 function ViewDesigner({
   view,
   views,
@@ -558,6 +683,42 @@ function ViewDesigner({
   views: ViewDef[];
   onChange: (view: ViewDef) => void;
 }) {
+  const content = useRef<HTMLDivElement>(null);
+  const jumpPosition = useRef<number | null>(null);
+  const [currentSection, setCurrentSection] = useState("basics");
+  const jumps = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const nav = jumps.current;
+    const active = nav?.querySelector<HTMLElement>(`[aria-controls="view-${currentSection}"]`);
+    if (nav && active && nav.scrollWidth > nav.clientWidth) {
+      nav.scrollLeft = active.offsetLeft + (active.offsetWidth - nav.clientWidth) / 2;
+    }
+  }, [currentSection]);
+  function jumpTo(id: string) {
+    const target = content.current?.querySelector<HTMLElement>(`#view-${id}`);
+    if (!target || !content.current) return;
+    content.current.scrollTop = target.offsetTop;
+    jumpPosition.current = content.current.scrollTop;
+    setCurrentSection(id);
+  }
+  function trackSection() {
+    const panel = content.current;
+    if (!panel || panel.scrollTop === jumpPosition.current) return;
+    jumpPosition.current = null;
+    const atEnd = panel.scrollTop + panel.clientHeight >= panel.scrollHeight - 2;
+    const active = [...sections].reverse().find(({ id }) => {
+      const top = panel.querySelector<HTMLElement>(`#view-${id}`)?.offsetTop;
+      return top !== undefined && top <= panel.scrollTop + 12;
+    });
+    setCurrentSection(atEnd ? "layouts" : (active?.id ?? "basics"));
+  }
+  function focusNewInput(selector: string) {
+    requestAnimationFrame(() => {
+      const input = content.current?.querySelector<HTMLInputElement>(selector);
+      input?.closest(".field-row, .view-layout")?.scrollIntoView({ block: "nearest" });
+      input?.select();
+    });
+  }
   const fields = view.fields ?? [];
   const columns = view.columns ?? [];
   const defaults = view.default_columns ?? [];
@@ -584,9 +745,7 @@ function ViewDesigner({
       ...view,
       fields: fields.map((f, i) => (i === index ? next : f)),
       columns: rename ? columns.map((c) => (c === old.key ? next.key : c)) : columns,
-      default_columns: rename
-        ? defaults.map((c) => (c === old.key ? next.key : c))
-        : defaults,
+      default_columns: rename ? defaults.map((c) => (c === old.key ? next.key : c)) : defaults,
       form: rename ? form.map((key) => (key === old.key ? next.key : key)) : form,
     });
   }
@@ -610,6 +769,7 @@ function ViewDesigner({
       ...view,
       fields: [...fields, { key, name: "新字段", type: "text", system: false, required: false }],
     });
+    focusNewInput(".custom-fields .field-row:last-child .field-name input");
   }
   function removeField(index: number, key: string) {
     onChange({
@@ -642,355 +802,388 @@ function ViewDesigner({
   const addable = fields.filter((f) => f.type !== "list" && !columns.includes(f.key));
   return (
     <div className="view-designer">
-      <section className="design-section">
-        <h2>基础信息</h2>
-        <div className="form-grid two">
-          <label>
-            视图名称
-            <input
-              value={view.name}
-              onChange={(e) => onChange({ ...view, name: e.target.value })}
-            />
-          </label>
-          <label>
-            视图标识
-            <input
-              className="mono"
-              value={view.key}
-              onChange={(e) => onChange({ ...view, key: e.target.value })}
-            />
-          </label>
-          <label className="span-2">
-            视图说明
-            <textarea
-              rows={2}
-              value={view.description ?? ""}
-              onChange={(e) => onChange({ ...view, description: e.target.value })}
-            />
-          </label>
-          <label>
-            默认展示方式
-            <select
-              value={view.display}
-              onChange={(e) => onChange({ ...view, display: e.target.value })}
-            >
-              {displayModes.map((d) => (
-                <option key={d.value} value={d.value}>
-                  {d.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-      </section>
-
-      <section className="design-section">
-        <div className="section-head">
-          <h2>同一业务对象的其他视图</h2>
-          <Button
-            variant="outline"
-            onClick={() =>
-              onChange({
-                ...view,
-                layouts: [
-                  ...(view.layouts ?? []),
-                  {
-                    name: "布局 " + ((view.layouts?.length ?? 0) + 1),
-                    display: view.display ?? "list",
-                    columns: [],
-                    create_form: [],
-                    edit_form: [],
-                  },
-                ],
-              })
-            }
+      <nav ref={jumps} className="view-jumps" aria-label="视图设置分区">
+        <strong title={view.name || view.key}>
+          <PanelsTopLeft size={17} />
+          <span className="truncate">{view.name || view.key || "未命名视图"}</span>
+        </strong>
+        {sections.map(({ id, name, icon: Icon }) => (
+          <button
+            key={id}
+            type="button"
+            aria-controls={`view-${id}`}
+            aria-current={currentSection === id ? "location" : undefined}
+            onClick={() => jumpTo(id)}
           >
-            新增布局
-          </Button>
-        </div>
-        <p className="muted text-sm">
-          共享记录、流程和权限。未指定列或表单时沿用默认配置。隐藏字段仅影响展示。
-        </p>
-        {(view.layouts ?? []).map((layout, index) => {
-          const key = layoutKey(layout);
-          const update = (patch: Partial<Models["ObjectLayout"]>) => {
-            const next = { ...layout, ...patch };
-            layoutKeys.set(next, key);
-            onChange({ ...view, layouts: view.layouts?.map((item) => (item === layout ? next : item)) });
-          };
-          return (
-            <fieldset key={key} className="grid gap-2 p-3 rounded border">
-              <div className="row gap-2">
+            <Icon size={16} />
+            {name}
+          </button>
+        ))}
+      </nav>
+      <div className="view-scroll" ref={content} onScroll={trackSection}>
+        <section className="design-section" id="view-basics">
+          <h2>基础信息</h2>
+          <div className="view-basics">
+            <div className="form-grid two">
+              <label>
+                视图名称
+                <input value={view.name} onChange={(e) => onChange({ ...view, name: e.target.value })} />
+              </label>
+              <label>
+                视图标识
                 <input
-                  aria-label="布局名称"
-                  value={layout.name}
-                  onChange={(e) => update({ name: e.target.value })}
+                  className="mono"
+                  value={view.key}
+                  onChange={(e) => onChange({ ...view, key: e.target.value })}
                 />
-                <select
-                  aria-label="布局展示方式"
-                  value={layout.display}
-                  onChange={(e) => update({ display: e.target.value })}
-                >
-                  {displayModes.map((mode) => (
-                    <option key={mode.value} value={mode.value}>
-                      {mode.label}
-                    </option>
-                  ))}
-                </select>
-                <Button
-                  variant="outline"
-                  onClick={() =>
-                    onChange({ ...view, layouts: view.layouts?.filter((_, i) => i !== index) })
-                  }
-                >
-                  删除布局
-                </Button>
+              </label>
+              <label className="span-2">
+                视图说明
+                <textarea
+                  rows={2}
+                  placeholder="简要说明这个视图的用途"
+                  value={view.description ?? ""}
+                  onChange={(e) => onChange({ ...view, description: e.target.value })}
+                />
+              </label>
+            </div>
+            <fieldset className="display-picker">
+              <legend>默认展示方式</legend>
+              <div>
+                {displayModes.map(({ value, label }) => (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={(view.display ?? "list") === value}
+                    onClick={() => {
+                      if (view.display !== value) onChange({ ...view, display: value });
+                    }}
+                  >
+                    <DisplayPreview mode={value} />
+                    {label}
+                    {(view.display ?? "list") === value && <Check size={14} />}
+                  </button>
+                ))}
               </div>
-              {(["columns", "create_form", "edit_form"] as const).map((kind) => (
-                <details key={kind}>
-                  <summary>
-                    {{ columns: "显示列", create_form: "新建表单", edit_form: "编辑表单" }[kind]} ·{" "}
-                    {layout[kind]?.length || "默认"}
-                  </summary>
-                  <div className="flex flex-wrap gap-3">
-                    {view.fields
-                      ?.filter((field) =>
-                        kind === "columns" ? columns.includes(field.key) : !field.system,
-                      )
-                      .map((field) => {
-                        const selected = layout[kind] ?? [];
-                        return (
-                          <label key={field.key} className="row gap-1">
-                            <input
-                              type="checkbox"
-                              checked={selected.includes(field.key)}
-                              onChange={(e) =>
-                                update({
-                                  [kind]: e.target.checked
-                                    ? [...selected, field.key]
-                                    : selected.filter((k) => k !== field.key),
-                                })
-                              }
-                            />
-                            {field.name}
-                          </label>
-                        );
-                      })}
-                  </div>
-                </details>
-              ))}
             </fieldset>
-          );
-        })}
-        <details>
-          <summary>审批条件</summary>
-          <p className="muted text-sm">
-            每条规则指定字段和阻塞提示。可选 node 限制节点，one_of 限制允许值，省略允许值时要求非空。
-          </p>
-          <JsonEditor
-            key={JSON.stringify(view.approval_rules)}
-            label="审批规则 JSON"
-            value={view.approval_rules}
-            placeholder='[{"field":"result","one_of":["通过"],"message":"请确认评审结论"}]'
-            onChange={(value) =>
-              onChange({ ...view, approval_rules: value as ViewDef["approval_rules"] })
-            }
-          />
-        </details>
-      </section>
-      <section className="design-section">
-        <div className="section-head">
-          <h2>字段</h2>
-          <Button variant="outline" onClick={addField}>
-            <Plus size={15} />
-            新增自定义字段
-          </Button>
-        </div>
-        <p className="muted text-sm">
-          自定义字段可直接维护；系统字段默认折叠，展开后可调整名称、必填与展示。
-        </p>
-        {systemFieldEntries.length > 0 && (
-          <details className="field-group">
-            <summary>
-              <span>系统字段</span>
-              <span className="tag">{systemFieldEntries.length}</span>
-              <span className="field-group-preview">{systemFieldPreview}</span>
-              <ChevronDown size={15} className="field-group-arrow" />
-            </summary>
-            <p className="muted text-sm">
-              系统字段由平台维护，创建、复制和更新模板时必须完整保留；模板只能调整名称、必填与展示。
-            </p>
-            <div className="field-list">
-              {systemFieldEntries.map(({ field: f, index: i }) => (
+          </div>
+        </section>
+        <section className="design-section" id="view-fields">
+          <div className="section-head">
+            <h2>
+              字段管理 <span className="editor-count">{fields.length}</span>
+            </h2>
+            <Button variant="outline" className="accent-action" onClick={addField}>
+              <Plus size={15} />
+              新增自定义字段
+            </Button>
+          </div>
+          {systemFieldEntries.length > 0 && (
+            <details className="field-group">
+              <summary>
+                <LockKeyhole size={14} />
+                <span>系统字段</span>
+                <span className="tag">{systemFieldEntries.length}</span>
+                <span className="field-group-preview">{systemFieldPreview}</span>
+                <ChevronDown size={15} className="field-group-arrow" />
+              </summary>
+              <p className="muted text-sm">系统字段由平台维护，可调整名称、必填和展示方式。</p>
+              <div className="field-list">
+                <FieldHead />
+                {systemFieldEntries.map(({ field: f, index: i }) => (
+                  <FieldRow
+                    key={`${f.key}-${i}`}
+                    field={f}
+                    system
+                    onSave={(next) => saveField(i, next)}
+                    onRemove={() => removeField(i, f.key)}
+                  />
+                ))}
+              </div>
+            </details>
+          )}
+          <div className="field-list custom-fields">
+            {customFieldEntries.length > 0 && <FieldHead />}
+            {customFieldEntries.length === 0 ? (
+              <p className="muted text-sm">暂无自定义字段</p>
+            ) : (
+              customFieldEntries.map(({ field: f, index: i }) => (
                 <FieldRow
-                  key={`${f.key}-${i}`}
+                  key={i}
                   field={f}
-                  index={i}
-                  system
+                  system={false}
                   onSave={(next) => saveField(i, next)}
                   onRemove={() => removeField(i, f.key)}
                 />
-              ))}
-            </div>
-          </details>
-        )}
-        <div className="field-list">
-          {customFieldEntries.length === 0 ? (
-            <p className="muted text-sm">暂无自定义字段</p>
-          ) : (
-            customFieldEntries.map(({ field: f, index: i }) => (
-              <FieldRow
-                key={`${f.key}-${i}`}
-                field={f}
-                index={i}
-                system={false}
-                onSave={(next) => saveField(i, next)}
-                onRemove={() => removeField(i, f.key)}
-              />
-            ))
-          )}
-        </div>
-      </section>
-
-      <section className="design-section">
-        <h2>表单</h2>
-        <p className="muted text-sm">
-          选择新增和编辑记录时显示的自定义字段；未配置时显示全部自定义字段。
-        </p>
-        <div className="check-columns">
-          {customFields.map((field) => (
-            <label key={field.key} className="inline-check">
-              <input
-                type="checkbox"
-                checked={formKeys.includes(field.key)}
-                onChange={() => toggleFormField(field.key)}
-              />
-              {field.name}
-            </label>
-          ))}
-          {customFields.length === 0 && <span className="muted text-sm">暂无自定义字段</span>}
-        </div>
-      </section>
-
-      <section className="design-section">
-        <h2>列配置</h2>
-        <p className="muted text-sm">可选列只能引用当前视图字段，默认列必须是可选列的子集。</p>
-        <div className="two-pane">
-          <div>
-            <h3>可选列（按显示顺序）</h3>
-            <ul className="column-list">
-              {columns.map((key, i) => (
-                <li key={key}>
-                  <span>{fields.find((f) => f.key === key)?.name ?? key}</span>
-                  <div className="row gap-1">
-                    <Button variant="ghost" title="上移" onClick={() => moveColumn(i, -1)}>
-                      <ArrowUp size={14} />
-                    </Button>
-                    <Button variant="ghost" title="下移" onClick={() => moveColumn(i, 1)}>
-                      <ArrowDown size={14} />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      title="移除"
-                      onClick={() =>
-                        onChange({
-                          ...view,
-                          columns: columns.filter((c) => c !== key),
-                          default_columns: defaults.filter((c) => c !== key),
-                        })
-                      }
-                    >
-                      <X size={14} />
-                    </Button>
-                  </div>
-                </li>
-              ))}
-              {columns.length === 0 && <li className="muted">暂无可选列</li>}
-            </ul>
-            <select
-              aria-label="添加可选列"
-              value=""
-              onChange={(e) => {
-                if (e.target.value) onChange({ ...view, columns: [...columns, e.target.value] });
-              }}
-            >
-              <option value="">添加可选列…</option>
-              {addable.map((f) => (
-                <option key={f.key} value={f.key}>
-                  {f.name}
-                </option>
-              ))}
-            </select>
+              ))
+            )}
           </div>
-          <div>
-            <h3>默认列</h3>
-            <div className="check-columns">
-              {columns.map((key) => (
-                <label key={key} className="inline-check">
-                  <input
-                    type="checkbox"
-                    checked={defaults.includes(key)}
-                    onChange={(e) =>
-                      onChange({
-                        ...view,
-                        default_columns: e.target.checked
-                          ? [...defaults, key]
-                          : defaults.filter((c) => c !== key),
-                      })
-                    }
-                  />
-                  {fields.find((f) => f.key === key)?.name ?? key}
-                </label>
-              ))}
-            </div>
-          </div>
-        </div>
-      </section>
+        </section>
 
-      <section className="design-section">
-        <h2>角色权限</h2>
-        <p className="muted text-sm">查看、新增、修改、提交、退回、通过按视图授权；删除范围单独配置。</p>
-        <div className="perm-grid">
-          <div className="perm-row head">
-            <span>角色</span>
-            {actions.map((a) => (
-              <span key={a}>{actionLabels[a]}</span>
-            ))}
-            <span>删除范围</span>
-          </div>
-          {roles.map((role) => (
-            <div className="perm-row" key={role}>
-              <span>{roleLabels[role]}</span>
-              {actions.map((a) => (
+        <section className="design-section" id="view-form">
+          <h2>表单字段</h2>
+          <p className="muted text-sm">选择新建和编辑记录时显示的字段。未勾选时显示全部自定义字段。</p>
+          <div className="check-columns">
+            {customFields.map((field) => (
+              <label key={field.key} className="inline-check">
                 <input
-                  key={a}
                   type="checkbox"
-                  aria-label={`${roleLabels[role]} ${actionLabels[a]}`}
-                  checked={(permissions[role] ?? []).includes(a)}
-                  onChange={() => toggleAction(role, a)}
+                  checked={formKeys.includes(field.key)}
+                  onChange={() => toggleFormField(field.key)}
                 />
-              ))}
+                {field.name}
+              </label>
+            ))}
+            {customFields.length === 0 && <span className="muted text-sm">暂无自定义字段</span>}
+          </div>
+          <h2 className="columns-heading">列配置</h2>
+          <p className="muted text-sm">先添加可选列并调整顺序，再勾选默认显示的列。</p>
+          <div className="two-pane">
+            <div>
+              <h3>可选列（按显示顺序）</h3>
+              <ul className="column-list">
+                {columns.map((key, i) => (
+                  <li key={key}>
+                    <span>{fields.find((f) => f.key === key)?.name ?? key}</span>
+                    <div className="row gap-1">
+                      <Button
+                        variant="ghost"
+                        title="上移"
+                        disabled={i === 0}
+                        onClick={() => moveColumn(i, -1)}
+                      >
+                        <ArrowUp size={14} />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        title="下移"
+                        disabled={i === columns.length - 1}
+                        onClick={() => moveColumn(i, 1)}
+                      >
+                        <ArrowDown size={14} />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        title="移除"
+                        onClick={() =>
+                          onChange({
+                            ...view,
+                            columns: columns.filter((c) => c !== key),
+                            default_columns: defaults.filter((c) => c !== key),
+                          })
+                        }
+                      >
+                        <X size={14} />
+                      </Button>
+                    </div>
+                  </li>
+                ))}
+                {columns.length === 0 && <li className="muted">暂无可选列</li>}
+              </ul>
               <select
-                aria-label={`${roleLabels[role]} 删除范围`}
-                value={deleteScope[role] ?? "none"}
-                onChange={(e) =>
-                  onChange({
-                    ...view,
-                    delete_scope: { ...deleteScope, [role]: e.target.value },
-                  })
-                }
+                aria-label="添加可选列"
+                value=""
+                onChange={(e) => {
+                  if (e.target.value) onChange({ ...view, columns: [...columns, e.target.value] });
+                }}
               >
-                <option value="none">禁止删除</option>
-                <option value="own">仅本人创建</option>
-                <option value="all">全部记录</option>
+                <option value="">添加可选列…</option>
+                {addable.map((f) => (
+                  <option key={f.key} value={f.key}>
+                    {f.name}
+                  </option>
+                ))}
               </select>
             </div>
-          ))}
-        </div>
-        <p className="muted text-sm">
-          当前模板共 {views.length} 个视图；流程节点还可以按视图进一步限制动作。
-        </p>
-      </section>
+            <div>
+              <h3>默认列</h3>
+              <div className="check-columns">
+                {columns.map((key) => (
+                  <label key={key} className="inline-check">
+                    <input
+                      type="checkbox"
+                      checked={defaults.includes(key)}
+                      onChange={(e) =>
+                        onChange({
+                          ...view,
+                          default_columns: e.target.checked
+                            ? [...defaults, key]
+                            : defaults.filter((c) => c !== key),
+                        })
+                      }
+                    />
+                    {fields.find((f) => f.key === key)?.name ?? key}
+                  </label>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section className="design-section" id="view-permissions">
+          <h2>角色权限</h2>
+          <p className="muted text-sm">按角色勾选允许的操作，并单独设置记录删除范围。</p>
+          <div className="perm-grid">
+            <div className="perm-row head">
+              <span>角色</span>
+              {actions.map((a) => (
+                <span key={a}>{actionLabels[a]}</span>
+              ))}
+              <span>删除范围</span>
+            </div>
+            {roles.map((role) => (
+              <div className="perm-row" key={role}>
+                <span>{roleLabels[role]}</span>
+                {actions.map((a) => (
+                  <input
+                    key={a}
+                    type="checkbox"
+                    aria-label={`${roleLabels[role]} ${actionLabels[a]}`}
+                    checked={(permissions[role] ?? []).includes(a)}
+                    onChange={() => toggleAction(role, a)}
+                  />
+                ))}
+                <select
+                  aria-label={`${roleLabels[role]} 删除范围`}
+                  value={deleteScope[role] ?? "none"}
+                  onChange={(e) =>
+                    onChange({
+                      ...view,
+                      delete_scope: { ...deleteScope, [role]: e.target.value },
+                    })
+                  }
+                >
+                  <option value="none">禁止删除</option>
+                  <option value="own">仅本人创建</option>
+                  <option value="all">全部记录</option>
+                </select>
+              </div>
+            ))}
+          </div>
+          <p className="muted text-sm">
+            当前模板共 {views.length} 个视图。流程节点还可以按视图进一步限制操作。
+          </p>
+        </section>
+        <section className="design-section" id="view-layouts">
+          <div className="section-head">
+            <h2>其他布局</h2>
+            <Button
+              variant="outline"
+              onClick={() => {
+                onChange({
+                  ...view,
+                  layouts: [
+                    ...(view.layouts ?? []),
+                    {
+                      name: "布局 " + ((view.layouts?.length ?? 0) + 1),
+                      display: view.display ?? "list",
+                      columns: [],
+                      create_form: [],
+                      edit_form: [],
+                    },
+                  ],
+                });
+                focusNewInput(".view-layout:last-of-type input");
+              }}
+            >
+              <Plus size={15} />
+              新增布局
+            </Button>
+          </div>
+          <p className="muted text-sm">
+            共享记录、流程和权限。未指定列或表单时沿用默认配置。隐藏字段仅影响展示。
+          </p>
+          {(view.layouts ?? []).map((layout, index) => {
+            const key = layoutKey(layout);
+            const update = (patch: Partial<Models["ObjectLayout"]>) => {
+              const next = { ...layout, ...patch };
+              layoutKeys.set(next, key);
+              onChange({
+                ...view,
+                layouts: view.layouts?.map((item) => (item === layout ? next : item)),
+              });
+            };
+            return (
+              <fieldset key={key} className="view-layout">
+                <div className="row gap-2">
+                  <input
+                    aria-label="布局名称"
+                    value={layout.name}
+                    onChange={(e) => update({ name: e.target.value })}
+                  />
+                  <select
+                    aria-label="布局展示方式"
+                    value={layout.display}
+                    onChange={(e) => update({ display: e.target.value })}
+                  >
+                    {displayModes.map((mode) => (
+                      <option key={mode.value} value={mode.value}>
+                        {mode.label}
+                      </option>
+                    ))}
+                  </select>
+                  <Button
+                    variant="outline"
+                    onClick={() =>
+                      onChange({ ...view, layouts: view.layouts?.filter((_, i) => i !== index) })
+                    }
+                  >
+                    删除布局
+                  </Button>
+                </div>
+                {(["columns", "create_form", "edit_form"] as const).map((kind) => (
+                  <details key={kind}>
+                    <summary>
+                      {{ columns: "显示列", create_form: "新建表单", edit_form: "编辑表单" }[kind]} ·{" "}
+                      {layout[kind]?.length || "默认"}
+                    </summary>
+                    <div className="flex flex-wrap gap-3">
+                      {view.fields
+                        ?.filter((field) =>
+                          kind === "columns" ? columns.includes(field.key) : !field.system,
+                        )
+                        .map((field) => {
+                          const selected = layout[kind] ?? [];
+                          return (
+                            <label key={field.key} className="row gap-1">
+                              <input
+                                type="checkbox"
+                                checked={selected.includes(field.key)}
+                                onChange={(e) =>
+                                  update({
+                                    [kind]: e.target.checked
+                                      ? [...selected, field.key]
+                                      : selected.filter((k) => k !== field.key),
+                                  })
+                                }
+                              />
+                              {field.name}
+                            </label>
+                          );
+                        })}
+                    </div>
+                  </details>
+                ))}
+              </fieldset>
+            );
+          })}
+          <details className="view-approval">
+            <summary>审批条件</summary>
+            <p className="muted text-sm">
+              每条规则指定字段和阻塞提示。可选 node 限制节点，one_of 限制允许值，省略允许值时要求非空。
+            </p>
+            <JsonEditor
+              key={JSON.stringify(view.approval_rules)}
+              label="审批规则 JSON"
+              value={view.approval_rules}
+              placeholder='[{"field":"result","one_of":["通过"],"message":"请确认评审结论"}]'
+              onChange={(value) =>
+                onChange({ ...view, approval_rules: value as ViewDef["approval_rules"] })
+              }
+            />
+          </details>
+        </section>
+      </div>
     </div>
   );
 }
@@ -1042,6 +1235,8 @@ export function TemplateEditor({
       ).data,
   });
   const [draft, setDraft] = useState<Def | null>(null);
+  const [savedDraft, setSavedDraft] = useState<Def | null>(null);
+  const dirty = draft !== savedDraft;
   const [history, setHistory] = useState<Def[]>([]);
   const [future, setFuture] = useState<Def[]>([]);
   const [active, setActive] = useState(0);
@@ -1078,7 +1273,11 @@ export function TemplateEditor({
   }
 
   useEffect(() => {
-    if (detail.data && !draft) setDraft(normalize(detail.data.draft as Models["TemplateDef"]));
+    if (detail.data && !draft) {
+      const initial = normalize(detail.data.draft as Models["TemplateDef"]);
+      setDraft(initial);
+      setSavedDraft(initial);
+    }
   }, [detail.data, draft]);
   const view = draft?.views[active];
   const keys = useMemo(() => new Set((draft?.views ?? []).map((v) => v.key)), [draft]);
@@ -1141,8 +1340,16 @@ export function TemplateEditor({
     setDraft({ ...draft, views: [...draft.views, copy] });
     setActive(draft.views.length);
   }
-  function removeView() {
+  async function removeView() {
     if (!draft || draft.views.length <= 1) return;
+    if (
+      !(await confirm({
+        title: `删除视图「${view?.name || view?.key}」？`,
+        description: "删除后请检查引用此视图的流程节点。保存前可撤销。",
+        confirmText: "删除",
+      }))
+    )
+      return;
     const next = draft.views.filter((_, i) => i !== active);
     setHistory([...history, draft]);
     setFuture([]);
@@ -1227,6 +1434,7 @@ export function TemplateEditor({
   const templateViews = (draft?.views ?? []).map((item) => ({
     key: item.key,
     name: item.name || item.key,
+    display: item.display,
   }));
   const flowRanges = (draft?.flows[flowIndex]?.ranges ?? []).map((range) => ({
     key: range.key,
@@ -1270,50 +1478,22 @@ export function TemplateEditor({
     <div className="template-editor-page">
       <div className="page-head editor-head">
         <div className="editor-heading">
-          <h1>{detail.data.name}</h1>
-          <span className="muted text-xs">
-            版本 {detail.data.version} · 更新于 {formatTime(detail.data.updated_at)}
-          </span>
+          <h1 title={detail.data.name}>{detail.data.name}</h1>
+          <span className="editor-version">版本 {detail.data.version}</span>
+          <output className={dirty ? "editor-status dirty" : "editor-status"}>
+            {save.isPending ? (
+              "保存中…"
+            ) : dirty ? (
+              "未保存"
+            ) : (
+              <>
+                <CircleCheck size={14} /> 已保存
+                <time dateTime={detail.data.updated_at}>{formatTime(detail.data.updated_at)}</time>
+              </>
+            )}
+          </output>
         </div>
         <div className="editor-actions">
-          {section !== "views" && draft.flows.length > 0 && (
-            <>
-              <select
-                aria-label="切换流程图"
-                value={flowIndex}
-                onChange={(e) => switchFlow(Number(e.target.value))}
-              >
-                {draft.flows.map((f, i) => (
-                  <option value={i} key={f.key}>
-                    {i === 0 ? "主图" : "子图"} · {f.name}
-                  </option>
-                ))}
-              </select>
-              <Button variant="outline" onClick={addSubflow}>
-                新增子流程
-              </Button>
-              {flowIndex > 0 && (
-                <Button
-                  variant="outline"
-                  disabled={
-                    draft.flows.some((f) =>
-                      f.edges?.some((e) => e.subflow === draft.flows[flowIndex].key),
-                    ) || draft.triggers.some((t) => t.target_flow === draft.flows[flowIndex].key)
-                  }
-                  onClick={() => {
-                    mutate((current) => ({
-                      ...current,
-                      flows: current.flows.filter((_, i) => i !== flowIndex),
-                    }));
-                    switchFlow(0);
-                  }}
-                >
-                  移除子流程
-                </Button>
-              )}
-            </>
-          )}
-
           <Button
             variant="ghost"
             className="editor-icon-button"
@@ -1334,12 +1514,15 @@ export function TemplateEditor({
           >
             <Redo2 size={15} />
           </Button>
-          <Button variant="outline" onClick={() => check.mutate(draft)}>
-            <Check size={15} />
+          <span className="editor-separator" />
+          <Button variant="ghost" disabled={check.isPending} onClick={() => check.mutate(draft)}>
+            <CircleCheck size={16} />
             检查
           </Button>
           <Button
-            variant="outline"
+            variant="ghost"
+            disabled={simulate.isPending}
+            title="模拟运行已保存的模板"
             onClick={() =>
               simulate.mutate({
                 flowKey: draft.flows[flowIndex]?.key,
@@ -1350,42 +1533,67 @@ export function TemplateEditor({
             <PlayCircle size={15} />
             测试
           </Button>
-          <Button
-            variant="outline"
-            onClick={async () => {
-              const confirmed = await confirm({
-                title: "发布模板？",
-                description: "发布后将固定当前配置作为项目可绑定的快照。",
-                confirmText: "发布",
-              });
-              if (confirmed) publish.mutate();
-            }}
-          >
-            <Send size={15} />
-            发布
-          </Button>
-          <Button
-            variant="ghost"
-            disabled={publishMode.isPending}
-            onClick={() =>
-              publishMode.mutate(() =>
-                api.PATCH("/api/v1/templates/{id}", {
-                  params: { path: { id: templateId } },
-                  body: { publish_enabled: !detail.data?.publish_enabled },
-                }),
-              )
-            }
-          >
-            {detail.data?.publish_enabled ? "关闭发布管理" : "启用发布管理"}
-          </Button>
+          <span className="editor-separator" />
+          <div className="editor-publish">
+            <Button
+              variant="outline"
+              disabled={publish.isPending}
+              onClick={async () => {
+                const confirmed = await confirm({
+                  title: "发布模板？",
+                  description: dirty
+                    ? "当前有未保存的更改。本次只会发布上次保存的配置。"
+                    : "发布后将固定当前配置作为项目可绑定的快照。",
+                  confirmText: "发布",
+                });
+                if (confirmed) publish.mutate();
+              }}
+            >
+              <Send size={15} />
+              发布
+            </Button>
+            <details
+              onBlur={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.currentTarget.open = false;
+                  event.currentTarget.querySelector("summary")?.focus();
+                }
+              }}
+            >
+              <summary aria-label="发布管理" title="发布管理">
+                <ChevronDown size={15} />
+              </summary>
+              <Button
+                variant="outline"
+                disabled={publishMode.isPending}
+                onClick={(event) => {
+                  event.currentTarget.closest("details")?.removeAttribute("open");
+                  publishMode.mutate(() =>
+                    api.PATCH("/api/v1/templates/{id}", {
+                      params: { path: { id: templateId } },
+                      body: { publish_enabled: !detail.data?.publish_enabled },
+                    }),
+                  );
+                }}
+              >
+                <Settings2 size={15} />
+                {detail.data?.publish_enabled ? "关闭发布管理" : "启用发布管理"}
+              </Button>
+            </details>
+          </div>
           <Button
             disabled={save.isPending}
             onClick={() =>
-              save.mutate(() =>
-                api.PUT("/api/v1/templates/{id}/draft", {
-                  params: { path: { id: templateId } },
-                  body: { draft },
-                }),
+              save.mutate(
+                () =>
+                  api.PUT("/api/v1/templates/{id}/draft", {
+                    params: { path: { id: templateId } },
+                    body: { draft },
+                  }),
+                { onSuccess: () => setSavedDraft(draft) },
               )
             }
           >
@@ -1396,8 +1604,11 @@ export function TemplateEditor({
       </div>
       <Feedback error={save.error ?? detail.error} />
       <Feedback error={publishMode.error} />
-      {check.data && (
+      {check.data && check.variables === draft && (
         <div className={check.data.valid ? "notice ok" : "notice error"}>
+          <Button variant="ghost" aria-label="关闭检查结果" onClick={() => check.reset()}>
+            <X size={15} />
+          </Button>
           <strong>{check.data.valid ? "检查通过" : "检查未通过"}</strong>
           <ul>
             {check.data.errors.map((e) => (
@@ -1411,7 +1622,11 @@ export function TemplateEditor({
       <Feedback error={check.error} />
       {simulate.data && (
         <div className="notice">
+          <Button variant="ghost" aria-label="关闭模拟结果" onClick={() => simulate.reset()}>
+            <X size={15} />
+          </Button>
           <strong>模拟结果</strong>
+          {dirty && <span className="muted text-xs"> · 基于上次保存的配置</span>}
           <p className="muted text-sm">
             范围：{simulate.data.range_name}（{simulate.data.range_key}） · 入口：
             {simulate.data.entry_node_name}
@@ -1472,12 +1687,52 @@ export function TemplateEditor({
       <Feedback error={publish.error} />
       {section === "views" ? (
         <section className="view-detail-panel">
-          <ViewDesigner view={view} views={draft.views} onChange={updateView} />
+          <ViewDesigner key={active} view={view} views={draft.views} onChange={updateView} />
         </section>
       ) : (
         <FlowDesigner
           key={flowIndex}
           flowIndex={flowIndex}
+          flowControls={
+            <div className="flow-switch">
+              <Workflow size={17} />
+              <select
+                aria-label="切换流程图"
+                value={flowIndex}
+                onChange={(e) => switchFlow(Number(e.target.value))}
+              >
+                {draft.flows.map((f, i) => (
+                  <option value={i} key={f.key}>
+                    {i === 0 ? "主图" : "子图"} · {f.name}
+                  </option>
+                ))}
+              </select>
+              <Button variant="ghost" onClick={addSubflow} title="新增子流程" aria-label="新增子流程">
+                <Plus size={16} /> <span>子流程</span>
+              </Button>
+              {flowIndex > 0 && (
+                <Button
+                  variant="ghost"
+                  title="移除子流程"
+                  aria-label="移除子流程"
+                  disabled={
+                    draft.flows.some((f) =>
+                      f.edges?.some((e) => e.subflow === draft.flows[flowIndex].key),
+                    ) || draft.triggers.some((t) => t.target_flow === draft.flows[flowIndex].key)
+                  }
+                  onClick={() => {
+                    mutate((current) => ({
+                      ...current,
+                      flows: current.flows.filter((_, i) => i !== flowIndex),
+                    }));
+                    switchFlow(0);
+                  }}
+                >
+                  <Trash2 size={15} />
+                </Button>
+              )}
+            </div>
+          }
           templateId={templateId}
           draft={draft}
           onChange={mutate}

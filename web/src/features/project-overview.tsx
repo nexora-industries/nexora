@@ -3,23 +3,31 @@ import {
   Archive,
   ArrowRight,
   CalendarDays,
-  ChartGantt,
+  ChevronDown,
+  ChevronLeft,
   ChevronRight,
   CircleAlert,
-  CircleDashed,
+  Clock3,
   FileText,
-  FolderOpen,
+  Files,
   LayoutGrid,
   List,
   ListTree,
+  PanelsTopLeft,
   Settings2,
   ShieldCheck,
+  TriangleAlert,
+  UserRound,
+  UsersRound,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 import { Feedback } from "../components/common";
 import { api, type Models } from "../lib/api";
-import { displayModes, formatTime, roleLabels, roles, statusLabels } from "../lib/fields";
+import { displayModeLabel, formatTime, roleLabels, statusLabels } from "../lib/fields";
+
+type Plan = Models["PlanOverview"];
+type View = Models["ViewSummary"];
 
 const planStateLabels: Record<string, string> = {
   planned: "已排期",
@@ -33,22 +41,9 @@ const planStateLabels: Record<string, string> = {
   condition_met: "条件达成",
 };
 
-const planTypeLabels: Record<string, string> = {
-  stage: "阶段",
-  milestone: "里程碑",
-  record: "记录",
-  node: "节点",
-};
-
-function displayLabel(value: string) {
-  return displayModes.find((mode) => mode.value === value)?.label ?? value;
-}
-
 function formatDay(value?: string | null) {
-  if (!value) return "待定";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" });
+  // Planned days are calendar dates, independent of the browser's time zone.
+  return value ? value.slice(5).replace("-", "/") : "待定";
 }
 
 function formatRecent(value: string) {
@@ -63,23 +58,370 @@ function formatRecent(value: string) {
   });
 }
 
-function SectionHead({
-  title,
-  description,
-  action,
-}: {
-  title: string;
-  description?: string;
-  action?: ReactNode;
-}) {
+function SectionHead({ title, children }: { title: string; children?: ReactNode }) {
   return (
     <div className="overview-section-head">
-      <div>
-        <h2>{title}</h2>
-        {description && <p>{description}</p>}
-      </div>
-      {action}
+      <h2>{title}</h2>
+      {children}
     </div>
+  );
+}
+
+function ProjectSummary({
+  detail,
+  viewCount,
+  riskCount,
+}: {
+  detail: Models["ProjectDetail"];
+  viewCount?: number;
+  riskCount?: number;
+}) {
+  const suffix = detail.name.match(/^(.+?\D)(\s*\d{10,})$/);
+  const stats = [
+    { title: "项目记录", count: detail.record_count, icon: Files, tone: "blue" },
+    { title: "业务视图", count: viewCount, icon: LayoutGrid, tone: "violet" },
+    { title: "项目成员", count: detail.member_count, icon: UsersRound, tone: "teal" },
+    { title: "计划风险", count: riskCount, icon: TriangleAlert, tone: "amber" },
+  ];
+  return (
+    <section className="overview-command" aria-labelledby="project-overview-title">
+      <div className="overview-banner">
+        <div className="overview-title-line">
+          <h2 id="project-overview-title">
+            {suffix?.[1] ?? detail.name}
+            {suffix && <span>{suffix[2]}</span>}
+          </h2>
+          <span className={detail.archived ? "overview-status is-archived" : "overview-status"}>
+            {detail.archived && <Archive size={13} />}
+            {detail.archived ? "已归档" : "进行中"}
+          </span>
+        </div>
+        {detail.description && <p className="overview-description">{detail.description}</p>}
+        <div className="overview-facts">
+          <span>
+            <PanelsTopLeft size={15} /> {detail.template_name} · v{detail.template_version}
+          </span>
+          <span>
+            <UserRound size={15} /> {roleLabels[detail.role] ?? detail.role}
+          </span>
+          <span>
+            <Clock3 size={15} />
+            <time dateTime={detail.updated_at}>{formatTime(detail.updated_at)} 更新</time>
+          </span>
+        </div>
+        <Link
+          to={`/projects/${detail.id}/settings`}
+          className="overview-settings-link"
+          aria-label="项目设置"
+        >
+          <Settings2 size={16} />
+          <span>项目设置</span>
+        </Link>
+      </div>
+      <div className="overview-stat-strip">
+        {stats.map(({ title, count, icon: Icon, tone }) => (
+          <div className="overview-stat" data-tone={tone} key={title}>
+            <span className="overview-symbol">
+              <Icon size={23} />
+            </span>
+            <span>{title}</span>
+            <strong>{count ?? "—"}</strong>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function PlanProgress({ plan }: { plan: Plan }) {
+  const { summary } = plan;
+  const href = `/projects/${plan.project_id}/plan`;
+  if (!summary.total_items) {
+    const editable = plan.can_manage && !plan.archived;
+    return (
+      <section className="overview-section overview-plan-empty" aria-label="项目计划">
+        <SectionHead title="项目计划" />
+        <p>
+          {editable ? (
+            <>
+              设定阶段和里程碑，
+              <br />
+              跟踪项目进度与风险。
+            </>
+          ) : (
+            "暂无可见的计划项"
+          )}
+        </p>
+        <Link to={href} className="overview-empty-action">
+          {editable ? "建立计划" : "查看计划"} <ArrowRight size={15} />
+        </Link>
+      </section>
+    );
+  }
+
+  const completion = Math.round((summary.done_items / summary.total_items) * 100);
+  const keyItems = plan.items
+    .filter((item) => item.item_type === "stage" || item.item_type === "milestone")
+    .sort((a, b) => {
+      if (a.done !== b.done) return Number(a.done) - Number(b.done);
+      return (a.planned_end ?? "9999-12-31").localeCompare(b.planned_end ?? "9999-12-31");
+    })
+    .slice(0, 4);
+  return (
+    <section className="overview-section overview-plan" aria-label="计划进展">
+      <SectionHead title="计划进展">
+        <Link to={href} className="overview-link">
+          查看完整计划 <ChevronRight size={15} />
+        </Link>
+      </SectionHead>
+      <div className="overview-plan-progress">
+        <strong>{completion}%</strong>
+        <span>
+          已完成 {summary.done_items} / {summary.total_items} 项
+        </span>
+        <span>{summary.unscheduled_items} 项待排期</span>
+        <progress aria-label="项目计划完成度" value={completion} max={100} />
+      </div>
+      {keyItems.map((item) => (
+        <Link to={href} className="overview-stage" key={item.id} data-state={item.state}>
+          <span className="overview-stage-body">
+            <strong title={item.title}>{item.title}</strong>
+            <span>
+              {item.item_type === "stage" ? "阶段" : "里程碑"} · {item.owner_name || "未指派负责人"}
+            </span>
+          </span>
+          <span className="overview-stage-date">
+            <CalendarDays size={14} />
+            {formatDay(item.planned_start)} — {formatDay(item.planned_end)}
+          </span>
+          <span className="overview-stage-state">{planStateLabels[item.state] ?? item.state}</span>
+        </Link>
+      ))}
+    </section>
+  );
+}
+
+function PlanRisks({ plan }: { plan: Plan }) {
+  const { summary } = plan;
+  const risks = [...plan.risks]
+    .sort((a, b) => Number(b.severity === "blocker") - Number(a.severity === "blocker"))
+    .slice(0, 3);
+  return (
+    <section className="overview-section overview-attention" aria-label="需要关注">
+      <SectionHead title="需要关注">
+        <Link to={`/projects/${plan.project_id}/plan`} className="overview-link">
+          查看计划 <ChevronRight size={15} />
+        </Link>
+      </SectionHead>
+      <div className="overview-risk-stats">
+        <span>
+          阻塞<strong>{summary.blocker_count}</strong>
+        </span>
+        <span>
+          逾期<strong>{summary.overdue_count}</strong>
+        </span>
+        <span>
+          预警<strong>{summary.warning_count}</strong>
+        </span>
+      </div>
+      {!summary.risk_count && (
+        <p className="overview-health">
+          <ShieldCheck size={18} /> 当前计划暂无风险
+        </p>
+      )}
+      {risks.map((risk) => (
+        <Link
+          to={`/projects/${plan.project_id}/plan`}
+          className="overview-risk"
+          data-severity={risk.severity}
+          key={`${risk.item_id}-${risk.kind}-${risk.predecessor_id ?? ""}`}
+        >
+          <CircleAlert size={16} />
+          <span>
+            <strong>{risk.item_title}</strong>
+            <small>{risk.message}</small>
+          </span>
+          <ChevronRight size={15} />
+        </Link>
+      ))}
+    </section>
+  );
+}
+
+const pageSize = 6;
+
+function RecentRecords({
+  plan,
+  views,
+  recordCount,
+}: {
+  plan: Plan;
+  views: View[];
+  recordCount: number;
+}) {
+  const [filter, setFilter] = useState("");
+  const [page, setPage] = useState(1);
+  const selected = views.find((view) => view.key === filter);
+  const records = plan.record_options
+    .filter((record) => !selected || record.view_key === selected.key)
+    .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  const pageCount = Math.ceil(records.length / pageSize);
+  const current = Math.min(page, pageCount || 1);
+  const start = (current - 1) * pageSize;
+  const view = selected ?? views[0];
+  const partial = plan.record_options.length < recordCount;
+
+  return (
+    <section className="overview-section overview-activity" aria-label="最近动态">
+      <SectionHead title="最近动态">
+        {views.length > 1 && (
+          <span className="overview-filter">
+            <select
+              aria-label="按业务视图筛选最近动态"
+              value={selected?.key ?? ""}
+              onChange={(event) => {
+                setFilter(event.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">全部视图</option>
+              {views.map((item) => (
+                <option key={item.key} value={item.key}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={15} />
+          </span>
+        )}
+      </SectionHead>
+      {records.length === 0 ? (
+        <div className="overview-inline-empty">
+          <FileText size={26} />
+          <p>{selected ? "此视图暂无最近动态" : "暂无可见的记录"}</p>
+          {view && (
+            <Link to={`/projects/${plan.project_id}/views/${view.key}`} className="overview-link">
+              进入{view.name} <ArrowRight size={15} />
+            </Link>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="overview-record-head" aria-hidden="true">
+            <span>记录名称</span>
+            <span>所属视图</span>
+            <span>状态</span>
+            <span>更新时间</span>
+          </div>
+          {records.slice(start, start + pageSize).map((record) => (
+            <Link
+              key={record.id}
+              to={`/projects/${plan.project_id}/views/${record.view_key}?record=${record.id}`}
+              className="overview-record"
+              title={record.title}
+            >
+              <span className="overview-record-title">
+                <FileText size={17} />
+                <strong>{record.title || "未命名记录"}</strong>
+                <small>v{record.revision}</small>
+              </span>
+              <span className="overview-record-view">{record.view_name}</span>
+              <span className="overview-record-status" data-state={record.status}>
+                {statusLabels[record.status] ?? record.status}
+              </span>
+              <time dateTime={record.updated_at} title={formatTime(record.updated_at)}>
+                {formatRecent(record.updated_at)}
+              </time>
+              <ChevronRight size={15} />
+            </Link>
+          ))}
+          <div className="overview-pagination">
+            <span aria-live="polite">
+              {partial ? "最近可见" : "共"} {records.length} 条记录
+            </span>
+            {pageCount > 1 && (
+              <>
+                <button
+                  type="button"
+                  aria-label="上一页"
+                  disabled={current === 1}
+                  onClick={() => setPage(current - 1)}
+                >
+                  <ChevronLeft size={16} />
+                </button>
+                <span aria-current="page">
+                  {current} / {pageCount}
+                </span>
+                <button
+                  type="button"
+                  aria-label="下一页"
+                  disabled={current === pageCount}
+                  onClick={() => setPage(current + 1)}
+                >
+                  <ChevronRight size={16} />
+                </button>
+              </>
+            )}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function BusinessViews({ views, projectId }: { views: View[]; projectId: string }) {
+  return (
+    <section className="overview-section overview-views" aria-label="业务视图">
+      <SectionHead title="业务视图" />
+      {views.length === 0 && <p className="muted text-sm">当前角色没有可查看的视图。</p>}
+      <div className="overview-view-list">
+        {views.map((view) => {
+          const Icon = view.display === "grid" ? LayoutGrid : view.display === "tree" ? ListTree : List;
+          return (
+            <Link
+              key={view.key}
+              to={`/projects/${projectId}/views/${view.key}`}
+              className="overview-view-link"
+              title={view.description || view.name}
+            >
+              <span className="overview-symbol">
+                <Icon size={18} />
+              </span>
+              <strong>{view.name}</strong>
+              <small>{displayModeLabel(view.display)}</small>
+              <ChevronRight size={15} />
+            </Link>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function Members({ projectId }: { projectId: string }) {
+  const members = useQuery({
+    queryKey: ["project-members", projectId],
+    queryFn: async () =>
+      (await api.GET("/api/v1/projects/{id}/members", { params: { path: { id: projectId } } })).data,
+  });
+  return (
+    <section className="overview-section overview-team" aria-label="项目成员">
+      <SectionHead title="项目成员">
+        <Link to={`/projects/${projectId}/settings/members`} className="overview-link">
+          管理成员 <ChevronRight size={15} />
+        </Link>
+      </SectionHead>
+      <Feedback error={members.error} loading={members.isPending} />
+      {members.data?.slice(0, 5).map((member) => (
+        <div className="overview-member-row" key={member.id}>
+          <span className="avatar">{member.name[0]}</span>
+          <strong>{member.name}</strong>
+          <small>@{member.username}</small>
+          <span className="overview-member-role">{roleLabels[member.role] ?? member.role}</span>
+        </div>
+      ))}
+      {members.data?.length === 0 && <p className="muted text-sm">暂无成员</p>}
+    </section>
   );
 }
 
@@ -94,380 +436,46 @@ export function ProjectOverviewPage({ projectId }: { projectId: string }) {
     queryFn: async () =>
       (await api.GET("/api/v1/projects/{id}/views", { params: { path: { id: projectId } } })).data,
   });
-  const members = useQuery({
-    queryKey: ["project-members", projectId],
-    queryFn: async () =>
-      (await api.GET("/api/v1/projects/{id}/members", { params: { path: { id: projectId } } })).data,
-  });
   const plan = useQuery({
     queryKey: ["project-plan-overview", projectId],
     queryFn: async () =>
       (await api.GET("/api/v1/projects/{id}/plan", { params: { path: { id: projectId } } })).data,
   });
-
-  const detail: Models["ProjectDetail"] | undefined = project.data;
-  const memberGroups = roles
-    .map((role) => ({
-      role,
-      label: roleLabels[role] ?? role,
-      members: (members.data ?? []).filter((member) => member.role === role),
-    }))
-    .filter((group) => group.members.length > 0);
-  const memberRoles = new Map(
-    memberGroups.flatMap((group) => group.members.map((member) => [member.id, group.label])),
-  );
-  const summary = plan.data?.summary;
-  const hasPlan = Boolean(summary?.total_items);
-  const completion = summary?.total_items
-    ? Math.round((summary.done_items / summary.total_items) * 100)
-    : 0;
-  const keyItems = (plan.data?.items ?? [])
-    .filter((item) => item.item_type === "stage" || item.item_type === "milestone")
-    .sort((a, b) => {
-      if (a.done !== b.done) return Number(a.done) - Number(b.done);
-      return (a.planned_end ?? "9999-12-31").localeCompare(b.planned_end ?? "9999-12-31");
-    })
-    .slice(0, 4);
-  const risks = [...(plan.data?.risks ?? [])]
-    .sort((a, b) => Number(b.severity === "blocker") - Number(a.severity === "blocker"))
-    .slice(0, 3);
-  const recentRecords = [...(plan.data?.record_options ?? [])]
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-    .slice(0, 6);
-  const firstView = views.data?.[0];
+  const detail = project.data;
+  if (!detail) return <Feedback error={project.error} loading={project.isPending} />;
+  const hasPlan = Boolean(plan.data?.summary.total_items);
 
   return (
-    <>
-      <Feedback error={project.error ?? views.error} loading={project.isPending} />
-      {detail && (
-        <div className="overview-page">
-          <section className="overview-command" aria-labelledby="project-overview-title">
-            <div className="overview-command-main">
-              <div className="overview-project">
-                <span className="overview-project-cover">{detail.name[0] || "项"}</span>
-                <div className="overview-project-main">
-                  <div className="overview-title-line">
-                    <h2 id="project-overview-title">{detail.name}</h2>
-                    <span className={`overview-status${detail.archived ? " is-archived" : ""}`}>
-                      {detail.archived ? <Archive size={13} /> : <FolderOpen size={13} />}
-                      {detail.archived ? "已归档" : "进行中"}
-                    </span>
-                  </div>
-                  <p
-                    className={
-                      detail.description ? "overview-description" : "overview-description muted"
-                    }
-                  >
-                    {detail.description || "暂无项目描述"}
-                  </p>
-                </div>
-              </div>
-              <Link to={`/projects/${projectId}/settings`} className="overview-settings-link">
-                <Settings2 size={16} />
-                项目设置
-              </Link>
-            </div>
-            <dl className="overview-facts">
-              <div>
-                <dt>项目模板</dt>
-                <dd>
-                  {detail.template_name} · v{detail.template_version}
-                </dd>
-              </div>
-              <div>
-                <dt>我的角色</dt>
-                <dd>{roleLabels[detail.role] ?? detail.role}</dd>
-              </div>
-              <div>
-                <dt>最近更新</dt>
-                <dd>{formatTime(detail.updated_at)}</dd>
-              </div>
-            </dl>
-            <div className="overview-stat-strip">
-              <div className="overview-stat">
-                <span>项目记录</span>
-                <strong>{detail.record_count}</strong>
-                <small>
-                  {firstView ? `分布于 ${views.data?.length ?? 0} 个业务视图` : "暂无业务视图"}
-                </small>
-              </div>
-              <div className="overview-stat">
-                <span>计划进展</span>
-                <strong>{hasPlan ? `${completion}%` : "未规划"}</strong>
-                <small>
-                  {hasPlan
-                    ? `${summary?.done_items ?? 0} / ${summary?.total_items ?? 0} 项已完成`
-                    : "尚未创建计划项"}
-                </small>
-              </div>
-              <div className={`overview-stat${summary?.risk_count ? " has-risk" : ""}`}>
-                <span>计划风险</span>
-                <strong>{summary?.risk_count ?? "—"}</strong>
-                <small>
-                  {summary?.blocker_count ? `${summary.blocker_count} 项阻塞需要处理` : "无阻塞事项"}
-                </small>
-              </div>
-              <div className="overview-stat">
-                <span>项目成员</span>
-                <strong>{detail.member_count}</strong>
-                <small>{memberGroups.length} 类项目角色</small>
-              </div>
-            </div>
-          </section>
-
-          <div className="overview-workspace">
-            <div className="overview-primary">
-              <section className="overview-section overview-plan" aria-label="计划进展">
-                <SectionHead
-                  title="计划进展"
-                  description={
-                    hasPlan ? "优先展示未完成且临近到期的阶段与里程碑" : "明确阶段、负责人和交付节点"
-                  }
-                  action={
-                    <Link to={`/projects/${projectId}/plan`} className="overview-link">
-                      {hasPlan ? "查看完整计划" : "建立项目计划"}
-                      <ArrowRight size={14} />
-                    </Link>
-                  }
-                />
-                <Feedback error={plan.error} loading={plan.isPending} />
-                {plan.data && !hasPlan && (
-                  <div className="overview-plan-empty">
-                    <span className="overview-empty-icon">
-                      <ChartGantt size={24} />
-                    </span>
-                    <div>
-                      <h3>这个项目还没有计划</h3>
-                      <p>创建阶段和里程碑后，即可在这里集中查看完成度、近期节点与交付风险。</p>
-                    </div>
-                    <Link to={`/projects/${projectId}/plan`} className="overview-empty-action">
-                      去规划
-                      <ArrowRight size={15} />
-                    </Link>
-                  </div>
-                )}
-                {plan.data && hasPlan && summary && (
-                  <>
-                    <div className="overview-plan-progress">
-                      <div className="overview-progress-value">
-                        <strong>{completion}%</strong>
-                        <span>整体完成度</span>
-                      </div>
-                      <div className="overview-progress-track">
-                        <div className="overview-progress-labels">
-                          <span>
-                            {summary.done_items} 项已完成 · 共 {summary.total_items} 项
-                          </span>
-                          <span>{summary.unscheduled_items} 项待排期</span>
-                        </div>
-                        <div
-                          className="overview-progress-bar"
-                          role="progressbar"
-                          aria-label="项目计划完成度"
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                          aria-valuenow={completion}
-                        >
-                          <span style={{ width: `${completion}%` }} />
-                        </div>
-                      </div>
-                    </div>
-                    <div className="overview-stage-list">
-                      {keyItems.map((item) => (
-                        <Link
-                          to={`/projects/${projectId}/plan`}
-                          className="overview-stage"
-                          key={item.id}
-                        >
-                          <span className={`overview-stage-dot is-${item.state}`} />
-                          <span className="overview-stage-body">
-                            <strong>{item.title}</strong>
-                            <span>
-                              {planTypeLabels[item.item_type] ?? item.item_type} ·{" "}
-                              {item.owner_name || "未指派负责人"}
-                            </span>
-                          </span>
-                          <span className="overview-stage-date">
-                            <CalendarDays size={14} />
-                            {formatDay(item.planned_start)} — {formatDay(item.planned_end)}
-                          </span>
-                          <span className={`overview-stage-state is-${item.state}`}>
-                            {planStateLabels[item.state] ?? item.state}
-                          </span>
-                        </Link>
-                      ))}
-                    </div>
-                  </>
-                )}
-              </section>
-
-              <section className="overview-section" aria-label="最近动态">
-                <SectionHead
-                  title="最近动态"
-                  description="按记录更新时间排序"
-                  action={
-                    firstView && (
-                      <Link
-                        to={`/projects/${projectId}/views/${firstView.key}`}
-                        className="overview-link"
-                      >
-                        查看全部记录
-                        <ArrowRight size={14} />
-                      </Link>
-                    )
-                  }
-                />
-                {plan.data && recentRecords.length === 0 && (
-                  <div className="overview-inline-empty">
-                    <FileText size={20} />
-                    <span>还没有项目记录，进入业务视图创建第一条记录。</span>
-                  </div>
-                )}
-                <div className="overview-record-list">
-                  {recentRecords.map((record) => (
-                    <Link
-                      key={record.id}
-                      to={`/projects/${projectId}/views/${record.view_key}?record=${record.id}`}
-                      className="overview-record"
-                    >
-                      <span className="overview-record-icon">
-                        <FileText size={16} />
-                      </span>
-                      <span className="overview-record-body">
-                        <strong>{record.title || "未命名记录"}</strong>
-                        <span>
-                          {record.view_name} · 版本 v{record.revision}
-                        </span>
-                      </span>
-                      <span className={`tag status-${record.status}`}>
-                        {statusLabels[record.status] ?? record.status}
-                      </span>
-                      <time>{formatRecent(record.updated_at)}</time>
-                      <ChevronRight size={15} />
-                    </Link>
-                  ))}
-                </div>
-              </section>
-            </div>
-
-            <div className="overview-secondary">
-              <section className="overview-section overview-attention" aria-label="需要关注">
-                <SectionHead
-                  title="需要关注"
-                  description={summary?.risk_count ? "优先处理阻塞与逾期" : "计划风险一览"}
-                />
-                <div className="overview-risk-stats">
-                  <div>
-                    <strong>{summary?.blocker_count ?? 0}</strong>
-                    <span>阻塞</span>
-                  </div>
-                  <div>
-                    <strong>{summary?.overdue_count ?? 0}</strong>
-                    <span>逾期</span>
-                  </div>
-                  <div>
-                    <strong>{summary?.warning_count ?? 0}</strong>
-                    <span>预警</span>
-                  </div>
-                </div>
-                {plan.data && !hasPlan && (
-                  <div className="overview-health is-neutral">
-                    <CircleDashed size={20} />
-                    <div>
-                      <strong>暂无可跟踪的计划风险</strong>
-                      <p>建立计划后，可跟踪阻塞、逾期和依赖问题。</p>
-                    </div>
-                  </div>
-                )}
-                {plan.data && hasPlan && risks.length === 0 && (
-                  <div className="overview-health is-healthy">
-                    <ShieldCheck size={20} />
-                    <div>
-                      <strong>计划运行正常</strong>
-                      <p>当前没有阻塞、逾期或其他风险项。</p>
-                    </div>
-                  </div>
-                )}
-                <div className="overview-risk-list">
-                  {risks.map((risk) => (
-                    <Link
-                      to={`/projects/${projectId}/plan`}
-                      className="overview-risk"
-                      key={`${risk.item_id}-${risk.kind}`}
-                    >
-                      <CircleAlert size={17} />
-                      <span>
-                        <strong>{risk.item_title}</strong>
-                        <small>{risk.message}</small>
-                      </span>
-                      <ChevronRight size={14} />
-                    </Link>
-                  ))}
-                </div>
-              </section>
-
-              <section className="overview-section" aria-label="项目成员">
-                <SectionHead
-                  title="项目成员"
-                  description={`${detail.member_count} 人参与协作`}
-                  action={
-                    <Link to={`/projects/${projectId}/settings/members`} className="overview-link">
-                      管理
-                      <ChevronRight size={14} />
-                    </Link>
-                  }
-                />
-                <Feedback error={members.error} loading={members.isPending} />
-                <div className="overview-member-list">
-                  {(members.data ?? []).slice(0, 5).map((member) => (
-                    <div className="overview-member-row" key={member.id}>
-                      <span className="avatar">{member.name[0]}</span>
-                      <span>
-                        <strong>{member.name}</strong>
-                        <small>@{member.username}</small>
-                      </span>
-                      <span className="overview-member-role">
-                        {memberRoles.get(member.id) ?? member.role}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              <section className="overview-section overview-views" aria-label="业务视图">
-                <SectionHead title="业务视图" description={`${views.data?.length ?? 0} 个工作入口`} />
-                {views.isPending && <Feedback error={null} loading />}
-                {views.data?.length === 0 && <p className="muted text-sm">当前角色没有可查看的视图。</p>}
-                <div className="overview-view-list">
-                  {views.data?.map((view) => {
-                    const Icon =
-                      view.display === "grid" ? LayoutGrid : view.display === "tree" ? ListTree : List;
-                    return (
-                      <Link
-                        key={view.key}
-                        to={`/projects/${projectId}/views/${view.key}`}
-                        className="overview-view-link"
-                        title={view.description || view.name}
-                      >
-                        <Icon size={17} />
-                        <span>
-                          <strong>{view.name}</strong>
-                          <small>{displayLabel(view.display)}</small>
-                        </span>
-                        <ChevronRight size={15} />
-                      </Link>
-                    );
-                  })}
-                </div>
-              </section>
-            </div>
-          </div>
-          <p className="overview-created">
-            项目创建于 {formatTime(detail.created_at)} · 当前模板 {detail.template_name} v
-            {detail.template_version}
-          </p>
-        </div>
+    <div className="overview-page project-overview">
+      <ProjectSummary
+        detail={detail}
+        viewCount={views.data?.length}
+        riskCount={plan.data?.summary.risk_count}
+      />
+      {plan.data?.visibility?.partial && (
+        <p className="overview-visibility">{plan.data.visibility.note}</p>
       )}
-    </>
+      <div className="overview-workspace">
+        <div className="overview-primary">
+          <Feedback error={plan.error} loading={plan.isPending} />
+          {plan.data && hasPlan && <PlanProgress plan={plan.data} />}
+          {plan.data && (
+            <RecentRecords
+              key={projectId}
+              plan={plan.data}
+              views={views.data ?? []}
+              recordCount={detail.record_count}
+            />
+          )}
+        </div>
+        <div className="overview-secondary">
+          {plan.data && (hasPlan ? <PlanRisks plan={plan.data} /> : <PlanProgress plan={plan.data} />)}
+          <Feedback error={views.error} loading={views.isPending} />
+          {views.data && <BusinessViews projectId={projectId} views={views.data} />}
+          <Members projectId={projectId} />
+        </div>
+      </div>
+      <p className="overview-created">项目创建于 {formatTime(detail.created_at)}</p>
+    </div>
   );
 }

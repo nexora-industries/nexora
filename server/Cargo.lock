@@ -1645,6 +1645,7 @@ dependencies = [
  "hmac 0.12.1",
  "nexora-agent-protocol",
  "rand 0.10.4",
+ "regex",
  "reqwest",
  "ring",
  "russh",

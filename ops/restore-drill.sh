@@ -30,7 +30,7 @@ content_tables=$(compose exec -T db psql -v ON_ERROR_STOP=1 -U postgres -d "$sou
     'instance_records','node_runs','tasks','task_actions','flow_waits',
     'flow_subflows','providers','models','model_prices','agents','agent_versions',
     'agent_runs','usage_entries','knowledge_bases','documents','document_versions',
-    'chunks','knowledge_base_grants','resource_pools','runners','jobs','job_logs'
+    'knowledge_base_grants','resource_pools','runners','jobs','job_logs'
   ) ORDER BY tablename")
 content_sql=""
 for table in $content_tables; do

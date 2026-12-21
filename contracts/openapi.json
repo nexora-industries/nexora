@@ -28,6 +28,99 @@
         }
       }
     },
+    "/api/v1/agent-bindings/{binding}/grants": {
+      "get": {
+        "operationId": "agent_binding_grants",
+        "parameters": [
+          {
+            "name": "binding",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrantList"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/agent-bindings/{binding}/grants/{grant}": {
+      "put": {
+        "operationId": "agent_binding_grant_put",
+        "parameters": [
+          {
+            "name": "binding",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "grant",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BindingGrantView"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          },
+          "422": {
+            "description": ""
+          }
+        }
+      }
+    },
     "/api/v1/agent-ownership-requests": {
       "get": {
         "operationId": "agent_ownership_requests",
@@ -117,6 +210,142 @@
             "description": ""
           },
           "409": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/agent-runs": {
+      "get": {
+        "operationId": "agent_runs_list",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "agent_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "scenario",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AgentRunView"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/agent-runs/{run}": {
+      "get": {
+        "operationId": "agent_run_detail",
+        "parameters": [
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRunDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/agent-runs/{run}/cancel": {
+      "post": {
+        "operationId": "agent_run_cancel",
+        "parameters": [
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Change"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
             "description": ""
           }
         }
@@ -1462,6 +1691,165 @@
         }
       }
     },
+    "/api/v1/agents/{agent}/draft": {
+      "patch": {
+        "operationId": "agent_draft_update",
+        "parameters": [
+          {
+            "name": "agent",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftChanged"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          },
+          "422": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{agent}/versions": {
+      "post": {
+        "operationId": "agent_version_create",
+        "parameters": [
+          {
+            "name": "agent",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CandidateCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentVersionView"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          },
+          "422": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/agents/{agent}/versions/{version}/publish": {
+      "post": {
+        "operationId": "agent_version_publish",
+        "parameters": [
+          {
+            "name": "agent",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VersionPublish"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionPublished"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          },
+          "422": {
+            "description": ""
+          }
+        }
+      }
+    },
     "/api/v1/agents/{id}": {
       "get": {
         "operationId": "agent_detail",
@@ -2120,6 +2508,98 @@
         ],
         "responses": {
           "200": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/flow-instances/{instance}/agent-roles": {
+      "get": {
+        "operationId": "flow_instance_agent_roles",
+        "parameters": [
+          {
+            "name": "instance",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstanceAgentRoles"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/flow-instances/{instance}/agent-roles/{role}/reassign": {
+      "post": {
+        "operationId": "flow_instance_agent_role_reassign",
+        "parameters": [
+          {
+            "name": "instance",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "role",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InstanceRoleReassign"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstanceRoleReassigned"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          },
+          "422": {
             "description": ""
           }
         }
@@ -2803,16 +3283,55 @@
           "403": {
             "description": ""
           },
+          "409": {
+            "description": ""
+          },
           "422": {
             "description": ""
           }
         }
       }
     },
-    "/api/v1/knowledge-bases/{id}/documents/{document}/reindex": {
-      "post": {
-        "operationId": "document_reindex",
+    "/api/v1/knowledge-bases/{id}/documents/{document}/content": {
+      "get": {
+        "operationId": "document_content",
         "parameters": [
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32"
+            }
+          },
+          {
+            "name": "start_line",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32"
+            }
+          },
+          {
+            "name": "end_line",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int32"
+            }
+          },
           {
             "name": "id",
             "in": "path",
@@ -2838,7 +3357,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DocumentMutation"
+                  "$ref": "#/components/schemas/DocumentContent"
                 }
               }
             }
@@ -2886,7 +3405,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/DocumentVersionRow"
+                    "$ref": "#/components/schemas/DocumentVersionMeta"
                   }
                 }
               }
@@ -2947,6 +3466,9 @@
             "description": ""
           },
           "404": {
+            "description": ""
+          },
+          "409": {
             "description": ""
           },
           "422": {
@@ -3055,7 +3577,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/KnowledgeQueryInput"
+                "$ref": "#/components/schemas/GropInput"
               }
             }
           },
@@ -3209,6 +3731,29 @@
         }
       }
     },
+    "/api/v1/mcp-tools": {
+      "get": {
+        "operationId": "mcp_tools",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/McpToolView"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          }
+        }
+      }
+    },
     "/api/v1/me": {
       "get": {
         "operationId": "me",
@@ -3224,6 +3769,128 @@
             }
           },
           "401": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/me/agent-bindings": {
+      "get": {
+        "operationId": "agent_bindings_me",
+        "parameters": [
+          {
+            "name": "purpose",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BindingView"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/me/agent-bindings/preview": {
+      "post": {
+        "operationId": "agent_bindings_me_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindingDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BindingPreview"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          },
+          "422": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/me/agent-bindings/{agent}": {
+      "put": {
+        "operationId": "agent_bindings_me_put",
+        "parameters": [
+          {
+            "name": "agent",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindingDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BindingPutResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          },
+          "422": {
             "description": ""
           }
         }
@@ -3573,6 +4240,41 @@
       }
     },
     "/api/v1/models/{id}": {
+      "delete": {
+        "operationId": "model_delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Change"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          }
+        }
+      },
       "patch": {
         "operationId": "model_update",
         "parameters": [
@@ -3708,6 +4410,52 @@
             "description": ""
           },
           "422": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/models/{id}/prices/{price_id}": {
+      "delete": {
+        "operationId": "model_price_delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "price_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Change"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
             "description": ""
           }
         }
@@ -8999,6 +9747,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "binding_id",
+            "in": "query",
+            "description": "必填：支持字段编辑的项目授权。",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
@@ -11648,6 +12406,252 @@
         }
       }
     },
+    "/api/v1/projects/{project}/agent-bindings": {
+      "get": {
+        "operationId": "agent_bindings_project",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "purpose",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BindingView"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project}/agent-bindings/preview": {
+      "post": {
+        "operationId": "agent_bindings_project_preview",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindingDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BindingPreview"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          },
+          "422": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project}/agent-bindings/{agent}": {
+      "put": {
+        "operationId": "agent_bindings_project_put",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "agent",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindingDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BindingPutResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          },
+          "422": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project}/agent-roles": {
+      "get": {
+        "operationId": "project_agent_roles",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectAgentRoles"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project}/agent-roles/{role}": {
+      "put": {
+        "operationId": "project_agent_role_assign",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "role",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleAssignInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleAssigned"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          },
+          "422": {
+            "description": ""
+          }
+        }
+      }
+    },
     "/api/v1/providers": {
       "get": {
         "operationId": "providers",
@@ -11706,6 +12710,41 @@
       }
     },
     "/api/v1/providers/{id}": {
+      "delete": {
+        "operationId": "provider_delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Change"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          }
+        }
+      },
       "patch": {
         "operationId": "provider_update",
         "parameters": [
@@ -22164,6 +23203,125 @@
         }
       }
     },
+    "/api/v1/tenant/agent-bindings": {
+      "get": {
+        "operationId": "agent_bindings_tenant",
+        "parameters": [
+          {
+            "name": "purpose",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BindingView"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/tenant/agent-bindings/preview": {
+      "post": {
+        "operationId": "agent_bindings_tenant_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindingDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BindingPreview"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "422": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/tenant/agent-bindings/{agent}": {
+      "put": {
+        "operationId": "agent_bindings_tenant_put",
+        "parameters": [
+          {
+            "name": "agent",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindingDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BindingPutResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          },
+          "409": {
+            "description": ""
+          },
+          "422": {
+            "description": ""
+          }
+        }
+      }
+    },
     "/api/v1/tenants": {
       "get": {
         "operationId": "tenants",
@@ -22376,6 +23534,39 @@
           }
         }
       },
+      "AccessBlocker": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "capability": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "remedy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resource_slot": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "Account": {
         "type": "object",
         "required": [
@@ -22502,6 +23693,13 @@
       "AgentDef": {
         "type": "object",
         "properties": {
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "发布版本声明的业务能力；旧定义未声明时由工具与仓库访问推导。"
+          },
           "knowledge_base_ids": {
             "type": "array",
             "items": {
@@ -22748,6 +23946,65 @@
           }
         }
       },
+      "AgentRoleDef": {
+        "type": "object",
+        "required": [
+          "key",
+          "name"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "AgentRunDetail": {
+        "type": "object",
+        "required": [
+          "run",
+          "content_visibility",
+          "attempts",
+          "model_calls",
+          "tool_receipts"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunAttemptView"
+            }
+          },
+          "content_visibility": {
+            "type": "string",
+            "description": "requester / admin 可读对话正文、spec 与输入快照；project 仅元数据与成果。"
+          },
+          "effective_scope": {},
+          "input_versions": {},
+          "model_calls": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunModelCallView"
+            }
+          },
+          "result": {},
+          "run": {
+            "$ref": "#/components/schemas/AgentRunView"
+          },
+          "spec": {},
+          "tool_receipts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunToolReceiptView"
+            }
+          }
+        }
+      },
       "AgentRunSummary": {
         "type": "object",
         "required": [
@@ -22826,6 +24083,137 @@
           }
         }
       },
+      "AgentRunView": {
+        "type": "object",
+        "required": [
+          "id",
+          "thread_id",
+          "scenario",
+          "status",
+          "created_at",
+          "input_tokens",
+          "output_tokens",
+          "cost",
+          "currency",
+          "title",
+          "has_result"
+        ],
+        "properties": {
+          "agent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "agent_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "agent_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "binding_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "binding_revision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "cost": {
+            "type": "number",
+            "format": "double"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "has_result": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "input_tokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "output_tokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "requested_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "scenario": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string"
+          },
+          "thread_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "AgentSummary": {
         "type": "object",
         "required": [
@@ -22834,6 +24222,7 @@
           "description",
           "version",
           "active",
+          "origin",
           "run_count",
           "updated_at"
         ],
@@ -22862,6 +24251,9 @@
             ]
           },
           "name": {
+            "type": "string"
+          },
+          "origin": {
             "type": "string"
           },
           "owner_membership_id": {
@@ -22901,6 +24293,41 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "AgentVersionView": {
+        "type": "object",
+        "required": [
+          "request_id",
+          "agent_id",
+          "version",
+          "status",
+          "content_hash",
+          "created_at"
+        ],
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "content_hash": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
           },
           "version": {
             "type": "integer",
@@ -23757,6 +25184,421 @@
           }
         }
       },
+      "BindingDraft": {
+        "type": "object",
+        "properties": {
+          "agent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "预览新加入时指定智能体；`PUT` 时由路径给出。"
+          },
+          "agent_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "audience": {},
+          "expected_lock_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "limits": {},
+          "purposes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resources": {},
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "BindingGrantView": {
+        "type": "object",
+        "required": [
+          "id",
+          "binding_id",
+          "slot",
+          "resource_type",
+          "resource_id",
+          "access",
+          "status",
+          "requested_by",
+          "requested_at",
+          "note"
+        ],
+        "properties": {
+          "access": {
+            "type": "string"
+          },
+          "binding_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "granted_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "granted_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "note": {
+            "type": "string"
+          },
+          "requested_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "requested_by": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "resource_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "resource_type": {
+            "type": "string"
+          },
+          "revoked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "slot": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "BindingPreview": {
+        "type": "object",
+        "required": [
+          "agent_id",
+          "agent_name",
+          "current_revision",
+          "next_revision",
+          "lock_version",
+          "expected_lock_version",
+          "agent_version",
+          "status",
+          "purposes",
+          "audience",
+          "resources",
+          "limits",
+          "reason",
+          "capabilities",
+          "effective",
+          "blockers",
+          "runnable",
+          "changed",
+          "changes",
+          "state"
+        ],
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_name": {
+            "type": "string"
+          },
+          "agent_version": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "audience": {},
+          "binding_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "blockers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessBlocker"
+            }
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "current_revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "effective": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expected_lock_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "limits": {},
+          "lock_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "next_revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "purposes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reason": {
+            "type": "string"
+          },
+          "resources": {},
+          "runnable": {
+            "type": "boolean"
+          },
+          "state": {},
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "BindingPutResult": {
+        "type": "object",
+        "required": [
+          "request_id",
+          "binding_id",
+          "revision",
+          "lock_version",
+          "status",
+          "agent_version",
+          "changed"
+        ],
+        "properties": {
+          "agent_version": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "binding_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "lock_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "BindingView": {
+        "type": "object",
+        "required": [
+          "id",
+          "agent_id",
+          "agent_name",
+          "agent_description",
+          "agent_origin",
+          "agent_status",
+          "scope_kind",
+          "status",
+          "current_revision",
+          "next_revision",
+          "lock_version",
+          "purposes",
+          "audience",
+          "resources",
+          "limits",
+          "reason",
+          "capabilities",
+          "effective",
+          "blockers",
+          "runnable",
+          "updated_at"
+        ],
+        "properties": {
+          "agent_description": {
+            "type": "string"
+          },
+          "agent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_name": {
+            "type": "string"
+          },
+          "agent_origin": {
+            "type": "string"
+          },
+          "agent_status": {
+            "type": "string"
+          },
+          "agent_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "agent_version_status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "approved_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "audience": {},
+          "blockers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessBlocker"
+            }
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "current_revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "effective": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "limits": {},
+          "lock_version": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "next_revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "personal_member_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "purposes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reason": {
+            "type": "string"
+          },
+          "resources": {},
+          "runnable": {
+            "type": "boolean"
+          },
+          "scope_kind": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "BlameLine": {
         "type": "object",
         "required": [
@@ -23994,6 +25836,30 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "CandidateCreate": {
+        "type": "object",
+        "properties": {
+          "expected_draft_revision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "可选的草稿修订号校验；不正确时拒绝生成候选。"
+          },
+          "spec": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AgentDef",
+                "description": "可选直接给出候选内容；缺省使用当前草稿。"
+              }
+            ]
           }
         }
       },
@@ -24857,18 +26723,60 @@
           "id",
           "name",
           "description",
-          "version"
+          "version",
+          "binding_id",
+          "binding_revision",
+          "runnable",
+          "required",
+          "effective",
+          "missing",
+          "blockers"
         ],
         "properties": {
+          "binding_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "binding_revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "blockers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessBlocker"
+            }
+          },
           "description": {
             "type": "string"
+          },
+          "effective": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "id": {
             "type": "string",
             "format": "uuid"
           },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "name": {
             "type": "string"
+          },
+          "required": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "runnable": {
+            "type": "boolean"
           },
           "version": {
             "type": "integer",
@@ -24895,15 +26803,34 @@
       "DelegationInput": {
         "type": "object",
         "required": [
-          "agent_id",
           "record_id",
           "expected_task_version",
           "expected_record_revision"
         ],
         "properties": {
           "agent_id": {
-            "type": "string",
-            "format": "uuid"
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "旧入口的智能体标识；由服务端解析为当前项目授权。"
+          },
+          "binding_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "明确选择项目授权；与 agent_id 至少提供一个。"
+          },
+          "expected_binding_revision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "预览时的授权修订，提交时再次核对。"
           },
           "expected_record_revision": {
             "type": "integer",
@@ -24936,6 +26863,7 @@
           "completion_action",
           "task_version",
           "record_revision",
+          "required_capabilities",
           "agents"
         ],
         "properties": {
@@ -24954,6 +26882,12 @@
           "record_revision": {
             "type": "integer",
             "format": "int32"
+          },
+          "required_capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "task_version": {
             "type": "integer",
@@ -26132,13 +28066,9 @@
           "version",
           "source_post_count",
           "source_updated_at",
-          "chunk_count"
+          "line_count"
         ],
         "properties": {
-          "chunk_count": {
-            "type": "integer",
-            "format": "int64"
-          },
           "document_id": {
             "type": "string",
             "format": "uuid"
@@ -26146,6 +28076,10 @@
           "knowledge_base_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "line_count": {
+            "type": "integer",
+            "format": "int32"
           },
           "request_id": {
             "type": "string",
@@ -26165,6 +28099,59 @@
           }
         }
       },
+      "DocumentContent": {
+        "type": "object",
+        "required": [
+          "document_id",
+          "document_name",
+          "path",
+          "version",
+          "current_version",
+          "sha256",
+          "line_count",
+          "start_line",
+          "end_line",
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "current_version": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "document_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "document_name": {
+            "type": "string"
+          },
+          "end_line": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "line_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "path": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "start_line": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
       "DocumentInput": {
         "type": "object",
         "required": [
@@ -26175,14 +28162,14 @@
           "content": {
             "type": "string"
           },
-          "content_type": {
+          "name": {
+            "type": "string"
+          },
+          "path": {
             "type": [
               "string",
               "null"
             ]
-          },
-          "name": {
-            "type": "string"
           }
         }
       },
@@ -26191,18 +28178,17 @@
         "required": [
           "id",
           "name",
+          "path",
           "content_type",
           "version",
           "status",
-          "chunk_count",
+          "sha256",
+          "size",
+          "line_count",
           "created_at",
           "updated_at"
         ],
         "properties": {
-          "chunk_count": {
-            "type": "integer",
-            "format": "int64"
-          },
           "content_type": {
             "type": "string"
           },
@@ -26214,8 +28200,22 @@
             "type": "string",
             "format": "uuid"
           },
+          "line_count": {
+            "type": "integer",
+            "format": "int32"
+          },
           "name": {
             "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64"
           },
           "status": {
             "type": "string"
@@ -26235,20 +28235,79 @@
         "required": [
           "request_id",
           "document_id",
+          "path",
           "version",
-          "chunk_count"
+          "sha256",
+          "size",
+          "line_count"
         ],
         "properties": {
-          "chunk_count": {
-            "type": "integer",
-            "format": "int64"
-          },
           "document_id": {
             "type": "string",
             "format": "uuid"
           },
+          "line_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "path": {
+            "type": "string"
+          },
           "request_id": {
             "type": "string",
+            "format": "uuid"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "DocumentVersionMeta": {
+        "type": "object",
+        "required": [
+          "version",
+          "sha256",
+          "size",
+          "line_count",
+          "source",
+          "change_summary",
+          "created_at"
+        ],
+        "properties": {
+          "change_summary": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "line_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "source": {
+            "type": "string"
+          },
+          "source_run_id": {
+            "type": [
+              "string",
+              "null"
+            ],
             "format": "uuid"
           },
           "version": {
@@ -26257,24 +28316,25 @@
           }
         }
       },
-      "DocumentVersionRow": {
+      "DraftChanged": {
         "type": "object",
         "required": [
-          "version",
-          "content",
-          "created_at"
+          "request_id",
+          "agent_id",
+          "draft_revision"
         ],
         "properties": {
-          "content": {
-            "type": "string"
-          },
-          "created_at": {
+          "agent_id": {
             "type": "string",
-            "format": "date-time"
+            "format": "uuid"
           },
-          "version": {
+          "draft_revision": {
             "type": "integer",
             "format": "int32"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },
@@ -26286,6 +28346,54 @@
         "properties": {
           "draft": {
             "$ref": "#/components/schemas/TemplateDef"
+          }
+        }
+      },
+      "DraftUpdate": {
+        "type": "object",
+        "required": [
+          "expected_revision"
+        ],
+        "properties": {
+          "definition": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AgentDef"
+              }
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expected_revision": {
+            "type": "integer",
+            "format": "int32",
+            "description": "草稿修订号；与当前值不符返回 409，避免并发覆盖。"
+          },
+          "maintainer_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "visibility": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -26873,6 +28981,13 @@
               "string",
               "null"
             ]
+          },
+          "role_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "模板局部职责标识；项目把该职责分配给一个项目授权，运行时解析。"
           },
           "type": {
             "type": "string"
@@ -27828,6 +29943,36 @@
           }
         }
       },
+      "GrantDecision": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "access": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
       "GrantInput": {
         "type": "object",
         "required": [
@@ -27862,6 +30007,34 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "GrantList": {
+        "type": "object",
+        "required": [
+          "binding_id",
+          "binding_status",
+          "current_revision",
+          "grants"
+        ],
+        "properties": {
+          "binding_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "binding_status": {
+            "type": "string"
+          },
+          "current_revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "grants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BindingGrantView"
+            }
           }
         }
       },
@@ -27916,6 +30089,47 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "GropInput": {
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "case_sensitive": {
+            "type": "boolean"
+          },
+          "context_lines": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "cursor": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "path_prefix": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "query": {
+            "type": "string"
+          },
+          "regex": {
+            "type": "boolean"
           }
         }
       },
@@ -28696,6 +30910,96 @@
           }
         }
       },
+      "InstanceAgentRoleView": {
+        "type": "object",
+        "required": [
+          "role_key",
+          "assignment_no",
+          "binding_id",
+          "binding_revision",
+          "agent_id",
+          "agent_name",
+          "agent_version",
+          "reason",
+          "binding_status"
+        ],
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_name": {
+            "type": "string"
+          },
+          "agent_version": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "assigned_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "assigned_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "assignment_no": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "binding_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "binding_revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "binding_status": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "role_key": {
+            "type": "string"
+          }
+        }
+      },
+      "InstanceAgentRoles": {
+        "type": "object",
+        "required": [
+          "instance_id",
+          "project_id",
+          "status",
+          "roles"
+        ],
+        "properties": {
+          "instance_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InstanceAgentRoleView"
+            }
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
       "InstanceDetail": {
         "type": "object",
         "required": [
@@ -28892,6 +31196,66 @@
             "type": "string"
           },
           "view_key": {
+            "type": "string"
+          }
+        }
+      },
+      "InstanceRoleReassign": {
+        "type": "object",
+        "required": [
+          "binding_id"
+        ],
+        "properties": {
+          "binding_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "expected_assignment_no": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "InstanceRoleReassigned": {
+        "type": "object",
+        "required": [
+          "request_id",
+          "instance_id",
+          "role_key",
+          "assignment_no",
+          "binding_id",
+          "binding_revision",
+          "agent_version"
+        ],
+        "properties": {
+          "agent_version": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "assignment_no": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "binding_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "binding_revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "instance_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "role_key": {
             "type": "string"
           }
         }
@@ -30372,12 +32736,31 @@
         "required": [
           "document_id",
           "document_name",
+          "path",
           "document_version",
-          "position",
+          "line",
+          "column",
           "content",
-          "score"
+          "before",
+          "after"
         ],
         "properties": {
+          "after": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "before": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "column": {
+            "type": "integer",
+            "format": "int32"
+          },
           "content": {
             "type": "string"
           },
@@ -30392,30 +32775,11 @@
             "type": "integer",
             "format": "int32"
           },
-          "position": {
+          "line": {
             "type": "integer",
             "format": "int32"
           },
-          "score": {
-            "type": "integer",
-            "format": "int32"
-          }
-        }
-      },
-      "KnowledgeQueryInput": {
-        "type": "object",
-        "required": [
-          "query"
-        ],
-        "properties": {
-          "limit": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64"
-          },
-          "query": {
+          "path": {
             "type": "string"
           }
         }
@@ -30424,7 +32788,8 @@
         "type": "object",
         "required": [
           "hits",
-          "query"
+          "query",
+          "truncated"
         ],
         "properties": {
           "hits": {
@@ -30433,8 +32798,18 @@
               "$ref": "#/components/schemas/KnowledgeHit"
             }
           },
+          "next_cursor": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
           "query": {
             "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
           }
         }
       },
@@ -30986,6 +33361,52 @@
               "type": "string",
               "format": "uuid"
             }
+          }
+        }
+      },
+      "McpToolSource": {
+        "type": "string",
+        "description": "Who may discover and call a tool. Mirrors `tool_service::ToolExposure`\nwithout exposing Rust-only concepts over the management API.",
+        "enum": [
+          "user_token",
+          "workflow_task",
+          "workspace_session",
+          "task_completion"
+        ]
+      },
+      "McpToolView": {
+        "type": "object",
+        "required": [
+          "name",
+          "title",
+          "description",
+          "read_only",
+          "grantable",
+          "source",
+          "input_schema"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "grantable": {
+            "type": "boolean",
+            "description": "Whether a user MCP token may select this tool in `allowed_tools`."
+          },
+          "input_schema": {
+            "description": "The same JSON Schema advertised by MCP `tools/list` as `inputSchema`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "read_only": {
+            "type": "boolean"
+          },
+          "source": {
+            "$ref": "#/components/schemas/McpToolSource"
+          },
+          "title": {
+            "type": "string"
           }
         }
       },
@@ -32215,6 +34636,9 @@
           "name"
         ],
         "properties": {
+          "delivery": {
+            "description": "交付约定，例如 `{\"action\":\"submit\",\"evidence\":\"code_change_or_no_change_reason\"}`。"
+          },
           "description": {
             "type": "string"
           },
@@ -32266,6 +34690,13 @@
           "name": {
             "type": "string"
           },
+          "on_blocked": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "阻塞时的处理方式；`manual_takeover` 表示停止自动执行并交回人工。"
+          },
           "plan_days": {
             "type": [
               "integer",
@@ -32280,6 +34711,13 @@
               "null"
             ],
             "description": "Optional responsibility role used as the default plan owner."
+          },
+          "required_capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "节点必须由具备这些业务能力的项目授权承担（docs/16 4.2）。"
           },
           "terminal": {
             "type": "boolean"
@@ -36290,6 +38728,92 @@
           }
         }
       },
+      "ProjectAgentRoleView": {
+        "type": "object",
+        "required": [
+          "role_key",
+          "name",
+          "description",
+          "required_capabilities",
+          "nodes",
+          "candidates",
+          "blockers",
+          "revision"
+        ],
+        "properties": {
+          "assignment": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RoleAssignment"
+              }
+            ]
+          },
+          "blockers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessBlocker"
+            }
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoleCandidate"
+            }
+          },
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoleNodeRef"
+            }
+          },
+          "required_capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "role_key": {
+            "type": "string"
+          }
+        }
+      },
+      "ProjectAgentRoles": {
+        "type": "object",
+        "required": [
+          "project_id",
+          "template_version",
+          "roles"
+        ],
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectAgentRoleView"
+            }
+          },
+          "template_version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
       "ProjectAgentWorkspaceView": {
         "type": "object",
         "required": [
@@ -40067,6 +42591,164 @@
           }
         }
       },
+      "RoleAssignInput": {
+        "type": "object",
+        "required": [
+          "binding_id"
+        ],
+        "properties": {
+          "binding_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "预期职责修订号；首次分配为 0。"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "template_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "提交的模板版本必须与项目当前模板版本一致。"
+          }
+        }
+      },
+      "RoleAssigned": {
+        "type": "object",
+        "required": [
+          "request_id",
+          "role_key",
+          "binding_id",
+          "revision",
+          "template_version"
+        ],
+        "properties": {
+          "binding_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "role_key": {
+            "type": "string"
+          },
+          "template_version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "RoleAssignment": {
+        "type": "object",
+        "required": [
+          "binding_id",
+          "role_revision",
+          "binding_revision",
+          "agent_id",
+          "agent_name",
+          "status"
+        ],
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_name": {
+            "type": "string"
+          },
+          "agent_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "assigned_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "binding_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "binding_revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "role_revision": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "RoleCandidate": {
+        "type": "object",
+        "required": [
+          "binding_id",
+          "agent_id",
+          "agent_name",
+          "status",
+          "missing",
+          "runnable",
+          "blockers"
+        ],
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_name": {
+            "type": "string"
+          },
+          "agent_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "binding_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "blockers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccessBlocker"
+            }
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "runnable": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
       "RoleInput": {
         "type": "object",
         "required": [
@@ -40078,6 +42760,29 @@
             "type": "string"
           },
           "scope": {
+            "type": "string"
+          }
+        }
+      },
+      "RoleNodeRef": {
+        "type": "object",
+        "required": [
+          "flow_key",
+          "flow_name",
+          "node_key",
+          "node_name"
+        ],
+        "properties": {
+          "flow_key": {
+            "type": "string"
+          },
+          "flow_name": {
+            "type": "string"
+          },
+          "node_key": {
+            "type": "string"
+          },
+          "node_name": {
             "type": "string"
           }
         }
@@ -40244,6 +42949,55 @@
           "version": {
             "type": "integer",
             "format": "int32"
+          }
+        }
+      },
+      "RunAttemptView": {
+        "type": "object",
+        "required": [
+          "attempt_no",
+          "state"
+        ],
+        "properties": {
+          "attempt_no": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "lease_expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "state": {
+            "type": "string"
           }
         }
       },
@@ -40418,6 +43172,56 @@
           }
         }
       },
+      "RunModelCallView": {
+        "type": "object",
+        "required": [
+          "id",
+          "step_no",
+          "status",
+          "usage",
+          "cost",
+          "currency",
+          "created_at"
+        ],
+        "properties": {
+          "cost": {
+            "type": "number",
+            "format": "double"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
+          },
+          "step_no": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "usage": {}
+        }
+      },
       "RunSummary": {
         "type": "object",
         "required": [
@@ -40503,6 +43307,46 @@
           },
           "trigger_kind": {
             "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "RunToolReceiptView": {
+        "type": "object",
+        "required": [
+          "call_id",
+          "step_no",
+          "name",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "call_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "step_no": {
+            "type": "integer",
+            "format": "int32"
           },
           "updated_at": {
             "type": "string",
@@ -41146,13 +43990,22 @@
       },
       "SessionInput": {
         "type": "object",
+        "required": [
+          "binding_id"
+        ],
         "properties": {
+          "binding_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "必填：会话固定这一个智能体授权修订与版本。"
+          },
           "model_id": {
             "type": [
               "string",
               "null"
             ],
-            "format": "uuid"
+            "format": "uuid",
+            "description": "预置版本未固定模型时可选；其他版本以定义里的 model_id 为准。"
           },
           "title": {
             "type": [
@@ -41165,13 +44018,6 @@
       "SessionPatch": {
         "type": "object",
         "properties": {
-          "model_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "uuid"
-          },
           "title": {
             "type": [
               "string",
@@ -42083,6 +44929,13 @@
       "TemplateDef": {
         "type": "object",
         "properties": {
+          "agent_roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentRoleDef"
+            },
+            "description": "模板声明的智能体职责；只写职责与要求，不绑定具体智能体、版本或仓库。"
+          },
           "flows": {
             "type": "array",
             "items": {
@@ -43140,11 +45993,71 @@
       "VersionInput": {
         "type": "object",
         "required": [
+          "expected_version",
           "content"
         ],
         "properties": {
+          "change_summary": {
+            "type": "string"
+          },
           "content": {
             "type": "string"
+          },
+          "expected_version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "VersionPublish": {
+        "type": "object",
+        "properties": {
+          "content_hash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "发布时核对候选内容摘要；不一致返回 409。"
+          },
+          "test_receipt": {
+            "description": "隔离试运行回执（由试运行服务生成）；只作为发布依据，不作为正式任务证据。"
+          }
+        }
+      },
+      "VersionPublished": {
+        "type": "object",
+        "required": [
+          "request_id",
+          "agent_id",
+          "version",
+          "status",
+          "content_hash"
+        ],
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "content_hash": {
+            "type": "string"
+          },
+          "published_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
           }
         }
       },
@@ -43885,13 +46798,9 @@
           "knowledge_base_id",
           "version",
           "source_version",
-          "chunk_count"
+          "line_count"
         ],
         "properties": {
-          "chunk_count": {
-            "type": "integer",
-            "format": "int64"
-          },
           "document_id": {
             "type": "string",
             "format": "uuid"
@@ -43899,6 +46808,10 @@
           "knowledge_base_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "line_count": {
+            "type": "integer",
+            "format": "int32"
           },
           "request_id": {
             "type": "string",

@@ -8,12 +8,12 @@ async function login(page: Page) {
   await page.getByPlaceholder("请输入密码").fill("Nexora-demo-42");
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await expect(
-    page.getByRole("heading", { name: /你好/ }).or(page.getByText("该账号关联多个租户")),
+    page.getByRole("heading", { name: /早上好|中午好|下午好|晚上好|夜深了/ }).or(page.getByText("该账号关联多个租户")),
   ).toBeVisible();
   if (await page.getByText("该账号关联多个租户").isVisible()) {
     await page.getByRole("button", { name: /atlas/ }).click();
   }
-  await expect(page.getByRole("heading", { name: /你好/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /早上好|中午好|下午好|晚上好|夜深了/ })).toBeVisible();
 }
 
 async function api<T>(
@@ -341,6 +341,9 @@ test("降本增效：组合页、批次复盘、成本下钻、模拟提前与�
   await expect(page.getByText("待确认的系统建议")).toBeVisible();
   const reworkCard = page.locator(".cost-suggestion").filter({ hasText: "缺少边界场景" }).first();
   await expect(reworkCard.getByRole("button", { name: "采纳并建改进项" })).toBeVisible();
+  await reworkCard.getByRole("button", { name: "暂缓至下批" }).click();
+  await expect(page.getByRole("dialog", { name: "暂缓至下批" })).toBeVisible();
+  await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
   await reworkCard.getByRole("button", { name: "采纳并建改进项" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByText("采纳并建改进项", { exact: true })).toBeVisible();
@@ -348,6 +351,11 @@ test("降本增效：组合页、批次复盘、成本下钻、模拟提前与�
   await dialog.getByRole("button", { name: "确认采纳" }).click();
   await expect(dialog).toBeHidden();
   await expect(page.locator(".cost-improvement-card").filter({ hasText: "缺少边界场景" })).toBeVisible();
+
+  await page.getByLabel("改进状态").selectOption("ended");
+  await expect(page.locator(".cost-improvement-card")).toHaveCount(0);
+  await page.getByLabel("改进状态").selectOption("all");
+  await expect(page.locator(".cost-improvement-card").first()).toBeVisible();
 
   // Cost notifications share the unified inbox as an independent category.
   await page.goto("/inbox");
@@ -396,6 +404,10 @@ test("costs 项目图表和表格同步分页并在筛选后回到第一页", as
   await expect(page.locator(".cost-portfolio-hero")).toHaveCount(0);
   await expect(page.locator(".portfolio-page .cost-table tbody tr")).toHaveCount(10);
   await expect(page.locator(".project-investment-row")).toHaveCount(6);
+  await page.getByLabel("项目排序").selectOption("total");
+  await expect(page.locator(".project-investment-row").first()).toContainText("分页项目 23");
+  await expect(page.locator(".portfolio-page .cost-table tbody tr").first()).toContainText("分页项目 23");
+  await page.getByLabel("项目排序").selectOption("delta");
   const pagination = page.getByRole("navigation", { name: "成本项目分页" });
   await expect(pagination).toContainText("第 1 / 3 页");
   await pagination.getByRole("button", { name: "下一页" }).click();
@@ -407,6 +419,14 @@ test("costs 项目图表和表格同步分页并在筛选后回到第一页", as
   await expect(page.locator(".portfolio-page .cost-table tbody tr")).toHaveCount(1);
   await expect(page.locator(".portfolio-page .cost-table tbody tr").first()).toContainText("分页项目 23");
   await expect(page.getByRole("navigation", { name: "成本项目分页" })).toHaveCount(0);
+  await page.getByRole("button", { name: "近 7 天" }).click();
+  const review = page.getByRole("link", { name: "打开复盘" });
+  await expect(review).toHaveAttribute("href", /project-23\/costs\?from=.+&to=.+&currency=CNY$/);
+  await expect(page.locator(".project-investment-row")).toHaveAttribute("href", (await review.getAttribute("href")) ?? "");
+  await page.getByRole("button", { name: /待我跟进/ }).click();
+  await expect(page.getByRole("dialog", { name: "待我跟进" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "待我跟进" })).toBeHidden();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
 });
@@ -462,4 +482,47 @@ test("活动筹备首屏区分待办、等待、成本缺口，并可手工登�
   await dialog.getByLabel("完成时间").fill("2026-01-04T10:00");
   await dialog.getByRole("button", { name: "结束批次" }).click();
   await expect(page.getByRole("button", { name: "重开批次" })).toBeVisible();
+});
+
+test("项目成本在窄屏可按类别查看明细、翻页并切换分析范围", async ({ page }) => {
+  await login(page);
+  const templates = await api<{ id: string; name: string }[]>(page, "GET", "templates");
+  const { project_id: id } = await api<{ project_id: string }>(page, "POST", "projects", {
+    name: `成本窄屏测试 ${Date.now()}`,
+    template_id: templates.find((t) => t.name === "软件研发")?.id,
+  });
+  for (let i = 1; i <= 9; i++) {
+    await api(page, "POST", `projects/${id}/costs/entries`, {
+      category: "other",
+      description: `物料费 ${i}`,
+      occurred_at: `2026-01-0${i}T12:00:00Z`,
+      currency: "CNY",
+      amount: i,
+      status: "verified",
+    });
+  }
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.goto(`/projects/${id}/costs?from=2026-01-01&to=2026-01-31`);
+  const checkWidth = async () => {
+    await expect(page.locator(".project-cost .cost-tab-content")).toBeVisible();
+    expect(await page.locator(".project-cost").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  };
+  await checkWidth();
+  await page.locator(".cost-compose-button").filter({ hasText: "其他费用" }).click();
+  await expect(page.getByRole("combobox", { name: "类别", exact: true })).toHaveValue("other");
+  const entries = page.locator(".cost-entry-list .cost-entry");
+  await expect(entries).toHaveCount(8);
+  await checkWidth();
+  await page.getByRole("navigation", { name: "原始费用分页" }).getByText("下一页").click();
+  await expect(entries).toHaveCount(1);
+  for (const name of ["效率与瓶颈", "改进与收益", "经营总览"]) {
+    await page.getByRole("tab", { name }).click();
+    await expect(page.getByRole("tab", { name })).toHaveAttribute("aria-selected", "true");
+    await checkWidth();
+  }
+  await page.locator(".pc-filter-toggle").click();
+  await page.getByLabel("时间口径").selectOption("batch");
+  await expect(page.getByLabel("当前批次")).toBeVisible();
+  await page.getByRole("button", { name: "恢复默认" }).click();
+  await expect(page.getByLabel("时间口径")).toHaveValue("date");
 });

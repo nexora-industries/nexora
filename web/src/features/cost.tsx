@@ -1,11 +1,24 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  CalendarDays,
+  ChartNoAxesCombined,
+  CircleCheck,
+  CircleDashed,
+  Gauge,
+  History,
+  Layers3,
+  ListChecks,
+  PieChart,
+  RotateCcw,
+  SlidersHorizontal,
   ArrowRight,
   BadgeCheck,
   BarChart3,
   Check,
   ChevronDown,
+  ChevronRight,
+  ClipboardList,
   Clock3,
   Coins,
   FileText,
@@ -14,23 +27,29 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Search,
   Settings2,
   Target,
   Timer,
   TrendingDown,
+  TrendingUp,
   TriangleAlert,
   Wallet,
 } from "lucide-react";
 import { type CSSProperties, type FormEvent, type ReactNode, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useSession } from "../lib/api";
+import { usePrompt } from "../components/dialog-provider";
 import { Feedback, Pagination } from "../components/common";
 import { Button } from "../components/ui/button";
 import { DialogFooter } from "../components/ui/dialog";
 import { costFetch, dateText, Modal, queryString, useCostAction } from "./cost-shared";
 import { AttentionPanel, BatchActions, BatchDialog, type LiveSummary, ModelAttribution, RecordPicker, type ViewOption } from "./cost-operations";
-import { CostDonut, OpportunityVisual, ProjectInvestmentChart, UnitCostVisual } from "./cost-visuals";
+import type { Props } from "./members";
+import { amountText, CostDonut, OpportunityVisual, ProjectInvestmentChart, UnitCostVisual } from "./cost-visuals";
+import { DashboardHeading, ReportPeriod, ReportRing, SummaryCard } from "./dashboard";
 import "./cost.css";
+import "./project-cost.css";
 
 // The analysis endpoints intentionally return flexible evidence maps; these
 // interfaces describe the stable fields the pages consume.
@@ -611,7 +630,7 @@ const OUTCOME_LABELS: Record<string, string> = {
 
 function money(value: number | null | undefined, currency = "CNY") {
   if (value === null || value === undefined || Number.isNaN(value)) return "—";
-  return `${new Intl.NumberFormat("zh-CN", { maximumFractionDigits: Math.abs(value)<0.01 ? 6 : 2 }).format(value)} ${currency}`;
+  return `${amountText(value)} ${currency}`;
 }
 
 function numberFmt(value: number | null | undefined) {
@@ -633,6 +652,7 @@ function shortDate(value: string | null | undefined) {
 
 function durationText(seconds: number | null | undefined) {
   if (seconds === null || seconds === undefined) return "—";
+  if (seconds < 60) return seconds > 0 && seconds < 1 ? "不足 1 秒" : `${numberFmt(seconds)} 秒`;
   if (seconds < 3600) return `${Math.round(seconds / 60)} 分钟`;
   return `${(seconds / 3600).toFixed(1)} 小时`;
 }
@@ -682,12 +702,195 @@ function Empty({ children }: { children: ReactNode }) {
 // Portfolio
 // ---------------------------------------------------------------------------
 
-export function CostsPage() {
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
+const compactAmount = new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 2 });
+function summaryAmount(value: number | null | undefined) {
+  return value != null && Math.abs(value) >= 100000 ? compactAmount.format(value) : amountText(value);
+}
+
+function PortfolioSummary({ data }: { data: Portfolio }) {
+  const { currency, data_quality: quality, unallocated } = data;
+  const unassigned = unallocated.visible ? unallocated.amount : null;
+  return (
+    <section className="report-summary" aria-label="成本汇总">
+      <SummaryCard
+        icon={Wallet}
+        label="项目已知投入"
+        value={summaryAmount(data.total)}
+        detail={money(data.total, currency)}
+        unit={currency}
+        note={
+          <>
+            上期 {summaryAmount(data.previous_total)}
+            {data.delta_pct != null && (
+              <span className="portfolio-change">{pctText(data.delta_pct)}</span>
+            )}
+          </>
+        }
+      />
+      <SummaryCard
+        icon={PackageCheck}
+        tone="teal"
+        label="已交付成果"
+        value={numberFmt(data.delivered)}
+        unit="条"
+        note={`上期 ${numberFmt(data.previous_delivered)} 条`}
+      />
+      <SummaryCard
+        icon={Target}
+        tone="violet"
+        label="每条交付投入"
+        value={summaryAmount(data.unit_cost)}
+        detail={money(data.unit_cost, currency)}
+        unit={currency}
+        note={
+          data.unit_cost === null
+            ? "暂无交付，无法核算"
+            : data.previous_unit_cost === null
+              ? "上期暂无交付"
+              : `上期 ${money(data.previous_unit_cost, currency)}`
+        }
+      />
+      <SummaryCard
+        icon={TriangleAlert}
+        tone="amber"
+        label="待核对与缺价"
+        value={numberFmt(quality.gap_count)}
+        unit="项"
+        note={quality.complete ? "已知数据完整" : `待核金额 ${money(quality.pending_amount, currency)}`}
+      />
+      <SummaryCard
+        icon={Coins}
+        tone="sky"
+        label="未归属费用"
+        value={summaryAmount(unassigned?.amount)}
+        detail={money(unassigned?.amount, currency)}
+        unit={currency}
+        note={unassigned ? `${unassigned.count} 条未计入项目` : "需成本管理员授权"}
+      />
+    </section>
+  );
+}
+
+function PortfolioComposition({ data }: { data: Portfolio }) {
+  const categories = data.categories
+    .map((category, index) => ({
+      label: category.label,
+      value: category.amount,
+      color: CATEGORY_COLORS[index % CATEGORY_COLORS.length],
+    }))
+    .sort((a, b) => b.value - a.value);
+  const largest = categories[0];
+  const hasShares = data.total > 0 && !categories.some((item) => item.value < 0);
+  function share(value: number) {
+    const percent = (value / data.total) * 100;
+    if (percent > 0 && percent < 0.1) return "<0.1%";
+    if (percent > 99.9 && percent < 100) return ">99.9%";
+    return `${Number(percent.toFixed(1))}%`;
+  }
+  return (
+    <section className="report-panel">
+      <div className="report-panel-title">
+        <h2>投入构成</h2>
+        <span>全部可见项目 · {data.currency}</span>
+      </div>
+      <div className="report-breakdown">
+        <ReportRing
+          label={
+            hasShares && largest ? `${largest.label}占投入的 ${share(largest.value)}` : "无可用占比"
+          }
+          slices={hasShares ? categories : []}
+          value={hasShares && largest ? share(largest.value) : "—"}
+          caption={hasShares && largest ? largest.label : "暂无占比"}
+        />
+        <div className="report-legend portfolio-legend">
+          {categories.map((item) => (
+            <div key={item.label}>
+              <i style={{ background: item.color }} />
+              <span>{item.label}</span>
+              <strong title={money(item.value, data.currency)}>{summaryAmount(item.value)}</strong>
+              <span>{hasShares ? share(item.value) : "—"}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function PortfolioReminders({ reminders }: { reminders: CostReminders }) {
+  const { counts, waits, improvements } = reminders;
+  return (
+    <div className="portfolio-reminders">
+      <h3>关键等待 · {counts.waits}</h3>
+      {waits.length ? (
+        waits.map((wait) => (
+          <Link
+            key={wait.id}
+            to={`/projects/${wait.project_id}/costs?tab=bottlenecks`}
+            className="cost-reminder-row is-wait"
+          >
+            <Clock3 size={14} />
+            <div>
+              <strong>
+                {wait.project_name} · {wait.from_node_key} → {wait.target_node_key}
+              </strong>
+              <small>
+                {wait.description || wait.kind} · 约定 {dateText(wait.due_at)}
+                {wait.overdue ? " · 已逾期" : ""}
+                {wait.follower ? ` · ${wait.follower}` : ""}
+              </small>
+            </div>
+            <ArrowRight size={14} />
+          </Link>
+        ))
+      ) : (
+        <p className="cost-muted">没有逾期或 24 小时内到期的等待。</p>
+      )}
+      <h3>改进复盘 · {counts.improvements}</h3>
+      {improvements.length ? (
+        improvements.map((item) => (
+          <Link
+            key={item.id}
+            to={`/projects/${item.project_id}/costs?tab=improvements`}
+            className="cost-reminder-row"
+          >
+            <span
+              className={`cost-status ${item.due_state === "overdue" ? "status-unreconciled" : item.due_state === "due_soon" ? "status-estimated" : ""}`}
+            >
+              {item.due_state === "overdue"
+                ? "已逾期"
+                : item.due_state === "due_soon"
+                  ? "即将到期"
+                  : item.due_state === "unscheduled"
+                    ? "待定复查"
+                    : "已排复查"}
+            </span>
+            <div>
+              <strong>{item.title}</strong>
+              <small>
+                {item.project_name} · {IMPROVEMENT_STATUS[item.status] ?? item.status} · 复查{" "}
+                {item.review_date ?? "待定"}
+                {item.owner_name ? ` · ${item.owner_name}` : ""}
+              </small>
+            </div>
+            <ArrowRight size={14} />
+          </Link>
+        ))
+      ) : (
+        <p className="cost-muted">暂无待跟进的改进项。</p>
+      )}
+    </div>
+  );
+}
+
+export function CostsPage({ me }: Props) {
+  const [{ from, to }, setPeriod] = useState({ from: "", to: "" });
   const [currency, setCurrency] = useState("CNY");
+  const [currencyInput, setCurrencyInput] = useState("CNY");
   const [keyword, setKeyword] = useState("");
   const [template, setTemplate] = useState("");
+  const [sort, setSort] = useState("delta");
+  const [dialog, setDialog] = useState<"reminders" | "alerts" | null>(null);
   const [projectPage, setProjectPage] = useState(1);
   const [projectPageSize, setProjectPageSize] = useState(10);
   const q = useQuery({
@@ -698,7 +901,8 @@ export function CostsPage() {
     queryKey: ["cost", "reminders"],
     queryFn: () => costFetch<CostReminders>("/costs/reminders"),
   });
-  const reminders = remindersQ.data;
+  const counts = remindersQ.data?.counts;
+  const overdue = counts ? counts.overdue_reviews + counts.overdue_waits : 0;
   const data = q.data;
   const templates = [...new Set((data?.projects ?? []).map((item) => item.template_name))];
   const projects = (data?.projects ?? []).filter(
@@ -706,174 +910,325 @@ export function CostsPage() {
       (!keyword.trim() || item.name.toLowerCase().includes(keyword.trim().toLowerCase())) &&
       (!template || item.template_name === template),
   );
+  if (sort === "total") projects.sort((a, b) => b.total - a.total);
+  if (sort === "delivered") projects.sort((a, b) => b.delivered - a.delivered);
+  if (sort === "gap_count") projects.sort((a, b) => b.gap_count - a.gap_count);
   const projectPageCount = Math.max(1, Math.ceil(projects.length / projectPageSize));
   const currentProjectPage = Math.min(projectPage, projectPageCount);
   const projectPageStart = (currentProjectPage - 1) * projectPageSize;
   const pagedProjects = projects.slice(projectPageStart, projectPageStart + projectPageSize);
+  const projectQuery = queryString({ from, to, currency });
+  const alertProjects = new Map(data?.projects.map((project) => [project.id, project]));
+
   return (
     <div className="cost-page portfolio-page">
-      <fieldset className="cost-filterbar" aria-label="组合筛选">
-        <label>
-          统计起始日
-          <input type="date" value={from} onChange={(event) => { setFrom(event.target.value); setProjectPage(1); }} />
-        </label>
-        <label>
-          统计截止日
-          <input type="date" value={to} onChange={(event) => { setTo(event.target.value); setProjectPage(1); }} />
-        </label>
-        <label>
+      <DashboardHeading
+        title="降本增效"
+        period={data?.period}
+        updated={data && dateText(data.generated_at)}
+      >
+        {me.permissions.includes("cost.manage") && (
+          <Button asChild variant="outline">
+            <Link to="/costs/settings">
+              <Settings2 size={15} />
+              费率与费用配置
+            </Link>
+          </Button>
+        )}
+        <Button onClick={() => setDialog("reminders")}>
+          <ClipboardList size={16} />
+          待我跟进
+          {counts && <span className="portfolio-badge">{counts.improvements + counts.waits}</span>}
+        </Button>
+      </DashboardHeading>
+      <fieldset className="report-filters" aria-label="组合筛选">
+        <ReportPeriod
+          from={from}
+          to={to}
+          labels={["切换统计月份", "统计起始日", "统计截止日"]}
+          onChange={(range) => {
+            setPeriod(range);
+            setProjectPage(1);
+          }}
+        />
+        <label className="portfolio-currency">
           币种
-          <input value={currency} maxLength={3} onChange={(event) => { setCurrency(event.target.value.toUpperCase()); setProjectPage(1); }} aria-label="币种" />
+          <input
+            value={currencyInput}
+            maxLength={3}
+            onChange={(event) => {
+              const code = event.target.value.toUpperCase().replace(/[^A-Z]/g, "");
+              setCurrencyInput(code);
+              if (code.length === 3) {
+                setCurrency(code);
+                setProjectPage(1);
+              }
+            }}
+            onBlur={() => setCurrencyInput(currency)}
+            aria-label="币种"
+          />
         </label>
-        <label>
-          模板
-          <select value={template} onChange={(event) => { setTemplate(event.target.value); setProjectPage(1); }}>
-            <option value="">全部模板</option>
-            {templates.map((name) => (
-              <option key={name} value={name}>{name}</option>
-            ))}
-          </select>
-        </label>
-        <label className="cost-filter-search">
-          过滤项目
-          <input value={keyword} onChange={(event) => { setKeyword(event.target.value); setProjectPage(1); }} placeholder="按项目名称筛选" />
-        </label>
-        <div className="cost-filterbar-actions">
-          <Button variant="ghost" onClick={() => { setFrom(""); setTo(""); setKeyword(""); setTemplate(""); setProjectPage(1); }}>恢复最近 28 天</Button>
-          <Link className="cost-outline-link" to="/costs/settings">
-            <Settings2 size={15} /> 费率与费用配置
-          </Link>
-        </div>
-        {data?.period && (
-          <span className="cost-period-meta">
-            {data.period.label} · 对比 {data.period.comparison_label}
-            <small>金额、交付量、周期和首次通过率使用同一组数据口径 · 数据截至 {dateText(data.generated_at)}</small>
-          </span>
+        {(from || to || currency !== "CNY") && (
+          <Button
+            variant="ghost"
+            onClick={() => {
+              setPeriod({ from: "", to: "" });
+              setCurrency("CNY");
+              setCurrencyInput("CNY");
+              setProjectPage(1);
+            }}
+          >
+            重置筛选
+          </Button>
+        )}
+        {data && (
+          <div className="portfolio-attention">
+            {overdue > 0 && (
+              <button type="button" onClick={() => setDialog("reminders")}>
+                <Clock3 size={14} />
+                {overdue} 项逾期
+              </button>
+            )}
+            {data.alerts.length > 0 && (
+              <button type="button" onClick={() => setDialog("alerts")}>
+                <TrendingUp size={15} />
+                {data.alerts.length} 条项目提醒
+                <ChevronRight size={14} />
+              </button>
+            )}
+          </div>
         )}
       </fieldset>
       <Feedback error={q.error} loading={q.isPending} />
       {data && (
         <>
-          <div className="cost-kpis cost-kpis-portfolio">
-            <Kpi icon={<Wallet size={15} />} label="当前可见项目投入" value={money(data.total, data.currency)} hint={`对比 ${money(data.previous_total, data.currency)} · ${pctText(data.delta_pct)}`} />
-            <Kpi icon={<PackageCheck size={15} />} label="已交付成果" value={numberFmt(data.delivered)} hint={`上期 ${numberFmt(data.previous_delivered)} 条`} />
-            <Kpi icon={<Target size={15} />} label="每条交付投入" value={money(data.unit_cost, data.currency)} hint={data.previous_unit_cost !== null ? `上期 ${money(data.previous_unit_cost, data.currency)}` : "需要两期都有交付量才能比较"} />
-            <Kpi icon={<TriangleAlert size={15} />} label="待核对与缺价" value={data.data_quality.gap_count} hint={data.data_quality.complete ? "已知数据完整" : `已知金额仅覆盖部分数据 · 待核金额 ${money(data.data_quality.pending_amount, data.currency)}`} tone={data.data_quality.complete ? "" : "negative"} />
-            <Kpi icon={<Coins size={15} />} label="未归属费用" value={data.unallocated.visible && data.unallocated.amount ? money(data.unallocated.amount.amount, data.currency) : "需成本管理员授权"} hint={data.unallocated.visible && data.unallocated.amount ? `${data.unallocated.amount.count} 条租户层费用，不猜项目` : "未分配到项目或批次的费用不会强行计入"} />
-          </div>
-          <div className="cost-portfolio-grid">
-            <section className="cost-panel">
-              <div className="cost-panel-head">
-                <div>
-                  <h3>项目投入与交付</h3>
-                  <p>图表与表格同步分页；先看投入增量，再点进项目看依据。</p>
-                </div>
-                <span className="cost-count">{projects.length} / {data.project_count} 个项目</span>
+          <PortfolioSummary data={data} />
+          <div className="report-charts">
+            <section className="report-panel">
+              <div className="report-panel-title">
+                <h2>项目投入对比</h2>
+                <span>
+                  第 {currentProjectPage} 页{pagedProjects.length > 6 ? "前 6 个项目" : ""} ·{" "}
+                  {data.currency}
+                </span>
               </div>
               {projects.length ? (
-                <>
-                  <ProjectInvestmentChart projects={pagedProjects} currency={data.currency} />
-                  <div className="cost-table-wrap">
-                    <table className="cost-table">
+                <ProjectInvestmentChart projects={pagedProjects} projectQuery={projectQuery} />
+              ) : (
+                <Empty>暂无可比较的项目</Empty>
+              )}
+            </section>
+            <PortfolioComposition data={data} />
+          </div>
+          <section className="report-panel cost-panel portfolio-details">
+            <div className="report-panel-title">
+              <h2>项目投入与交付</h2>
+              <span>
+                {projects.length === data.project_count
+                  ? `共 ${data.project_count}`
+                  : `${projects.length} / ${data.project_count}`}{" "}
+                个项目 · {data.currency}
+              </span>
+              <div className="portfolio-tools">
+                <label>
+                  <Search size={15} />
+                  <input
+                    type="search"
+                    aria-label="过滤项目"
+                    value={keyword}
+                    onChange={(event) => {
+                      setKeyword(event.target.value);
+                      setProjectPage(1);
+                    }}
+                    placeholder="按项目名称筛选"
+                  />
+                </label>
+                <select
+                  aria-label="模板"
+                  value={template}
+                  onChange={(event) => {
+                    setTemplate(event.target.value);
+                    setProjectPage(1);
+                  }}
+                >
+                  <option value="">全部模板</option>
+                  {templates.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="项目排序"
+                  value={sort}
+                  onChange={(event) => {
+                    setSort(event.target.value);
+                    setProjectPage(1);
+                  }}
+                >
+                  <option value="delta">投入增量优先</option>
+                  <option value="total">本期投入优先</option>
+                  <option value="delivered">交付量优先</option>
+                  <option value="gap_count">数据缺口优先</option>
+                </select>
+              </div>
+            </div>
+            {projects.length ? (
+              <>
+                <div className="cost-table-wrap">
+                  <table className="cost-table">
                     <thead>
-                      <tr><th>项目</th><th>投入</th><th>增量</th><th>交付量</th><th>单位投入</th><th>数据缺口</th><th>待确认建议</th><th /></tr>
+                      <tr>
+                        <th>项目</th>
+                        <th>本期投入</th>
+                        <th>较上期</th>
+                        <th>交付量</th>
+                        <th>单位投入</th>
+                        <th>数据状态</th>
+                        <th>待确认建议</th>
+                        <th>操作</th>
+                      </tr>
                     </thead>
                     <tbody>
                       {pagedProjects.map((item) => (
                         <tr key={item.id}>
                           <td>
-                            <div className="cost-project-cell"><strong>{item.name}</strong><small>{item.template_name}{item.archived ? " · 已归档" : ""}</small></div>
+                            <div className="cost-project-cell">
+                              <strong>{item.name}</strong>
+                              <small>
+                                {item.template_name}
+                                {item.archived ? " · 已归档" : ""}
+                              </small>
+                            </div>
                           </td>
-                          <td>{money(item.total, data.currency)}</td>
-                          <td className={item.delta > 0 ? "negative" : item.delta < 0 ? "positive" : ""}>
-                            {item.delta > 0 ? "+" : ""}{numberFmt(item.delta)} {data.currency}
-                            <small>{pctText(item.delta_pct)}</small>
+                          <td data-label="本期投入">{amountText(item.total)}</td>
+                          <td
+                            data-label="较上期"
+                            className={
+                              item.delta > 0 ? "portfolio-increase" : item.delta < 0 ? "positive" : ""
+                            }
+                          >
+                            {item.delta > 0 ? "+" : ""}
+                            {amountText(item.delta)}
+                            {item.delta_pct != null && <small>{pctText(item.delta_pct)}</small>}
                           </td>
-                          <td>{item.delivered}{item.in_progress > 0 && <small> · 在制 {item.in_progress}</small>}</td>
-                          <td>{money(item.unit_cost, data.currency)}</td>
-                          <td>{item.gap_count ? <span className="cost-status status-unreconciled">{item.gap_count} 项缺口</span> : <span className="cost-status status-verified">口径完整</span>}</td>
-                          <td>{item.suggestion_count}<small> · 试行 {item.improvement_summary.trial}</small></td>
-                          <td><Link className="cost-text-link" to={`/projects/${item.id}/costs`}>打开复盘 <ArrowRight size={14} /></Link></td>
+                          <td data-label="交付量">
+                            {numberFmt(item.delivered)}
+                            {item.in_progress > 0 && <small>在制 {item.in_progress}</small>}
+                          </td>
+                          <td data-label="单位投入">{amountText(item.unit_cost)}</td>
+                          <td data-label="数据状态">
+                            {item.gap_count ? (
+                              <span className="cost-status status-estimated">
+                                {item.gap_count} 项缺口
+                              </span>
+                            ) : (
+                              <span className="cost-status status-verified">口径完整</span>
+                            )}
+                          </td>
+                          <td data-label="待确认建议">
+                            {item.suggestion_count}
+                            {item.improvement_summary.trial > 0 && (
+                              <small>试行 {item.improvement_summary.trial}</small>
+                            )}
+                          </td>
+                          <td>
+                            <Link
+                              className="cost-text-link"
+                              to={`/projects/${item.id}/costs${projectQuery}`}
+                            >
+                              打开复盘 <ArrowRight size={14} />
+                            </Link>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
-                  </div>
-                  <div className="cost-project-pagination">
-                    <label>
-                      每页项目
-                      <select
-                        aria-label="每页项目数"
-                        value={projectPageSize}
-                        onChange={(event) => { setProjectPageSize(Number(event.target.value)); setProjectPage(1); }}
-                      >
-                        <option value={10}>10 个</option>
-                        <option value={20}>20 个</option>
-                        <option value={50}>50 个</option>
-                      </select>
-                    </label>
-                    {projectPageCount > 1 && (
-                      <Pagination
-                        page={currentProjectPage}
-                        totalPages={projectPageCount}
-                        onChange={setProjectPage}
-                        label="成本项目分页"
-                        className="cost-project-pages"
-                      />
-                    )}
-                  </div>
-                </>
-              ) : <Empty>当前可见范围内没有可分析的项目。<Link to="/projects">去项目空间</Link></Empty>}
-            </section>
-            <aside className="cost-side-stack">
-              <section className="cost-panel cost-reminders">
-                <div className="cost-panel-head">
-                  <div><h3>待我跟进</h3><p>分给我的改进项、到期复盘和 24 小时内到期的关键等待。</p></div>
-                  <span className="cost-count">{reminders?.counts.improvements ?? 0} 项改进 · {reminders?.counts.waits ?? 0} 个等待</span>
                 </div>
-                <Feedback error={remindersQ.error} />
-                {reminders?.improvements.length ? reminders.improvements.map((item) => (
-                  <Link key={item.id} to={`/projects/${item.project_id}/costs?tab=improvements`} className="cost-reminder-row">
-                    <span className={`cost-status ${item.due_state === "overdue" ? "status-unreconciled" : item.due_state === "due_soon" ? "status-estimated" : ""}`}>{item.due_state === "overdue" ? "已到期" : item.due_state === "due_soon" ? "即将到期" : item.due_state === "unscheduled" ? "待定复查" : "已排复查"}</span>
-                    <div><strong>{item.title}</strong><small>{item.project_name} · {IMPROVEMENT_STATUS[item.status] ?? item.status} · 复查 {item.review_date ?? "待定"}{item.owner_name ? ` · ${item.owner_name}` : ""}</small></div>
-                    <ArrowRight size={14} />
-                  </Link>
-                )) : <p className="cost-muted">当前没有由我跟进且尚未结束的改进项。</p>}
-                {reminders?.waits.length ? reminders.waits.map((wait) => (
-                  <Link key={wait.id} to={`/projects/${wait.project_id}/costs?tab=bottlenecks`} className="cost-reminder-row is-wait">
-                    <Clock3 size={14} />
-                    <div><strong>{wait.project_name} · {wait.from_node_key} → {wait.target_node_key}</strong><small>{wait.description || wait.kind} · 约定 {dateText(wait.due_at)}{wait.overdue ? " · 已逾期" : ""}{wait.follower ? ` · ${wait.follower}` : ""}</small></div>
-                    <ArrowRight size={14} />
-                  </Link>
-                )) : null}
-                {reminders && reminders.improvements.length === 0 && reminders.waits.length === 0 && <p className="cost-muted">没有待我跟进的成本改进或即将到期的等待。</p>}
-              </section>
-              <section className="cost-panel">
-                <div className="cost-panel-head"><div><h3>需要先看的变化</h3><p>投入增长和交付风险按项目列出，不按个人排名。</p></div></div>
-                {data.alerts.length ? data.alerts.slice(0, 5).map((alert) => (
-                  <Link key={`${alert.project_id}-${alert.kind}`} to={`/projects/${alert.project_id}/costs`} className="cost-alert-item">
-                    <TriangleAlert size={15} /><span><strong>{alert.project_name}</strong>{alert.message}</span><ArrowRight size={14} />
-                  </Link>
-                )) : <p className="cost-muted">当前没有显示投入增长提醒。可切换时间或项目复盘查看绝对变化。</p>}
-                <div className="cost-callout">
-                  <Lightbulb size={16} />
-                  <p>建议只在有可比样本时才给出长期动作；单次事件先显示当前阻塞和待核实项。</p>
+                <div className="cost-project-pagination">
+                  <label>
+                    每页项目
+                    <select
+                      aria-label="每页项目数"
+                      value={projectPageSize}
+                      onChange={(event) => {
+                        setProjectPageSize(Number(event.target.value));
+                        setProjectPage(1);
+                      }}
+                    >
+                      <option value={10}>10 个</option>
+                      <option value={20}>20 个</option>
+                      <option value={50}>50 个</option>
+                    </select>
+                  </label>
+                  {projectPageCount > 1 && (
+                    <Pagination
+                      page={currentProjectPage}
+                      totalPages={projectPageCount}
+                      onChange={setProjectPage}
+                      label="成本项目分页"
+                      className="cost-project-pages"
+                    />
+                  )}
                 </div>
-              </section>
-              <section className="cost-panel">
-                <div className="cost-panel-head"><div><h3>组合投入构成</h3><p>按费用发生归属展示，已分摊行不重复相加。</p></div></div>
-                {data.categories.map((cat, index) => (
-                  <div className="cost-compose-row" key={cat.key} style={categoryColor(index)}>
-                    <span>{cat.label}</span>
-                    <div className="cost-bar"><i style={{ width: `${data.total > 0 ? Math.max(2, (cat.amount / data.total) * 100) : 0}%` }} /></div>
-                    <strong>{money(cat.amount, data.currency)}</strong>
-                  </div>
-                ))}
-              </section>
-            </aside>
-          </div>
+              </>
+            ) : data.project_count ? (
+              <Empty>
+                没有符合条件的项目。
+                <Button
+                  variant="link"
+                  onClick={() => {
+                    setKeyword("");
+                    setTemplate("");
+                    setProjectPage(1);
+                  }}
+                >
+                  清除项目筛选
+                </Button>
+              </Empty>
+            ) : (
+              <Empty>
+                当前可见范围内没有可分析的项目。<Link to="/projects">去项目空间</Link>
+              </Empty>
+            )}
+          </section>
+          <Modal
+            open={dialog === "alerts"}
+            onOpenChange={() => setDialog(null)}
+            title="项目提醒"
+            description="当前统计周期内全部可见项目的投入与交付变化"
+          >
+            {data.alerts.map((alert) => {
+              const project = alertProjects.get(alert.project_id);
+              return (
+                <Link
+                  key={`${alert.project_id}-${alert.kind}`}
+                  to={`/projects/${alert.project_id}/costs${projectQuery}`}
+                  className="cost-alert-item"
+                >
+                  <TrendingUp size={15} />
+                  <span>
+                    <strong>{alert.project_name}</strong>
+                    {alert.kind === "cost_growth" && project
+                      ? `投入增加 ${money(project.delta, data.currency)}`
+                      : alert.message}
+                  </span>
+                  <ArrowRight size={14} />
+                </Link>
+              );
+            })}
+          </Modal>
         </>
       )}
+      <Modal
+        open={dialog === "reminders"}
+        onOpenChange={() => setDialog(null)}
+        title="待我跟进"
+        description="当前待复盘的改进项和即将到期的关键等待，独立于统计周期。"
+      >
+        <Feedback error={remindersQ.error} loading={remindersQ.isPending} />
+        {remindersQ.data && <PortfolioReminders reminders={remindersQ.data} />}
+      </Modal>
     </div>
   );
 }
@@ -1353,7 +1708,82 @@ function SuggestionActions({
   );
 }
 
+function BudgetPanel({ data, onCreateBudget }: { data: CostOverview; onCreateBudget: () => void }) {
+  return (
+    <section className="cost-panel pc-budget">
+      <div className="cost-section-head">
+        <div>
+          <h3>
+            <Wallet size={18} />
+            投入预算对照
+          </h3>
+        </div>
+        <div className="cost-budget-actions">
+          <span className="cost-count">
+            {data.budget_summary.applicable} 个适用 · {data.budget_summary.exceeded} 个超出
+          </span>
+          {data.can_manage && (
+            <Button variant="outline" onClick={onCreateBudget}>
+              <Plus size={14} /> 设置预算
+            </Button>
+          )}
+        </div>
+      </div>
+      {data.budgets.length ? (
+        <div className="cost-budgets">
+          {data.budgets.map((budget) => (
+            <article
+              className={`cost-budget-card ${budget.exceeded ? "is-exceeded" : ""}`}
+              key={budget.id}
+            >
+              <div className="cost-budget-head">
+                <strong>{budget.name}</strong>
+                <span>
+                  {budget.include_labor ? "含人工折算" : "外部费用"} ·{" "}
+                  {budget.category ? (CATEGORY_LABELS[budget.category] ?? budget.category) : "全部费用"}{" "}
+                  · {budget.period_start} 至 {budget.period_end}
+                </span>
+              </div>
+              {budget.applicable && budget.used !== null && budget.ratio_pct !== null ? (
+                <>
+                  <div className="cost-budget-line">
+                    <strong>{money(budget.used, budget.currency)}</strong>
+                    <span>
+                      / {money(budget.amount, budget.currency)} · {budget.ratio_pct.toFixed(1)}%
+                    </span>
+                    <em className={budget.exceeded ? "negative" : ""}>
+                      {budget.exceeded
+                        ? `超出 ${money((budget.remaining ?? 0) * -1, budget.currency)}`
+                        : `剩余 ${money(budget.remaining, budget.currency)}`}
+                    </em>
+                  </div>
+                  <div className="cost-budget-bar">
+                    <i
+                      className={budget.exceeded ? "is-exceeded" : ""}
+                      style={{ width: `${Math.min(100, Math.max(0, budget.ratio_pct))}%` }}
+                    />
+                  </div>
+                  {!budget.data_complete && (
+                    <small>当前预算对照基于已知金额，另有缺价或待核对费用未计入。</small>
+                  )}
+                </>
+              ) : (
+                <small>不显示已用比例：{budget.reason || "预算范围与当前分析范围不匹配"}</small>
+              )}
+            </article>
+          ))}
+        </div>
+      ) : (
+        <p className="cost-muted">
+          尚未设置预算。预算只对照约定的范围、币种、期间和费用类别，不与建议收益混算。
+        </p>
+      )}
+    </section>
+  );
+}
+
 function OverviewTab({
+  attention,
   data,
   onAdopt,
   onDisposition,
@@ -1365,45 +1795,179 @@ function OverviewTab({
   data: CostOverview;
   onAdopt: (item: CostSuggestion) => void;
   onDisposition: (item: CostSuggestion, state: "deferred" | "rejected") => void;
-  onOpenAnalysis: () => void;
+  attention: ReactNode;
+  onOpenAnalysis: (category?: string) => void;
   onCreateBatch: () => void;
   onCreateBudget: () => void;
   onCreateBaseline: () => void;
 }) {
   const m = data.metrics;
   const d = data.decomposition;
+  const gaps = [
+    ...new Set([
+      ...data.data_quality.gaps.map((gap) => gap.message),
+      ...(data.period.batch_id ? (data.publication?.reasons ?? []) : []),
+    ]),
+  ];
   return (
-    <div className="cost-tab-content">
-      <section className="cost-section">
-        <div className="cost-section-head"><div><span className="cost-section-index">01</span><h3>投入构成、交付量、周期与首次通过率</h3></div></div>
+    <div className="cost-tab-content pc-overview">
+      <section className="cost-section" aria-label="经营指标">
         <div className="cost-kpis">
-          <Kpi icon={<Wallet size={15} />} label="已知投入" value={money(data.coverage?.known_amount ?? m.total, data.currency)} hint={data.coverage?.estimated_amount ? `另有估算 ${money(data.coverage.estimated_amount,data.currency)}` : data.coverage?.labor==="not_reported" ? "尚未报工 · 总成本待核算" : data.coverage?.labor==="pending" ? "工时待确认" : data.coverage?.labor==="unpriced" ? "人工待计价" : data.coverage?.total_amount == null ? "总成本待核算" : "已核算本批投入"} />
-          <Kpi icon={<Target size={15} />} label={`每${data.settings.delivery_unit === "物料清单" ? "份物料清单" : data.settings.delivery_unit}投入`} value={money(data.period.batch_id ? m.unit_cost : null, data.currency)} hint={m.final && data.period.batch_id ? `上期 ${money(m.previous_unit_cost, data.currency)} · ${pctText(m.unit_delta_pct)}` : data.publication?.reasons[0] ?? "请按交付批次复盘"} tone={m.unit_delta !== null && m.unit_delta > 0 ? "negative" : m.unit_delta !== null ? "positive" : ""} />
-          <Kpi icon={<PackageCheck size={15} />} label="有效完成交付" value={m.delivered} hint={`上期 ${m.previous_delivered} · ${!data.coverage?.has_units ? "未登记交付成果" : m.in_progress > 0 ? `在制 ${m.in_progress} 条已单列` : "无在制项"}`} />
-          <Kpi icon={<Timer size={15} />} label="交付周期中位数" value={m.cycle_median_days === null ? "—" : `${m.cycle_median_days.toFixed(1)} 天`} hint={`P90 ${m.cycle_p90_days === null ? "—" : `${m.cycle_p90_days.toFixed(1)} 天`} · 上期中位数 ${m.previous_cycle_median_days === null ? "—" : `${m.previous_cycle_median_days.toFixed(1)} 天`}`} />
-          <Kpi icon={<BadgeCheck size={15} />} label="首次验证通过" value={m.first_pass_rate === null ? "—" : `${(m.first_pass_rate * 100).toFixed(1)}%`} hint={m.first_pass_total===0 ? "暂无首次验证样本" : `${m.first_pass_passed}/${m.first_pass_total}${m.first_pass_unknown > 0 ? `，另有 ${m.first_pass_unknown} 条无结论` : ""} · 上期 ${m.previous_first_pass_rate === null ? "—" : `${(m.previous_first_pass_rate * 100).toFixed(1)}%`}`} />
+          <Kpi
+            icon={<Wallet size={15} />}
+            label="已知投入"
+            value={money(data.coverage?.known_amount ?? m.total, data.currency)}
+            hint={
+              data.coverage?.estimated_amount
+                ? `另有估算 ${money(data.coverage.estimated_amount, data.currency)}`
+                : data.coverage?.labor === "not_reported"
+                  ? "尚未报工 · 总成本待核算"
+                  : data.coverage?.labor === "pending"
+                    ? "工时待确认"
+                    : data.coverage?.labor === "unpriced"
+                      ? "人工待计价"
+                      : data.coverage?.total_amount == null
+                        ? "总成本待核算"
+                        : "已核算本批投入"
+            }
+          />
+          <Kpi
+            icon={<Target size={15} />}
+            label={`每${data.settings.delivery_unit === "物料清单" ? "份物料清单" : data.settings.delivery_unit}投入`}
+            value={money(data.period.batch_id ? m.unit_cost : null, data.currency)}
+            hint={
+              m.final && data.period.batch_id
+                ? `上期 ${money(m.previous_unit_cost, data.currency)} · ${pctText(m.unit_delta_pct)}`
+                : (data.publication?.reasons[0] ?? "请按交付批次复盘")
+            }
+            tone={
+              m.unit_delta !== null && m.unit_delta > 0
+                ? "negative"
+                : m.unit_delta !== null
+                  ? "positive"
+                  : ""
+            }
+          />
+          <Kpi
+            icon={<PackageCheck size={15} />}
+            label="有效完成交付"
+            value={m.delivered}
+            hint={`上期 ${m.previous_delivered} · ${!data.coverage?.has_units ? "未登记交付成果" : m.in_progress > 0 ? `在制 ${m.in_progress} 条已单列` : "无在制项"}`}
+          />
+          <Kpi
+            icon={<Timer size={15} />}
+            label="交付周期中位数"
+            value={m.cycle_median_days === null ? "—" : `${m.cycle_median_days.toFixed(1)} 天`}
+            hint={`P90 ${m.cycle_p90_days === null ? "—" : `${m.cycle_p90_days.toFixed(1)} 天`} · 上期中位数 ${m.previous_cycle_median_days === null ? "—" : `${m.previous_cycle_median_days.toFixed(1)} 天`}`}
+          />
+          <Kpi
+            icon={<BadgeCheck size={15} />}
+            label="首次验证通过"
+            value={m.first_pass_rate === null ? "—" : `${(m.first_pass_rate * 100).toFixed(1)}%`}
+            hint={
+              m.first_pass_total === 0
+                ? "暂无首次验证样本"
+                : `${m.first_pass_passed}/${m.first_pass_total}${m.first_pass_unknown > 0 ? `，另有 ${m.first_pass_unknown} 条无结论` : ""} · 上期 ${m.previous_first_pass_rate === null ? "—" : `${(m.previous_first_pass_rate * 100).toFixed(1)}%`}`
+            }
+          />
         </div>
-        {(data.data_quality.gaps.length > 0 || data.period.batch_id && !m.final) && (
-          <div className="cost-quality">
-            <div className="cost-quality-title"><TriangleAlert size={16} /><strong>核算与交付依据</strong></div>
-            <p>{data.data_quality.text}</p>
-            <ul>{[...new Set([...data.data_quality.gaps.map(gap=>gap.message), ...(data.period.batch_id ? data.publication?.reasons ?? [] : [])])].map(message=><li key={message}>{message}</li>)}</ul>
-          </div>
-        )}
       </section>
-
+      {attention}
+      {gaps.length > 0 && (
+        <details className="pc-coverage">
+          <summary>
+            <TriangleAlert size={16} />
+            <strong>核算与交付依据</strong>
+            <span>{data.data_quality.text}</span>
+            <span className="pc-coverage-count">{gaps.length} 项待完善</span>
+            <ChevronDown size={16} />
+          </summary>
+          <ul>
+            {gaps.map((message) => (
+              <li key={message}>{message}</li>
+            ))}
+          </ul>
+        </details>
+      )}
       <section className="cost-visual-grid" aria-label="投入与改进价值可视化">
         <section className="cost-panel cost-visual-panel">
-          <div className="cost-panel-head"><div><span className="cost-visual-kicker">SPEND MIX</span><h3>投入花在了哪里</h3><p>按已归属费用构成查看，点击明细可继续下钻。</p></div></div>
-          <CostDonut
-            currency={data.currency}
-            total={data.coverage?.known_amount ?? m.total}
-            items={data.categories.map((item, index) => ({ key: item.key, label: item.label, value: item.amount, color: CATEGORY_COLORS[index % CATEGORY_COLORS.length] }))}
-          />
-          <button type="button" className="cost-visual-link" onClick={onOpenAnalysis}>查看费用明细 <ArrowRight size={14} /></button>
+          <div className="cost-panel-head">
+            <h3>
+              <PieChart size={18} />
+              费用构成
+            </h3>
+            <button type="button" className="cost-visual-link" onClick={() => onOpenAnalysis()}>
+              查看费用明细 <ArrowRight size={14} />
+            </button>
+          </div>
+          <div className="pc-composition">
+            <CostDonut
+              showLegend={false}
+              currency={data.currency}
+              total={data.coverage?.known_amount ?? m.total}
+              items={data.categories.map((item, index) => ({
+                key: item.key,
+                label: item.label,
+                value: item.amount,
+                color: CATEGORY_COLORS[index % CATEGORY_COLORS.length],
+              }))}
+            />
+            <div className="pc-categories">
+              {data.categories.map((cat, index) => {
+                const pending =
+                  cat.pending === "unreconciled"
+                    ? "待核对"
+                    : cat.pending === "unpriced"
+                      ? "待计价"
+                      : null;
+                const empty =
+                  cat.key === "labor"
+                    ? data.coverage?.labor === "pending"
+                      ? "待确认"
+                      : "未填报"
+                    : "暂无记录";
+                const share =
+                  cat.has_amount !== false && m.total > 0 ? (cat.amount / m.total) * 100 : null;
+                const notes = [
+                  share === null ? null : `${share.toFixed(1)}%`,
+                  cat.has_amount !== false && pending,
+                  cat.estimated_amount != null && `含估算 ${money(cat.estimated_amount, data.currency)}`,
+                  m.final &&
+                    data.period.batch_id &&
+                    cat.has_amount !== false &&
+                    cat.unit_amount !== null &&
+                    `每条 ${money(cat.unit_amount, data.currency)}`,
+                ].filter(Boolean);
+                return (
+                  <button
+                    type="button"
+                    className="cost-compose-button"
+                    key={cat.key}
+                    style={categoryColor(index)}
+                    onClick={() => onOpenAnalysis(cat.key)}
+                  >
+                    <span>
+                      <i />
+                      {cat.label}
+                    </span>
+                    <strong>
+                      {cat.has_amount === false ? (pending ?? empty) : money(cat.amount, data.currency)}
+                    </strong>
+                    <small>{notes.join(" · ")}</small>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </section>
         <section className="cost-panel cost-visual-panel">
-          <div className="cost-panel-head"><div><span className="cost-visual-kicker">DELIVERY VALUE</span><h3>投入是否换来更好交付</h3><p>单位投入、质量与周期使用同一统计口径。</p></div></div>
+          <div className="cost-panel-head">
+            <h3>
+              <ChartNoAxesCombined size={18} />
+              交付表现
+            </h3>
+            <span className="cost-count">本期与上期</span>
+          </div>
           <UnitCostVisual
             current={data.period.batch_id && m.final ? m.unit_cost : null}
             previous={data.period.batch_id && m.final ? m.previous_unit_cost : null}
@@ -1416,179 +1980,327 @@ function OverviewTab({
             verified={data.improvement_summary.verified_total}
           />
         </section>
-        <section className="cost-panel cost-visual-panel opportunity-panel">
-          <div className="cost-panel-head"><div><span className="cost-visual-kicker">OPPORTUNITY</span><h3>下一批优化空间</h3><p>区间来自建议推算，不等同已实现的节省。</p></div><span className="cost-count">{data.suggestion_count} 条建议</span></div>
-          <OpportunityVisual
-            currency={data.currency}
-            items={data.suggestions.map((item) => ({ key: item.signal_key, label: item.title, min: item.estimated_value_min, max: item.estimated_value_max }))}
-          />
-        </section>
       </section>
 
       {data.suggestions.length > 0 && (
-      <section className="cost-section">
-        <div className="cost-section-head">
-          <div><span className="cost-section-index">02</span><h3>下一批先改什么？</h3></div>
-          <span className="cost-count">最多展示 3 条 · 系统先按统一口径计算差异</span>
-        </div>
+        <section className="cost-section">
+          <div className="cost-section-head">
+            <div>
+              <h3>
+                <Lightbulb size={18} />
+                下一批先改什么？
+              </h3>
+            </div>
+            <span className="cost-count">最多展示 3 条 · 系统先按统一口径计算差异</span>
+          </div>
           <div className="cost-suggestions">
             {data.suggestions.slice(0, 3).map((item, index) => (
-              <article className={`cost-suggestion ${item.blocking ? "is-blocking" : ""}`} key={item.signal_key}>
+              <article
+                className={`cost-suggestion ${item.blocking ? "is-blocking" : ""}`}
+                key={item.signal_key}
+              >
                 <div className="cost-suggestion-index">{String(index + 1).padStart(2, "0")}</div>
                 <div className="cost-suggestion-main">
                   <div className="cost-suggestion-title">
-                    <span className="cost-category-tag">{CATEGORY_LABELS[item.category] ?? item.category}</span>
-                    {item.blocking && <span className="cost-status status-unreconciled">当前关键阻塞</span>}
+                    <span className="cost-category-tag">
+                      {CATEGORY_LABELS[item.category] ?? item.category}
+                    </span>
+                    {item.blocking && (
+                      <span className="cost-status status-unreconciled">当前关键阻塞</span>
+                    )}
                     <span className="cost-count">{item.sample_count} 条样本</span>
                   </div>
                   <h4>{item.title}</h4>
                   <p>{item.summary}</p>
                   <dl className="cost-suggestion-facts">
-                    <div><dt>预期收益</dt><dd>{unitBenefit(item)}{item.estimated_value_max !== null ? `（约 ${money(item.estimated_value_max, data.currency)}）` : ""}</dd></div>
-                    <div><dt>实施代价</dt><dd>{item.effort}</dd></div>
-                    <div><dt>风险</dt><dd>{item.risk}</dd></div>
+                    <div>
+                      <dt>预期收益</dt>
+                      <dd>
+                        {unitBenefit(item)}
+                        {item.estimated_value_max !== null
+                          ? `（约 ${money(item.estimated_value_max, data.currency)}）`
+                          : ""}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>实施代价</dt>
+                      <dd>{item.effort}</dd>
+                    </div>
+                    <div>
+                      <dt>风险</dt>
+                      <dd>{item.risk}</dd>
+                    </div>
                   </dl>
                   <SuggestionActions item={item} onAdopt={onAdopt} onDisposition={onDisposition} />
                 </div>
               </article>
             ))}
           </div>
-      </section>
+        </section>
       )}
-      <section className="cost-section">
-        <div className="cost-section-head">
-          <div><span className="cost-section-index">预</span><h3>投入预算对照</h3></div>
-          <div className="cost-budget-actions">
-            <span className="cost-count">{data.budget_summary.applicable} 个适用 · {data.budget_summary.exceeded} 个超出</span>
-            {data.can_manage && <Button variant="outline" onClick={onCreateBudget}><Plus size={14} /> 设置预算</Button>}
-          </div>
-        </div>
-        {data.budgets.length ? (
-          <div className="cost-budgets">
-            {data.budgets.map((budget) => (
-              <article className={`cost-budget-card ${budget.exceeded ? "is-exceeded" : ""}`} key={budget.id}>
-                <div className="cost-budget-head"><strong>{budget.name}</strong><span>{budget.include_labor ? "含人工折算" : "外部费用"} · {budget.category ? (CATEGORY_LABELS[budget.category] ?? budget.category) : "全部费用"} · {budget.period_start} 至 {budget.period_end}</span></div>
-                {budget.applicable && budget.used !== null && budget.ratio_pct !== null ? (
-                  <>
-                    <div className="cost-budget-line"><strong>{money(budget.used, budget.currency)}</strong><span>/ {money(budget.amount, budget.currency)} · {budget.ratio_pct.toFixed(1)}%</span><em className={budget.exceeded ? "negative" : ""}>{budget.exceeded ? `超出 ${money((budget.remaining ?? 0) * -1, budget.currency)}` : `剩余 ${money(budget.remaining, budget.currency)}`}</em></div>
-                    <div className="cost-budget-bar"><i className={budget.exceeded ? "is-exceeded" : ""} style={{ width: `${Math.min(100, Math.max(2, budget.ratio_pct))}%` }} /></div>
-                    {!budget.data_complete && <small>当前预算对照基于已知金额，另有缺价或待核对费用未计入。</small>}
-                  </>
-                ) : <small>不显示已用比例：{budget.reason || "预算范围与当前分析范围不匹配"}</small>}
-              </article>
-            ))}
-          </div>
-        ) : <p className="cost-muted">尚未设置预算。预算只对照约定的范围、币种、期间和费用类别，不与建议收益混算。</p>}
-      </section>
-
-      <section className="cost-section">
-        <div className="cost-section-head">
-          <div><span className="cost-section-index">趋</span><h3>持续验证与趋势提醒</h3></div>
-          <div className="cost-budget-actions">
-            <span className="cost-count">{data.trend_alert_count} 项达到提醒条件</span>
-            {data.can_manage && <Button variant="outline" onClick={onCreateBaseline}><Plus size={14} /> 设置趋势基线</Button>}
-          </div>
-        </div>
-        {data.trend_alerts.length ? (
-          <div className="cost-trend-grid">
-            {data.trend_alerts.map((alert) => (
-              <article className={`cost-trend-card ${alert.triggered ? "is-triggered" : ""}`} key={`${alert.metric}-${alert.node_key}-${alert.currency}`}>
-                <div className="cost-trend-head">
-                  <div><strong>{alert.label}</strong><small>{alert.currency} · 基线 {alert.metric === "unit_cost" ? money(alert.baseline, alert.currency) : `${numberFmt(alert.baseline)} 分钟`} · 阈值 +{alert.threshold_pct}% · 最小样本 {alert.min_samples}</small></div>
-                  <span className={alert.triggered ? "cost-status status-unreconciled" : "cost-status"}>{alert.triggered ? "达到提醒条件" : "未触发"}</span>
-                </div>
-                <div className="cost-trend-periods">
-                  {alert.periods.map((period, index) => (
-                    <div key={`${period.from}-${period.to}`} className={period.triggered ? "is-over" : ""}>
-                      <span>{index === 0 ? "上一完整周期" : "最近完整周期"} · {period.from} 至 {period.to}</span>
-                      <strong>{period.value === null ? "—" : alert.metric === "unit_cost" ? money(period.value, alert.currency) : `${period.value.toFixed(1)} 分钟`}</strong>
-                      <small>{period.samples} 个样本 · 阈值 {alert.metric === "unit_cost" ? money(period.threshold_value, alert.currency) : `${period.threshold_value.toFixed(1)} 分钟`} · {period.triggered ? "高于阈值" : "未达到"}</small>
-                    </div>
-                  ))}
-                </div>
-                <p>{alert.message}</p>
-              </article>
-            ))}
-          </div>
-        ) : <p className="cost-muted">尚未设置趋势基线。提醒默认使用事先选定的非零基线、连续两个互不重叠的完整 28 天周期和至少 10 个同类样本；基线为零时不会建立相对趋势提醒。</p>}
-      </section>
-
-      <div className="cost-two-col">
-        <section className="cost-panel cost-decomposition">
-          <div className="cost-panel-head">
-            <div><h3>{!d.comparable ? "投入变化待核实" : m.delta >= 0 ? `为什么多花了 ${money(m.delta, data.currency)}？` : `为什么少花了 ${money(-m.delta, data.currency)}？`}</h3><p>同一组可比的已结束批次：交付量变化 × 上批单位投入 + 本批交付量 × 单位投入变化。</p></div>
-          </div>
-          {d.comparable ? (
-            <>
-              <div className="cost-formula">
-                <div><span>交付量变化</span><strong>{d.volume_effect > 0 ? "+" : ""}{money(d.volume_effect, data.currency)}</strong><small>{d.base_units} → {d.current_units} 条 × 上批单位投入</small></div>
-                <div><span>单位投入变化</span><strong>{d.unit_effect > 0 ? "+" : ""}{money(d.unit_effect, data.currency)}</strong><small>{d.current_units} 条 × 单位变化</small></div>
-                <div className="is-total"><span>总变化</span><strong>{d.total_delta > 0 ? "+" : ""}{money(d.total_delta, data.currency)}</strong><small>原始金额与数量核对</small></div>
-              </div>
-              {d.top_driver && <p className="cost-reading">金额增加最多的是<strong>{d.top_driver.label}</strong>（{money(d.top_driver.delta, data.currency)}）；单位投入变化最大的是{ d.per_item_drivers[0] ? <strong>{d.per_item_drivers[0].label}（每条 {d.per_item_drivers[0].unit_change > 0 ? "+" : ""}{money(d.per_item_drivers[0].unit_change, data.currency)}）</strong> : "暂无" }。</p>}
-              <div className="cost-table-wrap">
-                <table className="cost-table cost-table-compact">
-                  <thead><tr><th>类别</th><th>本批金额</th><th>上批金额</th><th>变化</th><th>其中量变化</th><th>其中单位变化</th></tr></thead>
-                  <tbody>
-                    {d.categories.map((row) => (
-                      <tr key={row.key}><td>{row.label}</td><td>{money(row.current_unit * d.current_units, data.currency)}</td><td>{money(row.previous_unit * d.base_units, data.currency)}</td><td>{row.delta > 0 ? "+" : ""}{money(row.delta, data.currency)}</td><td>{money(row.volume_effect, data.currency)}</td><td>{money(row.unit_effect, data.currency)}</td></tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <p className="cost-muted">按同类对象比较还要求固定模板版本、流程范围、成果类型和完成标准。{!d.weighted_mix.available && d.weighted_mix.note}</p>
-            </>
-          ) : (
-            <div className="cost-quality">
-              <div className="cost-quality-title"><TriangleAlert size={16} /><strong>暂不比较节省结论</strong></div>
-              <ul>{d.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
-              <p>原始金额和数量仍可按本期查看；补录金额、确认工时或补齐对照后可重新比较。</p>
+      <div className={data.budgets.length || data.trend_alerts.length ? "pc-stack" : "pc-pair"}>
+        <BudgetPanel data={data} onCreateBudget={onCreateBudget} />
+        <section className="cost-panel pc-budget">
+          <div className="cost-section-head">
+            <div>
+              <h3>
+                <TrendingUp size={18} />
+                趋势提醒
+              </h3>
             </div>
+            <div className="cost-budget-actions">
+              <span className="cost-count">{data.trend_alert_count} 项达到提醒条件</span>
+              {data.can_manage && (
+                <Button variant="outline" onClick={onCreateBaseline}>
+                  <Plus size={14} /> 设置趋势基线
+                </Button>
+              )}
+            </div>
+          </div>
+          {data.trend_alerts.length ? (
+            <div className="cost-trend-grid">
+              {data.trend_alerts.map((alert) => (
+                <article
+                  className={`cost-trend-card ${alert.triggered ? "is-triggered" : ""}`}
+                  key={`${alert.metric}-${alert.node_key}-${alert.currency}`}
+                >
+                  <div className="cost-trend-head">
+                    <div>
+                      <strong>{alert.label}</strong>
+                      <small>
+                        {alert.currency} · 基线{" "}
+                        {alert.metric === "unit_cost"
+                          ? money(alert.baseline, alert.currency)
+                          : `${numberFmt(alert.baseline)} 分钟`}{" "}
+                        · 阈值 +{alert.threshold_pct}% · 最小样本 {alert.min_samples}
+                      </small>
+                    </div>
+                    <span
+                      className={alert.triggered ? "cost-status status-unreconciled" : "cost-status"}
+                    >
+                      {alert.triggered ? "达到提醒条件" : "未触发"}
+                    </span>
+                  </div>
+                  <div className="cost-trend-periods">
+                    {alert.periods.map((period, index) => (
+                      <div
+                        key={`${period.from}-${period.to}`}
+                        className={period.triggered ? "is-over" : ""}
+                      >
+                        <span>
+                          {index === 0 ? "上一完整周期" : "最近完整周期"} · {period.from} 至 {period.to}
+                        </span>
+                        <strong>
+                          {period.value === null
+                            ? "—"
+                            : alert.metric === "unit_cost"
+                              ? money(period.value, alert.currency)
+                              : `${period.value.toFixed(1)} 分钟`}
+                        </strong>
+                        <small>
+                          {period.samples} 个样本 · 阈值{" "}
+                          {alert.metric === "unit_cost"
+                            ? money(period.threshold_value, alert.currency)
+                            : `${period.threshold_value.toFixed(1)} 分钟`}{" "}
+                          · {period.triggered ? "高于阈值" : "未达到"}
+                        </small>
+                      </div>
+                    ))}
+                  </div>
+                  <p>{alert.message}</p>
+                </article>
+              ))}
+            </div>
+          ) : (
+            <p className="cost-muted">
+              设置非零基线后，连续两个完整的 28 天周期超出阈值时提醒。默认每期至少需要 10 个同类样本。
+            </p>
           )}
         </section>
-
-        <aside className="cost-side-stack">
-          <section className="cost-panel">
-            <div className="cost-panel-head"><div><h3>费用构成</h3><p>失败、返工和在制项都保留已发生投入；点开看数量、单价与原始行。</p></div></div>
-            {data.categories.map((cat, index) => {
-              const pending = cat.pending === "unreconciled" ? "待核对" : cat.pending === "unpriced" ? "待计价" : null;
-              const empty = cat.key === "labor" ? (data.coverage?.labor === "pending" ? "待确认" : "未填报") : "暂无记录";
-              const share = cat.has_amount !== false && m.total > 0 ? (cat.amount / m.total) * 100 : null;
-              const notes = [
-                share === null ? null : `${share.toFixed(1)}%`,
-                cat.has_amount !== false && pending,
-                cat.estimated_amount != null && `含估算 ${money(cat.estimated_amount, data.currency)}`,
-                m.final && data.period.batch_id && cat.has_amount !== false && cat.unit_amount !== null && `每条 ${money(cat.unit_amount, data.currency)}`,
-              ].filter(Boolean);
-              return (
-                <button type="button" className="cost-compose-button" key={cat.key} style={categoryColor(index)} onClick={onOpenAnalysis}>
-                  <span>{cat.label}</span>
-                  <div className="cost-bar"><i style={{ width: `${share && share > 0 ? Math.max(2, share) : 0}%` }} /></div>
-                  <strong>{cat.has_amount === false ? pending ?? empty : money(cat.amount, data.currency)}</strong>
-                  <small>{notes.join(" · ")}</small>
-                </button>
-              );
-            })}
-          </section>
-          <section className="cost-panel cost-improvement-brief">
-            <div className="cost-panel-head"><div><h3>改进项</h3><p>建议采纳后跟踪实际投入、交付周期和质量。</p></div></div>
-            <div className="cost-mini-metrics">
-              <div><strong>{data.improvement_summary.trial}</strong><span>试行中</span></div>
-              <div><strong>{data.improvement_summary.review}</strong><span>待复盘</span></div>
-              <div><strong>{data.improvement_summary.pending + data.suggestion_count}</strong><span>待确认</span></div>
-              <div><strong>{money(data.improvement_summary.verified_total, data.currency)}</strong><span>已验证收益</span></div>
-            </div>
-            <div className="cost-callout"><InfoIcon /><p>只有观察期结束、质量条件通过、数据完整且有对照或直接证据时，负责人才能确认收益。</p></div>
-          </section>
-        </aside>
       </div>
-      {data.can_manage && !data.period.batch_id && data.metrics.delivered === 0 && <Empty>尚无有效完成交付。先<button type="button" className="cost-text-link" onClick={onCreateBatch}>建立交付批次</button>并登记完成的交付成果，或从计划有效实例同步。没有交付量时不发布最终单位成本。</Empty>}
+      <section className="cost-panel cost-decomposition">
+        <div className="cost-panel-head">
+          <div>
+            <h3>
+              {!d.comparable
+                ? "投入变化待核实"
+                : m.delta >= 0
+                  ? `为什么多花了 ${money(m.delta, data.currency)}？`
+                  : `为什么少花了 ${money(-m.delta, data.currency)}？`}
+            </h3>
+            <p>同一组可比的已结束批次：交付量变化 × 上批单位投入 + 本批交付量 × 单位投入变化。</p>
+          </div>
+        </div>
+        {d.comparable ? (
+          <>
+            <div className="cost-formula">
+              <div>
+                <span>交付量变化</span>
+                <strong>
+                  {d.volume_effect > 0 ? "+" : ""}
+                  {money(d.volume_effect, data.currency)}
+                </strong>
+                <small>
+                  {d.base_units} → {d.current_units} 条 × 上批单位投入
+                </small>
+              </div>
+              <div>
+                <span>单位投入变化</span>
+                <strong>
+                  {d.unit_effect > 0 ? "+" : ""}
+                  {money(d.unit_effect, data.currency)}
+                </strong>
+                <small>{d.current_units} 条 × 单位变化</small>
+              </div>
+              <div className="is-total">
+                <span>总变化</span>
+                <strong>
+                  {d.total_delta > 0 ? "+" : ""}
+                  {money(d.total_delta, data.currency)}
+                </strong>
+                <small>原始金额与数量核对</small>
+              </div>
+            </div>
+            {d.top_driver && (
+              <p className="cost-reading">
+                金额增加最多的是<strong>{d.top_driver.label}</strong>（
+                {money(d.top_driver.delta, data.currency)}）；单位投入变化最大的是
+                {d.per_item_drivers[0] ? (
+                  <strong>
+                    {d.per_item_drivers[0].label}（每条{" "}
+                    {d.per_item_drivers[0].unit_change > 0 ? "+" : ""}
+                    {money(d.per_item_drivers[0].unit_change, data.currency)}）
+                  </strong>
+                ) : (
+                  "暂无"
+                )}
+                。
+              </p>
+            )}
+            <div className="cost-table-wrap">
+              <table className="cost-table cost-table-compact">
+                <thead>
+                  <tr>
+                    <th>类别</th>
+                    <th>本批金额</th>
+                    <th>上批金额</th>
+                    <th>变化</th>
+                    <th>其中量变化</th>
+                    <th>其中单位变化</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {d.categories.map((row) => (
+                    <tr key={row.key}>
+                      <td>{row.label}</td>
+                      <td>{money(row.current_unit * d.current_units, data.currency)}</td>
+                      <td>{money(row.previous_unit * d.base_units, data.currency)}</td>
+                      <td>
+                        {row.delta > 0 ? "+" : ""}
+                        {money(row.delta, data.currency)}
+                      </td>
+                      <td>{money(row.volume_effect, data.currency)}</td>
+                      <td>{money(row.unit_effect, data.currency)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="cost-muted">
+              按同类对象比较还要求固定模板版本、流程范围、成果类型和完成标准。
+              {!d.weighted_mix.available && d.weighted_mix.note}
+            </p>
+          </>
+        ) : (
+          <div className="cost-quality">
+            <div className="cost-quality-title">
+              <TriangleAlert size={16} />
+              <strong>暂不比较节省结论</strong>
+            </div>
+            <ul>
+              {d.reasons.map((reason) => (
+                <li key={reason}>{reason}</li>
+              ))}
+            </ul>
+            <p>原始金额和数量仍可按本期查看；补录金额、确认工时或补齐对照后可重新比较。</p>
+          </div>
+        )}
+      </section>
+      <div className="pc-pair">
+        <section className="cost-panel opportunity-panel">
+          <div className="cost-panel-head">
+            <div>
+              <h3>
+                <Lightbulb size={18} />
+                优化空间
+              </h3>
+              <p>预计节省范围，实际收益需复盘确认。</p>
+            </div>
+            <span className="cost-count">{data.suggestion_count} 条建议</span>
+          </div>
+          <OpportunityVisual
+            currency={data.currency}
+            items={data.suggestions.map((item) => ({
+              key: item.signal_key,
+              label: item.title,
+              min: item.estimated_value_min,
+              max: item.estimated_value_max,
+            }))}
+          />
+        </section>
+        <section className="cost-panel cost-improvement-brief">
+          <div className="cost-panel-head">
+            <div>
+              <h3>
+                <ListChecks size={18} />
+                改进进度
+              </h3>
+              <p>建议采纳后跟踪实际投入、交付周期和质量。</p>
+            </div>
+          </div>
+          <div className="cost-mini-metrics">
+            <div>
+              <strong>{data.improvement_summary.trial}</strong>
+              <span>试行中</span>
+            </div>
+            <div>
+              <strong>{data.improvement_summary.review}</strong>
+              <span>待复盘</span>
+            </div>
+            <div>
+              <strong>{data.improvement_summary.pending + data.suggestion_count}</strong>
+              <span>待确认</span>
+            </div>
+            <div>
+              <strong>{money(data.improvement_summary.verified_total, data.currency)}</strong>
+              <span>已验证收益</span>
+            </div>
+          </div>
+          <div className="cost-callout">
+            <InfoIcon />
+            <p>只有观察期结束、质量条件通过、数据完整且有对照或直接证据时，负责人才能确认收益。</p>
+          </div>
+        </section>
+      </div>
+      {data.can_manage && !data.period.batch_id && data.metrics.delivered === 0 && (
+        <Empty>
+          尚无有效完成交付。先
+          <button type="button" className="cost-text-link" onClick={onCreateBatch}>
+            建立交付批次
+          </button>
+          并登记完成的交付成果，或从计划有效实例同步。没有交付量时不发布最终单位成本。
+        </Empty>
+      )}
     </div>
   );
 }
 
 function InfoIcon() {
-  return <span className="cost-info-icon" aria-hidden="true">i</span>;
+  return (
+    <span className="cost-info-icon" aria-hidden="true">
+      i
+    </span>
+  );
 }
 
 function AnalysisTab({
@@ -1597,8 +2309,7 @@ function AnalysisTab({
   data,
   filters,
   onCreateEntry,
-  onSync,
-  busy,
+  onCreateBudget,
   canManage,
 }: {
   projectId: string;
@@ -1606,85 +2317,247 @@ function AnalysisTab({
   filters: { from: string; to: string; batch: string; currency: string };
   views: ViewOption[];
   onCreateEntry: () => void;
-  onSync: () => void;
-  busy: boolean;
+  onCreateBudget: () => void;
   canManage: boolean;
 }) {
-  const [params]=useSearchParams();
-  const [groupBy, setGroupBy] = useState(params.get("focus")==="model" ? "record" : "category");
-  const [category, setCategory] = useState(params.get("focus")==="model" ? "model" : "");
-  const common = { from: filters.from, to: filters.to, batch_id: filters.batch, currency: filters.currency };
+  const [params] = useSearchParams();
+  const focus = params.get("focus") ?? "";
+  const [groupBy, setGroupBy] = useState(focus === "model" ? "record" : "category");
+  const [category, setCategory] = useState(
+    ["labor", "model", "compute", "storage", "network", "other"].includes(focus) ? focus : "",
+  );
+  const [entryPage, setEntryPage] = useState(1);
+  const common = {
+    from: filters.from,
+    to: filters.to,
+    batch_id: filters.batch,
+    currency: filters.currency,
+  };
   const q = useQuery({
-    queryKey: ["cost", "breakdown", projectId, filters.from, filters.to, filters.batch, filters.currency, groupBy, category],
-    queryFn: () => costFetch<CostBreakdown>(`/projects/${projectId}/costs/breakdown${queryString({ ...common, group_by: groupBy, category: category || undefined })}`),
+    queryKey: [
+      "cost",
+      "breakdown",
+      projectId,
+      filters.from,
+      filters.to,
+      filters.batch,
+      filters.currency,
+      groupBy,
+      category,
+    ],
+    queryFn: () =>
+      costFetch<CostBreakdown>(
+        `/projects/${projectId}/costs/breakdown${queryString({ ...common, group_by: groupBy, category: category || undefined })}`,
+      ),
   });
   const entriesQ = useQuery({
-    queryKey: ["cost", "entries", projectId, filters.from, filters.to, filters.batch, filters.currency, category],
-    queryFn: () => costFetch<{ entries: CostEntry[]; total: number; currency: string }>(`/projects/${projectId}/costs/entries${queryString({ ...common, category, limit: "300" })}`),
+    queryKey: [
+      "cost",
+      "entries",
+      projectId,
+      filters.from,
+      filters.to,
+      filters.batch,
+      filters.currency,
+      category,
+    ],
+    queryFn: () =>
+      costFetch<{ entries: CostEntry[]; total: number; currency: string }>(
+        `/projects/${projectId}/costs/entries${queryString({ ...common, category, limit: "300" })}`,
+      ),
   });
+  const entries = entriesQ.data?.entries ?? [];
+  const pageSize = 8;
+  const pageCount = Math.ceil(entries.length / pageSize);
+  const currentPage = Math.min(entryPage, Math.max(1, pageCount));
   return (
     <div className="cost-tab-content">
+      <div className="cost-analysis-kpis">
+        <div className="cost-mini-panel">
+          <Wallet size={16} />
+          <span>已知投入</span>
+          <strong>{money(data.coverage?.known_amount ?? data.metrics.total, data.currency)}</strong>
+          <small>{data.data_quality.text}</small>
+        </div>
+        <div className="cost-mini-panel">
+          <BarChart3 size={16} />
+          <span>模型输入量</span>
+          <strong>{numberFmt(data.metrics.model_input_tokens)}</strong>
+          <small>
+            {data.metrics.model_call_count} 次调用 · 命中率{" "}
+            {data.metrics.model_cache_hit_rate === null
+              ? "—"
+              : `${(data.metrics.model_cache_hit_rate * 100).toFixed(1)}%`}
+          </small>
+        </div>
+        <div className="cost-mini-panel">
+          <Timer size={16} />
+          <span>已确认工时</span>
+          <strong>
+            {data.coverage?.labor === "not_reported"
+              ? "尚未填报"
+              : `${numberFmt(data.metrics.labor_minutes / 60)} h`}
+          </strong>
+          <small>
+            其中返工 {numberFmt(data.metrics.rework_minutes / 60)} h（
+            {(data.metrics.labor_minutes > 0
+              ? (data.metrics.rework_minutes / data.metrics.labor_minutes) * 100
+              : 0
+            ).toFixed(1)}
+            %）
+          </small>
+        </div>
+        <div className="cost-mini-panel">
+          <Coins size={16} />
+          <span>待计价与核对</span>
+          <strong>{data.data_quality.unreconciled_count + data.data_quality.unpriced_count} 条</strong>
+          <small>
+            待核对 {data.data_quality.unreconciled_count} · 缺价 {data.data_quality.unpriced_count} ·
+            工时待确认 {data.data_quality.submitted_labor_count}
+          </small>
+        </div>
+      </div>
       <div className="cost-toolbar">
         <div className="cost-toolbar-left">
-          <label>下钻维度
+          <label>
+            分组方式
             <select value={groupBy} onChange={(event) => setGroupBy(event.target.value)}>
-              <option value="category">费用类别</option><option value="batch">交付批次</option><option value="record">记录</option><option value="node">流程节点</option><option value="task">任务</option><option value="call">模型调用</option><option value="billing_line">账单行</option><option value="status">核对状态</option><option value="period">发生期间</option>
+              <option value="category">费用类别</option>
+              <option value="batch">交付批次</option>
+              <option value="record">记录</option>
+              <option value="node">流程节点</option>
+              <option value="task">任务</option>
+              <option value="call">模型调用</option>
+              <option value="billing_line">账单行</option>
+              <option value="status">核对状态</option>
+              <option value="period">发生期间</option>
             </select>
           </label>
-          <label>类别
-            <select value={category} onChange={(event) => setCategory(event.target.value)}>
-              <option value="">全部</option>{Object.entries(CATEGORY_LABELS).filter(([key]) => ["labor","model","compute","storage","network","other"].includes(key)).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          <label>
+            类别
+            <select
+              value={category}
+              onChange={(event) => {
+                setEntryPage(1);
+                setCategory(event.target.value);
+              }}
+            >
+              <option value="">全部</option>
+              {Object.entries(CATEGORY_LABELS)
+                .filter(([key]) =>
+                  ["labor", "model", "compute", "storage", "network", "other"].includes(key),
+                )
+                .map(([key, label]) => (
+                  <option key={key} value={key}>
+                    {label}
+                  </option>
+                ))}
             </select>
           </label>
         </div>
         <div className="cost-toolbar-right">
-          {data.can_manage && <Button variant="outline" onClick={onCreateEntry}><Plus size={15} /> 记录费用</Button>}
-          {data.can_manage && <Button variant="outline" onClick={onSync} disabled={busy}><RefreshCw size={15} /> 同步用量</Button>}
+          {data.can_manage && (
+            <Button variant="outline" onClick={onCreateEntry}>
+              <Plus size={15} /> 记录费用
+            </Button>
+          )}
         </div>
-      </div>
-      <div className="cost-analysis-kpis">
-        <div className="cost-mini-panel"><Wallet size={16} /><span>已知投入</span><strong>{money(data.coverage?.known_amount ?? data.metrics.total, data.currency)}</strong><small>{data.data_quality.text}</small></div>
-        <div className="cost-mini-panel"><BarChart3 size={16} /><span>模型输入 / 调用</span><strong>{numberFmt(data.metrics.model_input_tokens)}</strong><small>{data.metrics.model_call_count} 次调用 · 命中率 {data.metrics.model_cache_hit_rate === null ? "—" : `${(data.metrics.model_cache_hit_rate * 100).toFixed(1)}%`}</small></div>
-        <div className="cost-mini-panel"><Timer size={16} /><span>已确认人工 / 返工</span><strong>{data.coverage?.labor==="not_reported" ? "尚未填报" : `${numberFmt(data.metrics.labor_minutes / 60)} h`}</strong><small>其中返工 {numberFmt(data.metrics.rework_minutes / 60)} h（{(data.metrics.labor_minutes > 0 ? (data.metrics.rework_minutes / data.metrics.labor_minutes) * 100 : 0).toFixed(1)}%）</small></div>
-        <div className="cost-mini-panel"><Coins size={16} /><span>计价与核对</span><strong>{data.data_quality.unreconciled_count + data.data_quality.unpriced_count} 条</strong><small>待核对 {data.data_quality.unreconciled_count} · 缺价 {data.data_quality.unpriced_count} · 工时待确认 {data.data_quality.submitted_labor_count}</small></div>
       </div>
       <Feedback error={q.error} loading={q.isPending} />
       {q.data && (
         <div className="cost-analysis-grid">
           <section className="cost-panel">
-            <div className="cost-panel-head"><div><h3>按{groupBy === "category" ? "费用类别" : "所选维度"}展开</h3><p>左侧按金额从高到低；右侧展开数量、单价、状态与原始行。金额为定点数计算。</p></div><span className="cost-count">{q.data.line_count} 条明细</span></div>
-            {q.data.rows.length ? q.data.rows.map((row) => (
-              <details className="cost-breakdown-row" key={row.key}>
-                <summary>
-                  <div><strong>{row.label}</strong><small>{row.count} 条{row.missing_count > 0 ? ` · ${row.missing_count} 条待补证` : ""}</small></div>
-                  <div className="cost-breakdown-bar"><i style={{ width: `${q.data.total > 0 ? Math.max(2, (row.amount / q.data.total) * 100) : 0}%` }} /></div>
-                  <div className="cost-breakdown-amount"><strong>{money(row.amount, q.data.currency)}</strong><small>{numberFmt(row.quantity)} 数量</small></div>
-                </summary>
-                <div className="cost-details-list">
-                  {row.details.map((entry) => <EntryDetail key={`${entry.id}-${entry.entry_id}`} entry={entry} currency={q.data.currency} />)}
-                </div>
-              </details>
-            )) : <Empty>当前筛选下没有费用。请在项目页记录工时或费用，或调用运行时同步。</Empty>}
+            <div className="cost-panel-head">
+              <div>
+                <h3>
+                  <Layers3 size={18} />按{groupBy === "category" ? "费用类别" : "所选维度"}展开
+                </h3>
+                <p>按金额从高到低排列，展开可查看数量、单价和核对状态。</p>
+              </div>
+              <span className="cost-count">{q.data.line_count} 条明细</span>
+            </div>
+            {q.data.rows.length ? (
+              q.data.rows.map((row) => (
+                <details className="cost-breakdown-row" key={row.key}>
+                  <summary>
+                    <ChevronRight size={16} />
+                    <div>
+                      <strong>{row.label}</strong>
+                      <small>
+                        {row.count} 条{row.missing_count > 0 ? ` · ${row.missing_count} 条待补证` : ""}
+                      </small>
+                    </div>
+                    <div className="cost-breakdown-bar">
+                      <i
+                        style={{
+                          width: `${q.data.total > 0 ? Math.max(0, (row.amount / q.data.total) * 100) : 0}%`,
+                        }}
+                      />
+                    </div>
+                    <div className="cost-breakdown-amount">
+                      <strong>{money(row.amount, q.data.currency)}</strong>
+                      <small>数量 {numberFmt(row.quantity)}</small>
+                    </div>
+                  </summary>
+                  <div className="cost-details-list">
+                    {row.details.map((entry) => (
+                      <EntryDetail
+                        key={`${entry.id}-${entry.entry_id}`}
+                        entry={entry}
+                        currency={q.data.currency}
+                      />
+                    ))}
+                  </div>
+                </details>
+              ))
+            ) : (
+              <Empty>当前范围内暂无费用。可调整筛选条件或同步费用。</Empty>
+            )}
           </section>
-          <aside className="cost-panel">
-            <div className="cost-panel-head"><div><h3>原始费用行</h3><p>只展示当前项目获授权的份额；共享账单的完整金额不会出现在这里。</p></div></div>
+          <section className="cost-panel pc-ledger">
+            <div className="cost-panel-head">
+              <div>
+                <h3>
+                  <FileText size={18} />
+                  原始费用行
+                </h3>
+                <p>共享账单仅显示本项目获授权的份额。</p>
+              </div>
+              {entriesQ.data && <span className="cost-count">共 {entriesQ.data.total} 条</span>}
+            </div>
             <Feedback error={entriesQ.error} loading={entriesQ.isPending} />
             <div className="cost-entry-list">
-              {(entriesQ.data?.entries ?? []).map(entry => (
+              {entries.slice((currentPage - 1) * pageSize, currentPage * pageSize).map((entry) => (
                 <div key={entry.id}>
                   <EntryDetail entry={entry} currency={entriesQ.data?.currency ?? "CNY"} compact />
-                  {canManage && entry.category==="model" && !entry.allocated_share &&
-                    <ModelAttribution projectId={projectId} views={views} entryId={entry.entry_id}
+                  {canManage && entry.category === "model" && !entry.allocated_share && (
+                    <ModelAttribution
+                      projectId={projectId}
+                      views={views}
+                      entryId={entry.entry_id}
                       revision={Number(entry.detail.attribution_revision ?? 0)}
-                      assigned={!!entry.record_id || entry.detail.attribution==="shared"}/>}
+                      assigned={!!entry.record_id || entry.detail.attribution === "shared"}
+                    />
+                  )}
                 </div>
               ))}
-              {entriesQ.data && entriesQ.data.total>entriesQ.data.entries.length && <p>仅展示前 {entriesQ.data.entries.length} 条，请缩小时间范围继续查看。</p>}
-              {(entriesQ.data?.entries.length ?? 0) === 0 && <Empty>暂无原始行。</Empty>}
+              {entriesQ.data && entriesQ.data.total > entriesQ.data.entries.length && (
+                <p>仅展示前 {entriesQ.data.entries.length} 条，请缩小时间范围继续查看。</p>
+              )}
+              {entriesQ.data && entries.length === 0 && <Empty>暂无原始费用记录。</Empty>}
             </div>
-          </aside>
+            {pageCount > 1 && (
+              <Pagination
+                label="原始费用分页"
+                page={currentPage}
+                totalPages={pageCount}
+                onChange={setEntryPage}
+              />
+            )}
+          </section>
         </div>
       )}
+      <BudgetPanel data={data} onCreateBudget={onCreateBudget} />
       <TimeEntriesPanel projectId={projectId} filters={filters} canManage={canManage} />
       <ResourceUtilizationPanel projectId={projectId} data={data} canManage={canManage} />
     </div>
@@ -1777,7 +2650,7 @@ function ResourceUtilizationPanel({
   return (
     <section className="cost-panel">
       <div className="cost-panel-head">
-        <div><h3>资源利用率采样</h3><p>规格上限只说明可用容量，判断空闲需实际利用率采样和计费依据；低利用只提示按峰谷试调规格。</p></div>
+        <div><h3><Gauge size={18}/>资源利用率采样</h3><p>结合实际用量与费用判断闲置情况，按峰谷用量评估规格。</p></div>
         {canManage && <Button variant="outline" onClick={() => setOpen(true)}><Plus size={15} /> 导入利用率采样</Button>}
       </div>
       <Feedback error={q.error} loading={q.isPending} />
@@ -1799,7 +2672,7 @@ function ResourceUtilizationPanel({
             </tbody>
           </table>
         </div>
-      ) : <Empty>尚未导入资源利用率采样。只有当前容量快照或规格上限时，不判断为空闲，也不提出缩编结论。</Empty>}
+      ) : <Empty>暂无采样数据。导入 CPU、内存或 GPU 利用率后可查看。</Empty>}
       <p className="cost-muted">共 {q.data?.sample_count ?? 0} 个采样窗口 · 低利用资源 {q.data?.underutilized_count ?? 0} 个 · 分析期间 {q.data?.from ?? data.period.from} 至 {q.data?.to ?? data.period.to}</p>
       <ResourceSampleDialog open={open} onClose={() => setOpen(false)} projectId={projectId} currency={data.currency} />
     </section>
@@ -1825,12 +2698,28 @@ function TimeEntriesPanel({
   function confirm(entry: TimeEntry) {
     void run(() => costFetch(`/projects/${projectId}/costs/time-entries/${entry.id}/confirm`, { method: "POST" }));
   }
-  function correct(entry: TimeEntry) {
-    const next = window.prompt("更正后的分钟数", String(entry.minutes));
-    if (!next) return;
+  const prompt = usePrompt();
+  async function correct(entry: TimeEntry) {
+    const next = await prompt({
+      title: "更正工时",
+      description: `${entry.worker_name} · ${entry.work_date} · 原工时 ${entry.minutes} 分钟`,
+      label: "更正后的分钟数",
+      defaultValue: String(entry.minutes),
+      required: true,
+      validate: value => Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 1440
+        ? null : "请输入 0 到 1440 之间的分钟数",
+      confirmText: "下一步",
+    });
+    if (next === null) return;
     const minutes = Number(next);
-    if (!Number.isFinite(minutes) || minutes < 0 || minutes > 1440) return;
-    const reason = window.prompt("更正原因", "");
+    const reason = await prompt({
+      title: "确认更正工时",
+      description: `工时将从 ${entry.minutes} 分钟调整为 ${minutes} 分钟，原记录保留。`,
+      label: "更正原因",
+      multiline: true,
+      required: true,
+      confirmText: "提交更正",
+    });
     if (!reason?.trim()) return;
     void run(() => costFetch(`/projects/${projectId}/costs/time-entries/${entry.id}/correct`, {
       method: "POST",
@@ -1840,7 +2729,7 @@ function TimeEntriesPanel({
   return (
     <section className="cost-panel">
       <div className="cost-panel-head">
-        <div><h3>实际工时与确认</h3><p>成员填报、确认人核对；更正保留原值，只有最新已确认版本参与计价。返工按原因归并到建议。</p></div>
+        <div><h3><Clock3 size={18}/>实际工时与确认</h3><p>仅最新确认的工时计入费用，更正后保留历史记录。</p></div>
         <span className="cost-count">{q.data?.total ?? 0} 条 · {q.data?.visibility === "project" ? "项目可见" : "仅本人"}</span>
       </div>
       <Feedback error={q.error ?? error} loading={q.isPending} />
@@ -1866,7 +2755,7 @@ function TimeEntriesPanel({
             </tbody>
           </table>
         </div>
-      ) : <Empty>暂无工时记录。点击“填报工时”提交本次实际分钟数；未报工与明确填报零工时分开展示。</Empty>}
+      ) : <Empty>暂无工时记录。未填报工时不会按零工时计算。</Empty>}
     </section>
   );
 }
@@ -1893,7 +2782,11 @@ function EntryDetail({ entry, currency, compact = false }: { entry: CostEntry; c
 }
 
 function BottlenecksTab({ projectId, data }: { projectId: string; data: CostOverview }) {
-  const scope=queryString(data.period.batch_id ? {batch_id:data.period.batch_id} : {from:data.period.from,to:data.period.to});
+  const scope = queryString(
+    data.period.batch_id
+      ? { batch_id: data.period.batch_id }
+      : { from: data.period.from, to: data.period.to },
+  );
   const q = useQuery({
     queryKey: ["cost", "bottlenecks", projectId, scope],
     queryFn: () => costFetch<BottleneckResult>(`/projects/${projectId}/costs/bottlenecks${scope}`),
@@ -1909,120 +2802,275 @@ function BottlenecksTab({ projectId, data }: { projectId: string; data: CostOver
   function deriveFromFlow() {
     if (!sourceInstance) return;
     void runDerive(async () => {
-      const result = await costFetch<{ instance_key: string }>(`/projects/${projectId}/costs/timeline/derive`, {
-        method: "POST",
-        body: JSON.stringify({ instance_id: sourceInstance }),
-      });
+      const result = await costFetch<{ instance_key: string }>(
+        `/projects/${projectId}/costs/timeline/derive`,
+        {
+          method: "POST",
+          body: JSON.stringify({ instance_id: sourceInstance }),
+        },
+      );
       setSelected(result.instance_key);
     });
   }
   const simKeys = q.data?.timeline_instances ?? [];
-  const activeKey = selected || simKeys.find((item) => item.has_reducible)?.instance_key || simKeys[0]?.instance_key || "";
+  const activeKey =
+    selected ||
+    simKeys.find((item) => item.has_reducible)?.instance_key ||
+    simKeys[0]?.instance_key ||
+    "";
   const simQ = useQuery({
     queryKey: ["cost", "simulation", projectId, activeKey],
     enabled: Boolean(activeKey),
-    queryFn: () => costFetch<SimulationResult>(`/projects/${projectId}/costs/simulations`, { method: "POST", body: JSON.stringify({ instance_key: activeKey }) }),
+    queryFn: () =>
+      costFetch<SimulationResult>(`/projects/${projectId}/costs/simulations`, {
+        method: "POST",
+        body: JSON.stringify({ instance_key: activeKey }),
+      }),
   });
+  const longest = Math.max(
+    1,
+    ...(q.data?.nodes ?? []).map((node) => Math.max(node.p90_seconds, node.median_seconds)),
+  );
   return (
-    <div className="cost-tab-content">
-      <div className="cost-callout"><Clock3 size={17} /><p>已完成事项按同类节点展示样本量、中位数、P90 与关键路径次数；在途等待单列，不混入已完成周期分布。自然历时不会自动等同人工费用。</p></div>
+    <div className="cost-tab-content pc-efficiency">
       <Feedback error={q.error} loading={q.isPending} />
-      <div className="cost-two-col">
-        <section className="cost-panel">
-          <div className="cost-panel-head"><div><h3>同类节点耗时分布</h3><p>中位数表示一半样本不超过该时长；P90 表示约九成样本可在该时长内完成。</p></div></div>
+      <div className="pc-stack">
+        <section className="cost-panel pc-nodes">
+          <div className="cost-panel-head">
+            <div>
+              <h3>
+                <BarChart3 size={18} />
+                同类节点耗时分布
+              </h3>
+              <p>仅统计已完成的节点。P90 表示约九成样本在该时长内完成，耗时不等于人工工时。</p>
+            </div>
+            <span className="cost-count">{q.data?.nodes.length ?? 0} 类节点</span>
+          </div>
           {q.data?.nodes.length ? (
             <div className="cost-table-wrap">
               <table className="cost-table">
-                <thead><tr><th>节点</th><th>样本</th><th>中位数</th><th>P90</th><th>首次通过率</th><th>关键路径</th></tr></thead>
-                <tbody>{q.data.nodes.map((node) => (
-                  <tr key={node.node_key}>
-                    <td><strong>{node.node_name}</strong><small>{node.node_key}</small></td>
-                    <td>{node.sample_count}</td>
-                    <td>{durationText(node.median_seconds)}</td>
-                    <td>{durationText(node.p90_seconds)}</td>
-                    <td>{node.first_pass_rate === null ? "—" : `${(node.first_pass_rate * 100).toFixed(1)}%`}<small>{node.returned_count} 次退回</small></td>
-                    <td>{node.critical_path_count}</td>
+                <thead>
+                  <tr>
+                    <th>节点</th>
+                    <th>样本</th>
+                    <th>中位数</th>
+                    <th>P90</th>
+                    <th>首次通过率</th>
+                    <th>关键路径</th>
                   </tr>
-                ))}</tbody>
+                </thead>
+                <tbody>
+                  {q.data.nodes.map((node) => (
+                    <tr key={node.node_key}>
+                      <td>
+                        <strong>{node.node_name}</strong>
+                        <small>{node.node_key}</small>
+                      </td>
+                      <td data-label="样本">{node.sample_count}</td>
+                      {[node.median_seconds, node.p90_seconds].map((value, index) => (
+                        <td
+                          data-label={index === 0 ? "中位数" : "P90"}
+                          key={index === 0 ? "median" : "p90"}
+                        >
+                          <div className="pc-duration">
+                            {durationText(value)}
+                            <span aria-hidden="true">
+                              <i style={{ width: `${(100 * value) / longest}%` }} />
+                            </span>
+                          </div>
+                        </td>
+                      ))}
+                      <td data-label="首次通过率">
+                        {node.first_pass_rate === null
+                          ? "—"
+                          : `${(node.first_pass_rate * 100).toFixed(1)}%`}
+                        <small>{node.returned_count} 次退回</small>
+                      </td>
+                      <td data-label="关键路径">{node.critical_path_count}</td>
+                    </tr>
+                  ))}
+                </tbody>
               </table>
             </div>
-          ) : <Empty>尚未有已完成的流程节点样本。等待数据和导入的并行时间线会分别显示。</Empty>}
+          ) : (
+            <Empty>尚未有已完成的流程节点样本。等待数据和导入的并行时间线会分别显示。</Empty>
+          )}
         </section>
         <section className="cost-panel">
-          <div className="cost-panel-head"><div><h3>眼前阻塞与即将逾期</h3><p>等待持续到统计时点；若必需项威胁里程碑，即使一例也提示负责人。</p></div><span className="cost-count">等待 {q.data?.waiting_count ?? 0} · 待办 {q.data?.pending_count ?? 0}</span></div>
-          {(q.data?.waits ?? []).length ? q.data?.waits.map((wait) => (
-            <div className={`cost-wait-item ${wait.overdue ? "is-overdue" : ""}`} key={wait.id}>
-              <Clock3 size={15} /><div><strong>{wait.flow_name ?? "流程等待"} · {wait.from_node_key} → {wait.target_node_key}</strong><small>已等待 {numberFmt(wait.waiting_minutes)} 分钟{wait.due_at ? ` · 约定 ${dateText(wait.due_at)}` : ""}{wait.follower ? ` · 跟进 ${wait.follower}` : ""}</small></div>
-              {wait.overdue && <span className="cost-status status-unreconciled">即将逾期</span>}
+          <div className="cost-panel-head">
+            <div>
+              <h3>
+                <Clock3 size={18} />
+                当前阻塞与到期提醒
+              </h3>
             </div>
-          )) : <Empty>暂无明确的流程等待，待办请在上方查看。</Empty>}
+            <span className="cost-count">
+              等待 {q.data?.waiting_count ?? 0} · 待办 {q.data?.pending_count ?? 0}
+            </span>
+          </div>
+          {(q.data?.waits ?? []).length ? (
+            q.data?.waits.map((wait) => (
+              <div className={`cost-wait-item ${wait.overdue ? "is-overdue" : ""}`} key={wait.id}>
+                <Clock3 size={15} />
+                <div>
+                  <strong>
+                    {wait.flow_name ?? "流程等待"} · {wait.from_node_key} → {wait.target_node_key}
+                  </strong>
+                  <small>
+                    已等待 {numberFmt(wait.waiting_minutes)} 分钟
+                    {wait.due_at ? ` · 约定 ${dateText(wait.due_at)}` : ""}
+                    {wait.follower ? ` · 跟进 ${wait.follower}` : ""}
+                  </small>
+                </div>
+                {wait.overdue && <span className="cost-status status-unreconciled">即将逾期</span>}
+              </div>
+            ))
+          ) : (
+            <Empty>当前没有等待中的流程。</Empty>
+          )}
         </section>
       </div>
 
       <section className="cost-panel cost-simulation-panel">
         <div className="cost-panel-head">
-          <div><h3>并行时间线与关键路径模拟</h3><p>模拟前先按原事件重算；不可见依赖、缺少关键事件或无法还原时只显示待核实项，不给出提前量。</p></div>
-          <label className="cost-inline-select">模拟实例
+          <div>
+            <h3>
+              <Play size={17} />
+              并行时间线与关键路径模拟
+            </h3>
+            <p>先还原实际放行时间，再比较不同方案。关键事件或依赖不完整时无法估算提前量。</p>
+          </div>
+          <label className="cost-inline-select">
+            模拟实例
             <select value={activeKey} onChange={(event) => setSelected(event.target.value)}>
               {simKeys.length === 0 && <option value="">暂无已导入的时间线</option>}
-              {simKeys.map((item) => <option key={item.instance_key} value={item.instance_key}>{item.instance_key} · {item.node_count} 节点 ● {item.valid ? "可还原" : "待核实"}</option>)}
+              {simKeys.map((item) => (
+                <option key={item.instance_key} value={item.instance_key}>
+                  {item.instance_key} · {item.node_count} 节点 ● {item.valid ? "可还原" : "待核实"}
+                </option>
+              ))}
             </select>
           </label>
         </div>
         <div className="cost-derive-bar">
-          <label>从实际流程实例派生
+          <label>
+            从实际流程实例派生
             <select value={sourceInstance} onChange={(event) => setSourceInstance(event.target.value)}>
               <option value="">选择已完成流程实例</option>
-              {completedFlows.map((item) => <option key={item.id} value={item.id}>{item.flow_name} · {dateText(item.started_at)} → {dateText(item.completed_at)}</option>)}
+              {completedFlows.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.flow_name} · {dateText(item.started_at)} → {dateText(item.completed_at)}
+                </option>
+              ))}
             </select>
           </label>
-          <Button type="button" variant="outline" disabled={!sourceInstance || deriveBusy} onClick={deriveFromFlow}>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!sourceInstance || deriveBusy}
+            onClick={deriveFromFlow}
+          >
             <Play size={14} /> {deriveBusy ? "正在派生…" : "派生时间线"}
           </Button>
-          <span className="cost-muted">按实际节点轮次和流程定义边派生并行依赖，重复派生替换同一实例快照；默认只还原实际路径，不自动声称提前量。</span>
+          <span className="cost-muted">
+            根据实际节点顺序和流程依赖生成时间线。再次生成会替换该实例的快照。
+          </span>
         </div>
         <Feedback error={deriveError} />
         {!activeKey ? (
-          <Empty>尚未导入可模拟的并行关口。可选择已完成流程实例派生实际时间线，或导入带排队/响应缩短分钟数的时间线节点后比较模拟影响。</Empty>
-        ) : simQ.isPending ? <p className="cost-muted">正在按原始事件重算…</p> : simQ.error ? <Feedback error={simQ.error} /> : simQ.data && (
-          <div className="cost-simulation-body">
-            {simQ.data.valid ? (
-              <>
-                <div className="cost-simulation-summary">
-                  <span className="cost-status status-verified"><Check size={12} /> 已还原实际放行时刻</span>
-                  <span>最早完成 <strong>{dateText(simQ.data.baseline_finish)}</strong></span>
-                  <span>关键路径 <strong>{simQ.data.critical_node_names?.join(" → ") || "—"}</strong></span>
+          <Empty>暂无模拟数据。可选择已完成的流程生成时间线，或导入包含排队和响应时长的节点。</Empty>
+        ) : simQ.isPending ? (
+          <p className="cost-muted">正在按原始事件重算…</p>
+        ) : simQ.error ? (
+          <Feedback error={simQ.error} />
+        ) : (
+          simQ.data && (
+            <div className="cost-simulation-body">
+              {simQ.data.valid ? (
+                <>
+                  <div className="cost-simulation-summary">
+                    <span className="cost-status status-verified">
+                      <Check size={12} /> 已还原实际放行时刻
+                    </span>
+                    <span>
+                      最早完成 <strong>{dateText(simQ.data.baseline_finish)}</strong>
+                    </span>
+                    <span>
+                      关键路径 <strong>{simQ.data.critical_node_names?.join(" → ") || "—"}</strong>
+                    </span>
+                  </div>
+                  {simQ.data.nodes && <SimulationTimeline nodes={simQ.data.nodes} />}
+                  <div className="cost-table-wrap">
+                    <table className="cost-table">
+                      <thead>
+                        <tr>
+                          <th>模拟调整</th>
+                          <th>最早完成</th>
+                          <th>最早可提前</th>
+                          <th>影响</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td>保持现状</td>
+                          <td>{dateText(simQ.data.baseline_finish)}</td>
+                          <td>—</td>
+                          <td>按原事件重算</td>
+                        </tr>
+                        {simQ.data.variants.map((variant) => (
+                          <tr key={variant.label}>
+                            <td>{variant.label}</td>
+                            <td>{dateText(variant.finish_at)}</td>
+                            <td>
+                              <strong className={variant.advance_minutes > 0 ? "positive" : ""}>
+                                {variant.advance_minutes > 0
+                                  ? `+${variant.advance_minutes} 分钟`
+                                  : "0 小时"}
+                              </strong>
+                            </td>
+                            <td>
+                              {variant.critical_node_names?.join(" → ") ||
+                                (variant.valid === false ? variant.label : "—")}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <p className="cost-muted">
+                    {simQ.data.warning} {data.currency} 金额和实际交付日仍需结合后续审批与发布窗口核对。
+                  </p>
+                </>
+              ) : (
+                <div className="cost-quality">
+                  <div className="cost-quality-title">
+                    <TriangleAlert size={16} />
+                    <strong>无法还原放行条件，不给出提前量</strong>
+                  </div>
+                  <p>{simQ.data.reason}</p>
+                  {simQ.data.nodes && <SimulationTimeline nodes={simQ.data.nodes} />}
                 </div>
-                {simQ.data.nodes && <SimulationTimeline nodes={simQ.data.nodes} />}
-                <div className="cost-table-wrap">
-                  <table className="cost-table">
-                    <thead><tr><th>模拟调整</th><th>最早完成</th><th>最早可提前</th><th>影响</th></tr></thead>
-                    <tbody>
-                      <tr><td>保持现状</td><td>{dateText(simQ.data.baseline_finish)}</td><td>—</td><td>按原事件重算</td></tr>
-                      {simQ.data.variants.map((variant) => (
-                        <tr key={variant.label}><td>{variant.label}</td><td>{dateText(variant.finish_at)}</td><td><strong className={variant.advance_minutes > 0 ? "positive" : ""}>{variant.advance_minutes > 0 ? `+${variant.advance_minutes} 分钟` : "0 小时"}</strong></td><td>{variant.critical_node_names?.join(" → ") || (variant.valid === false ? variant.label : "—")}</td></tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                <p className="cost-muted">{simQ.data.warning} {data.currency} 金额和实际交付日仍需结合后续审批与发布窗口核对。</p>
-              </>
-            ) : (
-              <div className="cost-quality">
-                <div className="cost-quality-title"><TriangleAlert size={16} /><strong>无法还原放行条件，不给出提前量</strong></div>
-                <p>{simQ.data.reason}</p>
-                {simQ.data.nodes && <SimulationTimeline nodes={simQ.data.nodes} />}
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )
         )}
       </section>
 
       <section className="cost-panel">
-        <div className="cost-panel-head"><div><h3>实际流程时间线</h3><p>任务可办、认领、办理、等待与节点区间叠加显示；只有明确记录才能细分，缺事件的部分不补造。</p></div></div>
+        <div className="cost-panel-head">
+          <div>
+            <h3>
+              <History size={18} />
+              实际流程时间线
+            </h3>
+            <p>按实际记录展示任务、认领、办理和等待区间。</p>
+          </div>
+        </div>
         <Feedback error={timelineQ.error} loading={timelineQ.isPending} />
         {timelineQ.data && <TimelineBars items={timelineQ.data.items} />}
-        {timelineQ.data?.items.length === 0 && <Empty>尚无可显示的任务或流程区间。没有计划时仍可从实际流程时间线分析。</Empty>}
+        {timelineQ.data?.items.length === 0 && (
+          <Empty>尚无可显示的任务或流程区间。没有计划时仍可从实际流程时间线分析。</Empty>
+        )}
       </section>
     </div>
   );
@@ -2064,7 +3112,7 @@ function TimelineBars({ items }: { items: TimelineItem[] }) {
         return (
           <div className="cost-timeline-row" key={`${item.kind}-${item.id}`}>
             <span className="cost-timeline-kind">{item.kind === "wait" ? "等待" : item.kind === "claim_wait" ? "待响应" : item.kind === "active" ? "办理" : item.kind === "timeline_node" ? "关口" : "节点"}</span>
-            <span className="cost-timeline-label">{item.label}<small>{item.description}</small></span>
+            <span className="cost-timeline-label" title={[item.label, item.description].filter(Boolean).join(" · ")}>{item.label}<small>{item.description}</small></span>
             <div className="cost-timeline-track"><i className={`kind-${item.kind}`} style={{ left: `${start}%`, width: `${Math.min(width, 100 - start)}%` }} /></div>
             <span className="cost-timeline-date">{shortDate(item.start)} → {item.end ? shortDate(item.end) : "进行中"}</span>
           </div>
@@ -2093,6 +3141,7 @@ function ImprovementDetail({
     queryFn: () => costFetch<{ improvement: Improvement; reviews: CostReview[] }>(`/projects/${projectId}/costs/improvements/${improvement?.id}`),
   });
   const [reviewOpen, setReviewOpen] = useState(false);
+  const prompt = usePrompt();
   const { busy, error, run } = useCostAction();
   if (!improvement) return null;
   function submitReview(event: FormEvent<HTMLFormElement>) {
@@ -2117,8 +3166,15 @@ function ImprovementDetail({
       });
     }, () => setReviewOpen(false));
   }
-  function reopen() {
-    const reason = window.prompt("转回待复盘的原因", "迟到账单改变了净收益结论");
+  async function reopen() {
+    const reason = await prompt({
+      title: "转回待复盘",
+      label: "转回原因",
+      placeholder: "例如，迟到的账单改变了净收益结论",
+      required: true,
+      multiline: true,
+      confirmText: "转回待复盘",
+    });
     if (!reason) return;
     void run(() => costFetch(`/projects/${projectId}/costs/improvements/${improvement?.id}/reopen`, { method: "POST", body: JSON.stringify({ reason }) }));
   }
@@ -2183,6 +3239,7 @@ function ImprovementsTab({
   onDisposition: (item: CostSuggestion, state: "deferred" | "rejected") => void;
 }) {
   const [selected, setSelected] = useState<Improvement | null>(null);
+  const [status, setStatus] = useState("all");
   const groups: { key: string; label: string }[] = [
     { key: "pending", label: "待确认" },
     { key: "trial", label: "试行中" },
@@ -2190,38 +3247,144 @@ function ImprovementsTab({
     { key: "ended", label: "已结束" },
   ];
   return (
-    <div className="cost-tab-content">
-      <section className="cost-section">
-        <div className="cost-section-head"><div><span className="cost-section-index">?</span><h3>待确认的系统建议</h3></div><span className="cost-count">{suggestions.length} 条</span></div>
-        {suggestions.length ? <div className="cost-suggestions">{suggestions.map((item) => (
-          <article className="cost-suggestion" key={item.signal_key}>
-            <div className="cost-suggestion-index"><Lightbulb size={18} /></div>
-            <div className="cost-suggestion-main">
-              <div className="cost-suggestion-title"><span className="cost-category-tag">{CATEGORY_LABELS[item.category] ?? item.category}</span><span className="cost-count">{item.sample_count} 条样本</span></div>
-              <h4>{item.title}</h4><p>{item.summary}</p>
-              <dl className="cost-suggestion-facts"><div><dt>预期收益</dt><dd>{unitBenefit(item)}</dd></div><div><dt>实施代价</dt><dd>{item.effort}</dd></div><div><dt>复查</dt><dd>{item.review_metric}</dd></div></dl>
-              <SuggestionActions item={item} onAdopt={onAdopt} onDisposition={onDisposition} />
-            </div>
-          </article>
-        ))}</div> : <Empty>暂无待确认建议。系统只在有差异或阻塞证据时提示；没有可比样本时仅提示核查。</Empty>}
+    <div className="cost-tab-content pc-improvements">
+      <section className="pc-benefit cost-panel" aria-label="收益概况">
+        <div>
+          <span>
+            <CircleCheck size={17} />
+            已验证收益
+          </span>
+          <strong>{money(data.improvement_summary.verified_total, data.currency)}</strong>
+        </div>
+        {groups.map((group) => (
+          <div key={group.key}>
+            <span>{group.label}</span>
+            <strong>{improvements.filter((item) => item.status === group.key).length}</strong>
+          </div>
+        ))}
       </section>
-      {groups.map((group) => {
-        const rows = improvements.filter((item) => item.status === group.key);
-        return (
-          <section className="cost-section" key={group.key}>
-            <div className="cost-section-head"><div><span className="cost-section-index">{group.key === "trial" ? "试" : group.key === "review" ? "复" : group.key === "ended" ? "终" : "待"}</span><h3>{group.label}</h3></div><span className="cost-count">{rows.length} 项</span></div>
-            {rows.length ? <div className="cost-improvement-cards">{rows.map((item) => (
-              <button type="button" className="cost-improvement-card" key={item.id} onClick={() => setSelected(item)}>
-                <div><span className="cost-category-tag">{CATEGORY_LABELS[item.category] ?? item.category}</span><span className={`cost-status cost-conclusion-${item.conclusion}`}>{CONCLUSION_LABELS[item.conclusion] ?? item.conclusion}</span></div>
-                <h4>{item.title}</h4><p>{item.summary}</p>
-                <div className="cost-improvement-meta"><span>{unitBenefit(item)}</span><span>负责人 {item.owner_name ?? "待指派"}</span><span>复查 {item.review_date ?? "待定"}</span><span>{item.review_count ?? 0} 次复盘</span></div>
-              </button>
-            ))}</div> : <p className="cost-muted">此分组暂无改进项。</p>}
-          </section>
-        );
-      })}
-      <ImprovementDetail projectId={projectId} improvement={selected} onClose={() => setSelected(null)} />
-      <p className="cost-muted">已验证收益合计 {money(data.improvement_summary.verified_total, data.currency)}。迟到的账单、后续缺陷或范围调整可把已验证项转回待复盘，前次结论仍保存在历史中。</p>
+      <section className="cost-panel">
+        <div className="cost-section-head">
+          <h3>
+            <Lightbulb size={18} />
+            待确认的系统建议
+          </h3>
+          <span className="cost-count">{suggestions.length} 条</span>
+        </div>
+        {suggestions.length ? (
+          <div className="cost-suggestions">
+            {suggestions.map((item) => (
+              <article className="cost-suggestion" key={item.signal_key}>
+                <div className="cost-suggestion-index">
+                  <Lightbulb size={18} />
+                </div>
+                <div className="cost-suggestion-main">
+                  <div className="cost-suggestion-title">
+                    <span className="cost-category-tag">
+                      {CATEGORY_LABELS[item.category] ?? item.category}
+                    </span>
+                    <span className="cost-count">{item.sample_count} 条样本</span>
+                  </div>
+                  <h4>{item.title}</h4>
+                  <p>{item.summary}</p>
+                  <dl className="cost-suggestion-facts">
+                    <div>
+                      <dt>预期收益</dt>
+                      <dd>{unitBenefit(item)}</dd>
+                    </div>
+                    <div>
+                      <dt>实施代价</dt>
+                      <dd>{item.effort}</dd>
+                    </div>
+                    <div>
+                      <dt>复查</dt>
+                      <dd>{item.review_metric}</dd>
+                    </div>
+                  </dl>
+                  <SuggestionActions item={item} onAdopt={onAdopt} onDisposition={onDisposition} />
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <div className="pc-no-suggestions">
+            <Lightbulb size={32} />
+            <strong>暂无待确认建议</strong>
+            <p>出现可核实的成本差异或流程阻塞时，相关建议会显示在这里。</p>
+          </div>
+        )}
+      </section>
+      <section className="cost-panel pc-tracker">
+        <div className="cost-panel-head">
+          <h3>
+            <ListChecks size={18} />
+            改进跟踪
+          </h3>
+          {improvements.length > 0 && (
+            <select aria-label="改进状态" value={status} onChange={(e) => setStatus(e.target.value)}>
+              <option value="all">全部状态</option>
+              {groups.map((group) => (
+                <option key={group.key} value={group.key}>
+                  {group.label}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+        {!improvements.some((item) => status === "all" || item.status === status) && (
+          <div className="pc-no-items">
+            <CircleDashed size={19} />
+            {improvements.length
+              ? "该状态下暂无改进项"
+              : "采纳建议后，可在这里跟踪试行进度、负责人和复盘结果。"}
+          </div>
+        )}
+        {groups.map((group) => {
+          const rows = improvements.filter((item) => item.status === group.key);
+          if (!rows.length || (status !== "all" && status !== group.key)) return null;
+          return (
+            <section className="cost-section" key={group.key}>
+              <div className="cost-section-head">
+                <h4>{group.label}</h4>
+                <span className="cost-count">{rows.length} 项</span>
+              </div>
+              <div className="cost-improvement-cards">
+                {rows.map((item) => (
+                  <button
+                    type="button"
+                    className="cost-improvement-card"
+                    key={item.id}
+                    onClick={() => setSelected(item)}
+                  >
+                    <div>
+                      <span className="cost-category-tag">
+                        {CATEGORY_LABELS[item.category] ?? item.category}
+                      </span>
+                      <span className={`cost-status cost-conclusion-${item.conclusion}`}>
+                        {CONCLUSION_LABELS[item.conclusion] ?? item.conclusion}
+                      </span>
+                    </div>
+                    <h4>{item.title}</h4>
+                    <p>{item.summary}</p>
+                    <div className="cost-improvement-meta">
+                      <span>{unitBenefit(item)}</span>
+                      <span>负责人 {item.owner_name ?? "待指派"}</span>
+                      <span>复查 {item.review_date ?? "待定"}</span>
+                      <span>{item.review_count ?? 0} 次复盘</span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </section>
+          );
+        })}
+        <p className="cost-muted">新增账单、后续缺陷或范围变化可能触发重新复盘，历次结论均会保留。</p>
+      </section>
+      <ImprovementDetail
+        projectId={projectId}
+        improvement={selected}
+        onClose={() => setSelected(null)}
+      />
     </div>
   );
 }
@@ -2230,51 +3393,80 @@ function ImprovementsTab({
 // Project cost workspace
 // ---------------------------------------------------------------------------
 
-export function ProjectCostPage({ projectId, canExport = false }: { projectId: string; canExport?: boolean }) {
+export function ProjectCostPage({
+  projectId,
+  canExport = false,
+}: {
+  projectId: string;
+  canExport?: boolean;
+}) {
   const [params, setParams] = useSearchParams();
   const tab = params.get("tab") ?? "overview";
   const batch = params.get("batch") ?? "";
-  const byBatch = !!batch || params.get("mode")==="batch";
+  const byBatch = !!batch || params.get("mode") === "batch";
   const selecting = byBatch && !batch;
   const compare = params.get("compare") ?? "";
   const from = params.get("from") ?? "";
   const to = params.get("to") ?? "";
   const currency = params.get("currency") ?? "";
-  const [dialog, setDialog] = useState<"settings" | "batch" | "entry" | "time" | "budget" | "baseline" | null>(null);
+  const [dialog, setDialog] = useState<
+    "settings" | "batch" | "entry" | "time" | "budget" | "baseline" | null
+  >(null);
   const [adopt, setAdopt] = useState<CostSuggestion | null>(null);
   const [notice, setNotice] = useState("");
   const [exportError, setExportError] = useState<Error | null>(null);
+  const prompt = usePrompt();
+  const [showFilters, setShowFilters] = useState(false);
   const [pendingDisposition, setPendingDisposition] = useState(false);
   const { busy, error, run } = useCostAction();
   const settingsQ = useQuery({
     queryKey: ["cost", "settings", projectId],
-    queryFn: () => costFetch<CostOverview["settings"] & { can_manage: boolean }>(`/projects/${projectId}/costs/settings`),
+    queryFn: () =>
+      costFetch<CostOverview["settings"] & { can_manage: boolean }>(
+        `/projects/${projectId}/costs/settings`,
+      ),
   });
-  const filters = { from: batch ? "" : from, to: batch ? "" : to, batch_id: batch, compare_batch_id: batch ? compare : "", currency };
+  const filters = {
+    from: batch ? "" : from,
+    to: batch ? "" : to,
+    batch_id: batch,
+    compare_batch_id: batch ? compare : "",
+    currency,
+  };
   const overviewQ = useQuery({
     queryKey: ["cost", "overview", projectId, filters],
     enabled: !selecting,
-    queryFn: () => costFetch<CostOverview>(`/projects/${projectId}/costs/overview${queryString(filters)}`),
+    queryFn: () =>
+      costFetch<CostOverview>(`/projects/${projectId}/costs/overview${queryString(filters)}`),
   });
   const batchesQ = useQuery({
     queryKey: ["cost", "batches", projectId, currency],
-    queryFn: () => costFetch<{ batches: CostBatch[] }>(`/projects/${projectId}/costs/batches${queryString({ currency })}`),
+    queryFn: () =>
+      costFetch<{ batches: CostBatch[] }>(
+        `/projects/${projectId}/costs/batches${queryString({ currency })}`,
+      ),
   });
   const suggestionQ = useQuery({
     queryKey: ["cost", "suggestions", projectId, filters],
-    enabled: !selecting && tab==="improvements",
-    queryFn: () => costFetch<{ suggestions: CostSuggestion[] }>(`/projects/${projectId}/costs/suggestions${queryString(filters)}`),
+    enabled: !selecting && tab === "improvements",
+    queryFn: () =>
+      costFetch<{ suggestions: CostSuggestion[] }>(
+        `/projects/${projectId}/costs/suggestions${queryString(filters)}`,
+      ),
   });
   const improvementsQ = useQuery({
     queryKey: ["cost", "improvements", projectId],
-    enabled: !selecting && tab==="improvements",
-    queryFn: () => costFetch<{ improvements: Improvement[]; counts: Record<string, number> }>(`/projects/${projectId}/costs/improvements`),
+    enabled: !selecting && tab === "improvements",
+    queryFn: () =>
+      costFetch<{ improvements: Improvement[]; counts: Record<string, number> }>(
+        `/projects/${projectId}/costs/improvements`,
+      ),
   });
   const data = selecting ? undefined : overviewQ.data;
-  const canManage=settingsQ.data?.can_manage ?? data?.can_manage ?? false;
-  const views=settingsQ.data?.views ?? [];
+  const canManage = settingsQ.data?.can_manage ?? data?.can_manage ?? false;
+  const views = settingsQ.data?.views ?? [];
   const batches = batchesQ.data?.batches ?? [];
-  const activeBatch=batches.find(item=>item.id===batch);
+  const activeBatch = batches.find((item) => item.id === batch);
   function patch(next: Record<string, string | null>) {
     const updated = new URLSearchParams(params);
     for (const [key, value] of Object.entries(next)) {
@@ -2285,12 +3477,19 @@ export function ProjectCostPage({ projectId, canExport = false }: { projectId: s
   }
   function setTab(next: string) {
     setNotice("");
-    patch({ tab: next === "overview" ? null : next, focus:null });
+    patch({ tab: next === "overview" ? null : next, focus: null });
   }
   function sync() {
     void run(async () => {
-      const result = await costFetch<{ inserted: number; errors: string[] }>(`/projects/${projectId}/costs/sync`, { method: "POST" });
-      setNotice(result.errors.length ? `同步完成，但部分来源失败：${result.errors.join("；")}` : `同步完成，新归集 ${result.inserted} 条费用；重复回执未重复计入。`);
+      const result = await costFetch<{ inserted: number; errors: string[] }>(
+        `/projects/${projectId}/costs/sync`,
+        { method: "POST" },
+      );
+      setNotice(
+        result.errors.length
+          ? `同步完成，但部分来源失败：${result.errors.join("；")}`
+          : `同步完成，新归集 ${result.inserted} 条费用；重复回执未重复计入。`,
+      );
     });
   }
   async function downloadExport() {
@@ -2315,80 +3514,377 @@ export function ProjectCostPage({ projectId, canExport = false }: { projectId: s
       setExportError(failure instanceof Error ? failure : new Error("导出失败"));
     }
   }
-  function dispose(item: CostSuggestion, state: "deferred" | "rejected") {
-    const reason = window.prompt(state === "deferred" ? "暂缓原因（可留空）" : "为什么原因不符？", "") ?? "";
-    if (state === "rejected" && !reason.trim()) return;
+  async function dispose(item: CostSuggestion, state: "deferred" | "rejected") {
+    const defer = state === "deferred";
+    const reason = await prompt({
+      title: defer ? "暂缓至下批" : "标记原因不符",
+      description: item.title,
+      label: defer ? "暂缓原因（可选）" : "请说明不符的原因",
+      required: !defer,
+      multiline: true,
+      confirmText: defer ? "确认暂缓" : "确认提交",
+    });
+    if (reason === null) return;
     setPendingDisposition(true);
     void run(async () => {
-      await costFetch(`/projects/${projectId}/costs/suggestions/${encodeURIComponent(item.signal_key)}/disposition`, {
-        method: "POST",
-        body: JSON.stringify({ state, reason, defer_until: state === "deferred" ? new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10) : null }),
-      });
-      setNotice(state === "deferred" ? "已暂缓至下一复盘周期；同类建议不会重复建项。" : "已记录原因不符；如以后证据更新可重新评估。");
+      await costFetch(
+        `/projects/${projectId}/costs/suggestions/${encodeURIComponent(item.signal_key)}/disposition`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            state,
+            reason,
+            defer_until:
+              state === "deferred"
+                ? new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)
+                : null,
+          }),
+        },
+      );
+      setNotice(
+        state === "deferred"
+          ? "已暂缓至下一复盘周期；同类建议不会重复建项。"
+          : "已记录原因不符；如以后证据更新可重新评估。",
+      );
     }).finally(() => setPendingDisposition(false));
   }
+  const attention =
+    data && (tab === "overview" || tab === "bottlenecks") ? (
+      <AttentionPanel
+        key={batch}
+        projectId={projectId}
+        batch={data.period.batch_id}
+        live={data.live}
+        unlinked={data.coverage?.unlinked_model_calls ?? 0}
+        openFees={() => patch({ tab: "analysis", focus: "model" })}
+      />
+    ) : null;
   function tabContent() {
     if (!data) return null;
-    if (tab === "analysis") return <AnalysisTab views={views} projectId={projectId} data={data} filters={{ from: filters.from, to: filters.to, batch: filters.batch_id, currency: filters.currency }} onCreateEntry={() => setDialog("entry")} onSync={sync} busy={busy} canManage={data.can_manage} />;
-    if (tab === "bottlenecks") return <BottlenecksTab key={JSON.stringify(filters)} projectId={projectId} data={data} />;
-    if (tab === "improvements") return <ImprovementsTab projectId={projectId} data={data} suggestions={suggestionQ.data?.suggestions ?? []} improvements={improvementsQ.data?.improvements ?? []} onAdopt={setAdopt} onDisposition={dispose} />;
-    return <OverviewTab data={data} onAdopt={setAdopt} onDisposition={dispose} onOpenAnalysis={() => setTab("analysis")} onCreateBatch={() => setDialog("batch")} onCreateBudget={() => setDialog("budget")} onCreateBaseline={() => setDialog("baseline")} />;
+    if (tab === "analysis")
+      return (
+        <AnalysisTab
+          views={views}
+          projectId={projectId}
+          data={data}
+          filters={{
+            from: filters.from,
+            to: filters.to,
+            batch: filters.batch_id,
+            currency: filters.currency,
+          }}
+          onCreateEntry={() => setDialog("entry")}
+          onCreateBudget={() => setDialog("budget")}
+          canManage={data.can_manage}
+        />
+      );
+    if (tab === "bottlenecks")
+      return (
+        <>
+          {attention}
+          <BottlenecksTab key={JSON.stringify(filters)} projectId={projectId} data={data} />
+        </>
+      );
+    if (tab === "improvements")
+      return (
+        <ImprovementsTab
+          projectId={projectId}
+          data={data}
+          suggestions={suggestionQ.data?.suggestions ?? []}
+          improvements={improvementsQ.data?.improvements ?? []}
+          onAdopt={setAdopt}
+          onDisposition={dispose}
+        />
+      );
+    return (
+      <OverviewTab
+        attention={attention}
+        data={data}
+        onAdopt={setAdopt}
+        onDisposition={dispose}
+        onOpenAnalysis={(category) => patch({ tab: "analysis", focus: category ?? null })}
+        onCreateBatch={() => setDialog("batch")}
+        onCreateBudget={() => setDialog("budget")}
+        onCreateBaseline={() => setDialog("baseline")}
+      />
+    );
   }
   return (
-    <div className="cost-page">
-      <Feedback error={overviewQ.error ?? settingsQ.error ?? batchesQ.error} loading={!selecting && overviewQ.isPending} />
-        <div className="cost-workspace-bar">
+    <div className="cost-page project-cost">
+      <Feedback
+        error={overviewQ.error ?? settingsQ.error ?? batchesQ.error}
+        loading={!selecting && overviewQ.isPending}
+      />
+      <div className="cost-workspace-bar">
+        <div className="pc-heading">
+          <h1>降本增效</h1>
+          {data && (
+            <span>
+              按{data.settings.delivery_unit}核算 · {data.currency} · 更新于{" "}
+              {dateText(data.generated_at)}
+            </span>
+          )}
+        </div>
+        <div className="cost-workspace-actions">
+          {data?.archived && <span className="cost-status">已归档 · 只读</span>}
+          {canManage && (
+            <Button variant="outline" onClick={() => setDialog("settings")}>
+              <Settings2 size={15} /> 口径与设置
+            </Button>
+          )}
+          {canManage && (
+            <Button
+              variant="outline"
+              onClick={sync}
+              disabled={busy}
+              aria-label="同步模型及资源费用"
+              title="同步模型及资源费用"
+            >
+              <RefreshCw size={15} /> 同步费用
+            </Button>
+          )}
+          {data && canExport && (
+            <Button onClick={() => void downloadExport()}>
+              <FileText size={15} /> 导出 CSV
+            </Button>
+          )}
+        </div>
+      </div>
+      <section className="pc-controls" aria-label="分析范围">
+        <div className="pc-tabline">
           <div className="cost-tabs" role="tablist" aria-label="降本增效页签">
-            {[{ key: "overview", label: "经营总览", icon: TrendingDown }, { key: "analysis", label: "成本与预算", icon: BarChart3 }, { key: "bottlenecks", label: "效率与瓶颈", icon: Clock3 }, { key: "improvements", label: "改进与收益", icon: Lightbulb }].map(({ key, label, icon: Icon }) => (
-              <button type="button" key={key} role="tab" aria-selected={tab === key} className={tab === key ? "is-active" : ""} onClick={() => setTab(key)}><Icon size={15} /> {label}{key === "improvements" && data && (data.suggestion_count + data.improvement_summary.trial + data.improvement_summary.review) > 0 ? <span>{data.suggestion_count + data.improvement_summary.trial + data.improvement_summary.review}</span> : null}</button>
+            {[
+              { key: "overview", label: "经营总览", icon: TrendingDown },
+              { key: "analysis", label: "成本与预算", icon: BarChart3 },
+              { key: "bottlenecks", label: "效率与瓶颈", icon: Clock3 },
+              { key: "improvements", label: "改进与收益", icon: Lightbulb },
+            ].map(({ key, label, icon: Icon }) => (
+              <button
+                type="button"
+                key={key}
+                role="tab"
+                aria-selected={tab === key}
+                className={tab === key ? "is-active" : ""}
+                onClick={() => setTab(key)}
+              >
+                <Icon size={15} /> {label}
+                {key === "improvements" &&
+                data &&
+                data.suggestion_count +
+                  data.improvement_summary.trial +
+                  data.improvement_summary.review >
+                  0 ? (
+                  <span>
+                    {data.suggestion_count +
+                      data.improvement_summary.trial +
+                      data.improvement_summary.review}
+                  </span>
+                ) : null}
+              </button>
             ))}
           </div>
           <div className="cost-workspace-actions">
-            {data?.archived && <span className="cost-status">已归档 · 只读</span>}
-            {canManage && <Button variant="outline" onClick={() => setDialog("settings")}><Settings2 size={15} /> 口径与设置</Button>}
-            {canManage && <Button variant="outline" onClick={sync} disabled={busy}><RefreshCw size={15} /> 同步模型及资源费用</Button>}
-            {data && canExport && <Button variant="outline" onClick={() => void downloadExport()}><FileText size={15} /> 导出 CSV</Button>}
+            {canManage && (
+              <Button variant="outline" onClick={() => setDialog("batch")}>
+                <Plus size={15} /> 新建批次
+              </Button>
+            )}
+            {data && !data.archived && (
+              <Button variant="outline" onClick={() => setDialog("time")}>
+                <Clock3 size={15} /> 填报工时
+              </Button>
+            )}
           </div>
         </div>
-        {data && (tab==="overview" || tab==="bottlenecks") && <AttentionPanel key={batch} projectId={projectId} batch={data.period.batch_id} live={data.live}
-          unlinked={data.coverage?.unlinked_model_calls ?? 0} openFees={()=>patch({tab:"analysis",focus:"model"})} />}
-        <fieldset className="cost-filterbar" aria-label="成本筛选">
-          <label>时间口径
-            <select value={byBatch ? "batch" : "date"} onChange={e=>patch({mode:e.target.value,batch:null,compare:null})}>
-              <option value="date">{from || to ? "自定义日期":"最近 28 个完整自然日"}</option><option value="batch">按交付批次</option>
-            </select>
-          </label>
-          {byBatch ? <>
-            <label>当前批次<select value={batch} onChange={(event) => { const next = event.target.value; patch({ batch: next, compare: null }); }}><option value="">请选择</option>{batches.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-            <label>对照批次<select disabled={!batch} value={compare} onChange={(event) => patch({ compare: event.target.value })}><option value="">自动取上一完成批次</option>{batches.filter((item) => item.id !== batch && item.status==="closed").map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-          </> : <>
-            <label>开始日期<input type="date" value={from} onChange={(event) => patch({ from: event.target.value })} /></label>
-            <label>结束日期<input type="date" value={to} onChange={(event) => patch({ to: event.target.value })} /></label>
-          </>}
-          <label>币种<input value={currency || settingsQ.data?.currency || data?.currency || "CNY"} maxLength={3} onChange={(event) => patch({ currency: event.target.value.toUpperCase() })} aria-label="币种" /></label>
-          <div className="cost-filterbar-actions">
-            <Button variant="ghost" onClick={() => patch({ mode:null, from: null, to: null, batch: null, compare: null, currency: null })}>恢复默认</Button>
-            {canManage && <Button variant="outline" onClick={() => setDialog("batch")}><Plus size={15} /> 新建批次</Button>}
-            {data && !data.archived && <Button variant="outline" onClick={() => setDialog("time")}><Clock3 size={15} /> 填报工时</Button>}
+        <button
+          type="button"
+          className="pc-filter-toggle"
+          aria-expanded={showFilters || selecting}
+          disabled={selecting}
+          onClick={() => setShowFilters(!showFilters)}
+        >
+          <SlidersHorizontal size={15} />
+          {data?.period.label ?? "选择分析范围"}
+          <ChevronDown size={15} />
+        </button>
+        <fieldset className="cost-filterbar" aria-label="成本筛选" data-open={showFilters || selecting}>
+          <div className="pc-filters" data-batch={byBatch}>
+            <label>
+              时间口径
+              <select
+                value={byBatch ? "batch" : "date"}
+                onChange={(e) => {
+                  setShowFilters(true);
+                  patch({ mode: e.target.value, batch: null, compare: null });
+                }}
+              >
+                <option value="date">{from || to ? "自定义日期" : "最近 28 个完整自然日"}</option>
+                <option value="batch">按交付批次</option>
+              </select>
+            </label>
+            {byBatch ? (
+              <>
+                <label>
+                  当前批次
+                  <select
+                    value={batch}
+                    onChange={(event) => {
+                      const next = event.target.value;
+                      patch({ batch: next, compare: null });
+                    }}
+                  >
+                    <option value="">请选择</option>
+                    {batches.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  对照批次
+                  <select
+                    disabled={!batch}
+                    value={compare}
+                    onChange={(event) => patch({ compare: event.target.value })}
+                  >
+                    <option value="">自动取上一完成批次</option>
+                    {batches
+                      .filter((item) => item.id !== batch && item.status === "closed")
+                      .map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.name}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              </>
+            ) : (
+              <>
+                <label>
+                  开始日期
+                  <input
+                    type="date"
+                    value={from || data?.period.from?.slice(0, 10) || ""}
+                    onChange={(event) => patch({ from: event.target.value })}
+                  />
+                </label>
+                <label>
+                  结束日期
+                  <input
+                    type="date"
+                    value={to || data?.period.to?.slice(0, 10) || ""}
+                    onChange={(event) => patch({ to: event.target.value })}
+                  />
+                </label>
+              </>
+            )}
+            <label>
+              币种
+              <input
+                value={currency || settingsQ.data?.currency || data?.currency || "CNY"}
+                maxLength={3}
+                onChange={(event) => patch({ currency: event.target.value.toUpperCase() })}
+                aria-label="币种"
+              />
+            </label>
+            <div className="cost-filterbar-actions">
+              <Button
+                variant="ghost"
+                title="恢复默认"
+                aria-label="恢复默认"
+                onClick={() =>
+                  patch({ mode: null, from: null, to: null, batch: null, compare: null, currency: null })
+                }
+              >
+                <RotateCcw size={14} /> 重置
+              </Button>
+            </div>
           </div>
-          {activeBatch && canManage && <BatchActions notify={setNotice} key={batch} projectId={projectId} batch={activeBatch} views={views}/>}
-          {data && <span className="cost-period-meta">{data.period.label} · 对比 {data.period.comparison_label}<small>{data.settings.delivery_unit}交付口径 · {data.currency} · 数据截至 {dateText(data.generated_at)}</small></span>}
+          {data && (
+            <span className="cost-period-meta">
+              <CalendarDays size={14} />
+              {byBatch && `${data.period.label} · `}对比 {data.period.comparison_label}
+            </span>
+          )}
+          {activeBatch && canManage && (
+            <BatchActions
+              notify={setNotice}
+              key={batch}
+              projectId={projectId}
+              batch={activeBatch}
+              views={views}
+            />
+          )}
         </fieldset>
-        {selecting && <Empty>{batches.length ? "请选择当前批次，再查看交付、费用和流程。" : "尚无交付批次。创建批次后可同步计划清单，或手工登记成果。"}</Empty>}
-        {(notice || busy) && <output className="cost-notice">{busy ? "正在处理…" : notice}</output>}
-        <Feedback error={error ?? exportError} />
-        {tab==="improvements" && <Feedback error={suggestionQ.error ?? improvementsQ.error} loading={suggestionQ.isFetching || improvementsQ.isFetching}/>}
-        {tabContent()}
-        {dialog==="settings" && settingsQ.data && <SettingsDialog open onClose={() => setDialog(null)} projectId={projectId} settings={settingsQ.data} />}
-        {dialog==="batch" && <BatchDialog projectId={projectId} views={views} close={()=>setDialog(null)} created={id=>patch({mode:"batch",batch:id,compare:null})}/>}
-        {data && <>
-        <EntryDialog open={dialog === "entry"} onClose={() => setDialog(null)} projectId={projectId} currency={data.currency} batches={batches} />
-        <BudgetDialog open={dialog === "budget"} onClose={() => setDialog(null)} projectId={projectId} currency={data.currency} defaultStart={data.period.from} defaultEnd={data.period.to} />
-        <BaselineDialog open={dialog === "baseline"} onClose={() => setDialog(null)} projectId={projectId} currency={data.currency} />
-        <TimeDialog views={views} activeBatch={batch} open={dialog === "time"} onClose={() => setDialog(null)} projectId={projectId} batches={batches} />
-        <AdoptDialog projectId={projectId} suggestion={adopt} onClose={() => setAdopt(null)} />
-        {pendingDisposition && <p className="cost-muted">正在记录建议处置…</p>}
-      </>}
+      </section>
+      {selecting && (
+        <Empty>
+          {batches.length
+            ? "请选择当前批次，再查看交付、费用和流程。"
+            : "尚无交付批次。创建批次后可同步计划清单，或手工登记成果。"}
+        </Empty>
+      )}
+      {(notice || busy) && <output className="cost-notice">{busy ? "正在处理…" : notice}</output>}
+      <Feedback error={error ?? exportError} />
+      {tab === "improvements" && (
+        <Feedback
+          error={suggestionQ.error ?? improvementsQ.error}
+          loading={suggestionQ.isFetching || improvementsQ.isFetching}
+        />
+      )}
+      {tabContent()}
+      {dialog === "settings" && settingsQ.data && (
+        <SettingsDialog
+          open
+          onClose={() => setDialog(null)}
+          projectId={projectId}
+          settings={settingsQ.data}
+        />
+      )}
+      {dialog === "batch" && (
+        <BatchDialog
+          projectId={projectId}
+          views={views}
+          close={() => setDialog(null)}
+          created={(id) => patch({ mode: "batch", batch: id, compare: null })}
+        />
+      )}
+      {data && (
+        <>
+          <EntryDialog
+            open={dialog === "entry"}
+            onClose={() => setDialog(null)}
+            projectId={projectId}
+            currency={data.currency}
+            batches={batches}
+          />
+          <BudgetDialog
+            open={dialog === "budget"}
+            onClose={() => setDialog(null)}
+            projectId={projectId}
+            currency={data.currency}
+            defaultStart={data.period.from}
+            defaultEnd={data.period.to}
+          />
+          <BaselineDialog
+            open={dialog === "baseline"}
+            onClose={() => setDialog(null)}
+            projectId={projectId}
+            currency={data.currency}
+          />
+          <TimeDialog
+            views={views}
+            activeBatch={batch}
+            open={dialog === "time"}
+            onClose={() => setDialog(null)}
+            projectId={projectId}
+            batches={batches}
+          />
+          <AdoptDialog projectId={projectId} suggestion={adopt} onClose={() => setAdopt(null)} />
+          {pendingDisposition && <p className="cost-muted">正在记录建议处置…</p>}
+        </>
+      )}
     </div>
   );
 }

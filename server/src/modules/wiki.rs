@@ -413,7 +413,7 @@ struct WikiSyncResult {
     version: i32,
     source_version: i32,
     source_commit_oid: Option<String>,
-    chunk_count: i64,
+    line_count: i32,
 }
 
 #[utoipa::path(post,path="/repositories/{id}/wiki/{slug}/sync-knowledge",request_body=WikiSyncInput,responses((status=200,body=WikiSyncResult),(status=403),(status=404),(status=422)))]
@@ -466,13 +466,14 @@ async fn wiki_sync_knowledge(
     .chars()
     .take(200)
     .collect::<String>();
-    let (document_id, version) = if let Some((document_id, link_id)) = existing {
-        let next = super::knowledge::revise_document(
+    let write = if let Some((document_id, link_id)) = existing {
+        let write = super::knowledge::revise_document(
             &mut a.tx,
             input.knowledge_base_id,
             document_id,
             Some(&name),
             &content,
+            a.member,
         )
         .await?;
         sqlx::query(
@@ -486,9 +487,9 @@ async fn wiki_sync_knowledge(
         .bind(a.member)
         .execute(&mut *a.tx)
         .await?;
-        (document_id, next)
+        write
     } else {
-        let document_id = super::knowledge::create_document(
+        let write = super::knowledge::create_document(
             &mut a.tx,
             input.knowledge_base_id,
             &name,
@@ -505,16 +506,16 @@ async fn wiki_sync_knowledge(
         .bind(id)
         .bind(page.id)
         .bind(input.knowledge_base_id)
-        .bind(document_id)
+        .bind(write.document_id)
         .bind(page.version)
         .bind(&page.source_commit_oid)
         .bind(a.member)
         .execute(&mut *a.tx)
         .await?;
-        (document_id, 1)
+        write
     };
-    let chunk_count =
-        super::knowledge::insert_chunks(&mut a.tx, document_id, version, &content).await?;
+    let document_id = write.document_id;
+    let version = write.version;
     record_event(
         &mut a.tx,
         id,
@@ -543,7 +544,7 @@ async fn wiki_sync_knowledge(
         version,
         source_version: page.version,
         source_commit_oid: page.source_commit_oid,
-        chunk_count,
+        line_count: write.line_count,
     }))
 }
 

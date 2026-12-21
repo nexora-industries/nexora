@@ -21,7 +21,6 @@ import {
   ShieldCheck,
   Sparkles,
   TrendingUp,
-  UserCheck,
   UserRound,
   UsersRound,
 } from "lucide-react";
@@ -31,7 +30,8 @@ import { Feedback, field, Modal, Pagination } from "../components/common";
 import { Button } from "../components/ui/button";
 import { api, type Models } from "../lib/api";
 import type { Props } from "./members";
-import { DimensionCompareChart, TeamCoverageVisual } from "./portrait-visuals";
+import { DashboardHeading, FilterPopover, ReportPeriod } from "./dashboard";
+import { DimensionCompareChart, memberCount, TeamCoverageVisual, TeamSummary } from "./portrait-visuals";
 import "./portraits.css";
 
 type Metric = Models["Metric"];
@@ -124,37 +124,6 @@ function setFilters(params: URLSearchParams, update: (next: URLSearchParams) => 
   update(next);
   return next;
 }
-function monthRange(value: string) {
-  const [year, month] = value.split("-").map(Number);
-  if (!year || !month) return null;
-  const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  return { from: `${value}-01`, to: `${value}-${String(last).padStart(2, "0")}` };
-}
-function shiftDate(value: string, days: number) {
-  const date = new Date(`${value}T00:00:00Z`);
-  date.setUTCDate(date.getUTCDate() + days);
-  return date.toISOString().slice(0, 10);
-}
-function shanghaiToday() {
-  const parts = new Intl.DateTimeFormat("en", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
-  const value = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  return `${value.year}-${value.month}-${value.day}`;
-}
-function recentRange() {
-  const to = shiftDate(shanghaiToday(), -1);
-  return { from: shiftDate(to, -27), to };
-}
-function previousMonthRange() {
-  const today = shanghaiToday();
-  const [year, month] = today.split("-").map(Number);
-  const previous = new Date(Date.UTC(year, month - 2, 1));
-  return monthRange(previous.toISOString().slice(0, 7));
-}
 function daysBetween(from: string, to: string) {
   const result: string[] = [];
   const cursor = new Date(`${from}T00:00:00Z`);
@@ -201,7 +170,7 @@ function insightSample(item: ManagementInsight) {
   return samples;
 }
 
-function PageHeading({ children }: { children?: ReactNode }) {
+function PageHeading({ children }: { children: ReactNode }) {
   return (
     <header className="portrait-heading">
       <div className="row gap-2 wrap">{children}</div>
@@ -226,10 +195,19 @@ function PeriodFilters({
 }) {
   const from = params.get("from") ?? "";
   const to = params.get("to") ?? "";
-  const recent = recentRange();
-  const previous = previousMonthRange();
-  const isRecent = (!from && !to) || (from === recent.from && to === recent.to);
-  const isPrevious = from === previous?.from && to === previous?.to;
+  const activeFilters = [
+    params.get("department"),
+    params.get("job_title"),
+    params.has("include_inactive") && "含已停用",
+  ].filter(Boolean);
+  const hasMoreFilters = departments.length > 0 || jobTitles.length > 0 || includeInactive;
+  const hasFilters =
+    from ||
+    to ||
+    params.has("project_id") ||
+    params.has("department") ||
+    params.has("job_title") ||
+    params.has("include_inactive");
   function change(key: string, value: string | boolean) {
     onChange(
       setFilters(params, (next) => {
@@ -239,62 +217,27 @@ function PeriodFilters({
       }),
     );
   }
-  function chooseRange(range: { from: string; to: string }) {
-    onChange(
-      setFilters(params, (next) => {
-        next.set("from", range.from);
-        next.set("to", range.to);
-        next.delete("page");
-      }),
-    );
-  }
   return (
-    <section className="portrait-filterbar" aria-label="画像筛选">
-      <div className="portrait-filter-title">
-        <Filter size={16} />
-        <span>统计范围</span>
-      </div>
-      <fieldset className="portrait-period-presets" aria-label="快捷统计周期">
-        <button type="button" aria-pressed={isRecent} onClick={() => chooseRange(recent)}>
-          近 28 天
-        </button>
-        <button type="button" aria-pressed={isPrevious} onClick={() => chooseRange(previous ?? recent)}>
-          上月
-        </button>
-      </fieldset>
-      <label>
-        <span>月份</span>
-        <input
-          aria-label="切换画像月份"
-          type="month"
-          value={from.slice(0, 7)}
-          onChange={(event) => {
-            const range = monthRange(event.target.value);
-            if (range) chooseRange(range);
-          }}
-        />
-      </label>
-      <label>
-        <span>开始日期</span>
-        <input
-          aria-label="画像开始日期"
-          type="date"
-          value={from}
-          onChange={(e) => change("from", e.target.value)}
-        />
-      </label>
-      <label>
-        <span>结束日期</span>
-        <input
-          aria-label="画像结束日期"
-          type="date"
-          value={to}
-          onChange={(e) => change("to", e.target.value)}
-        />
-      </label>
+    <section className="report-filters portrait-filterbar" aria-label="画像筛选">
+      <ReportPeriod
+        from={from}
+        to={to}
+        labels={["切换画像月份", "画像开始日期", "画像结束日期"]}
+        onChange={(range) =>
+          onChange(
+            setFilters(params, (next) => {
+              if (range.from) next.set("from", range.from);
+              else next.delete("from");
+              if (range.to) next.set("to", range.to);
+              else next.delete("to");
+              next.delete("page");
+            }),
+          )
+        }
+      />
       {projects.length > 0 && (
         <label className="portrait-project-filter">
-          <span>项目</span>
+          <span className="sr-only">项目</span>
           <select
             aria-label="筛选画像项目"
             value={params.get("project_id") ?? ""}
@@ -309,57 +252,59 @@ function PeriodFilters({
           </select>
         </label>
       )}
-      {departments.length > 0 && (
-        <label>
-          <span>部门</span>
-          <select
-            aria-label="筛选画像部门"
-            value={params.get("department") ?? ""}
-            onChange={(e) => change("department", e.target.value)}
-          >
-            <option value="">全部部门</option>
-            {departments.map((department) => (
-              <option key={department}>{department}</option>
-            ))}
-          </select>
-        </label>
+      {hasMoreFilters && (
+        <FilterPopover
+          label={activeFilters.join(" · ") || "更多筛选"}
+          icon={Filter}
+          active={activeFilters.length > 0}
+        >
+          {departments.length > 0 && (
+            <label>
+              <span>部门</span>
+              <select
+                aria-label="筛选画像部门"
+                value={params.get("department") ?? ""}
+                onChange={(e) => change("department", e.target.value)}
+              >
+                <option value="">全部部门</option>
+                {departments.map((department) => (
+                  <option key={department}>{department}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          {jobTitles.length > 0 && (
+            <label>
+              <span>岗位</span>
+              <select
+                aria-label="筛选画像岗位"
+                value={params.get("job_title") ?? ""}
+                onChange={(e) => change("job_title", e.target.value)}
+              >
+                <option value="">全部岗位</option>
+                {jobTitles.map((job) => (
+                  <option key={job}>{job}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          {includeInactive && (
+            <label className="portrait-check">
+              <input
+                type="checkbox"
+                checked={params.get("include_inactive") === "true"}
+                onChange={(e) => change("include_inactive", e.target.checked)}
+              />
+              显示已停用成员
+            </label>
+          )}
+        </FilterPopover>
       )}
-      {jobTitles.length > 0 && (
-        <label>
-          <span>岗位</span>
-          <select
-            aria-label="筛选画像岗位"
-            value={params.get("job_title") ?? ""}
-            onChange={(e) => change("job_title", e.target.value)}
-          >
-            <option value="">全部岗位</option>
-            {jobTitles.map((job) => (
-              <option key={job}>{job}</option>
-            ))}
-          </select>
-        </label>
+      {hasFilters && (
+        <Button variant="ghost" onClick={() => onChange(new URLSearchParams())}>
+          重置筛选
+        </Button>
       )}
-      <div className="portrait-filter-actions">
-        {includeInactive && (
-          <label className="portrait-check">
-            <input
-              type="checkbox"
-              checked={params.get("include_inactive") === "true"}
-              onChange={(e) => change("include_inactive", e.target.checked)}
-            />
-            显示已停用成员
-          </label>
-        )}
-        {(from ||
-          to ||
-          params.has("project_id") ||
-          params.has("department") ||
-          params.has("job_title")) && (
-          <Button variant="ghost" onClick={() => onChange(new URLSearchParams())}>
-            重置筛选
-          </Button>
-        )}
-      </div>
     </section>
   );
 }
@@ -411,7 +356,9 @@ function Panel({
   action,
   children,
   className = "",
+  id,
 }: {
+  id?: string;
   title: string;
   description?: string;
   action?: ReactNode;
@@ -419,7 +366,7 @@ function Panel({
   className?: string;
 }) {
   return (
-    <section className={`portrait-panel ${className}`}>
+    <section id={id} className={`portrait-panel ${className}`}>
       <header className="portrait-panel-head">
         <div>
           <h2>{title}</h2>
@@ -1870,21 +1817,20 @@ function ManagementFocusPanel({
   onEvidence: (selection: EvidenceSelection) => void;
 }) {
   const shared = { params, period, projectId, onEvidence };
-  const memberCount = (items: ManagementInsight[]) => new Set(items.map((item) => item.id)).size;
   return (
     <section className="portrait-focus" aria-labelledby="portrait-focus-title">
       <header className="portrait-focus-head">
         <div>
-          <h2 id="portrait-focus-title">本期管理重点</h2>
-          <p>覆盖当前筛选下全部 {total} 名成员，不受成员分页影响。先看具体维度，再打开证据判断背景。</p>
+          <h2 id="portrait-focus-title">团队洞察</h2>
+          <p>当前筛选范围内共 {total} 名成员，按维度查看表现和支持需求。</p>
         </div>
         <span>
           <ShieldCheck size={15} />
-          规则提示，不是综合绩效结论
+          仅供跟进，不作综合绩效评价
         </span>
       </header>
       <div className="portrait-focus-grid">
-        <section className="portrait-focus-column strengths" aria-label="表现突出">
+        <section id="portrait-strengths" className="portrait-focus-column strengths" aria-label="表现突出">
           <header>
             <div>
               <BadgeCheck size={18} />
@@ -1901,7 +1847,7 @@ function ManagementFocusPanel({
             {...shared}
           />
         </section>
-        <section className="portrait-focus-column support" aria-label="需要支持">
+        <section id="portrait-support" className="portrait-focus-column support" aria-label="需要支持">
           <header>
             <div>
               <CircleAlert size={18} />
@@ -1919,14 +1865,14 @@ function ManagementFocusPanel({
           />
         </section>
       </div>
-      <section className="portrait-focus-data" aria-label="数据与样本提醒">
+      <section id="portrait-attention" className="portrait-focus-data" aria-label="数据与样本提醒">
         <header>
           <div>
             <ShieldCheck size={17} />
             <h3>数据与样本提醒</h3>
             <span>{focus.data_attention.length} 项</span>
           </div>
-          <small>这些事项单独处理，不归入“需要支持”</small>
+          <small>样本不足或数据待核实的事项单独列示</small>
         </header>
         <ManagementInsightList
           items={focus.data_attention}
@@ -2049,8 +1995,13 @@ function TeamPortraitPage({ me }: Props) {
   }
   return (
     <div className="portrait-page portrait-team-page">
-      <PageHeading>
-        <Button asChild variant="outline">
+      <DashboardHeading
+        title="用户画像"
+        className="portrait-heading"
+        period={data?.period}
+        updated={data?.data_cutoff && timeText(data.data_cutoff)}
+      >
+        <Button asChild>
           <Link to={`/portraits/me?${params.toString()}`}>
             <UserRound size={16} />
             我的画像
@@ -2064,7 +2015,7 @@ function TeamPortraitPage({ me }: Props) {
             </Link>
           </Button>
         )}
-      </PageHeading>
+      </DashboardHeading>
       <PeriodFilters
         params={params}
         onChange={setParams}
@@ -2073,103 +2024,21 @@ function TeamPortraitPage({ me }: Props) {
         jobTitles={data?.job_titles}
         includeInactive
       />
-      {data && (
-        <DataMeta
-          period={data.period}
-          cutoff={data.data_cutoff}
-          error={data.sync_error}
-          limited={data.limited}
-        />
+      {data?.sync_error && (
+        <p className="negative" role="alert">
+          同步异常：{data.sync_error}，当前展示上一次有效结果
+        </p>
       )}
       <Feedback error={query.error} loading={query.isPending} />
       {data && (
         <>
-          <section className="portrait-summary-grid" aria-label="团队画像汇总">
-            {[
-              {
-                key: "members",
-                label: "成员总数",
-                value: number(data.metrics.member_count),
-                note: `${data.metrics.data_member_count} 人有工作记录`,
-                icon: UsersRound,
-              },
-              {
-                key: "active",
-                label: "有数据人数",
-                value: number(data.metrics.data_member_count),
-                note: `覆盖率 ${data.metrics.member_count ? number((data.metrics.data_member_count / data.metrics.member_count) * 100, "%") : "—"}`,
-                icon: UserCheck,
-              },
-              {
-                key: "delivery",
-                label: "有效交付量",
-                value: number(data.metrics.delivery, " 项"),
-                note: data.metrics.unassigned_delivery
-                  ? `${data.metrics.unassigned_delivery} 项待确认归属`
-                  : "全部成果已确认归属",
-                icon: BadgeCheck,
-              },
-              {
-                key: "efficiency",
-                label: "按时完成率",
-                value: number(data.metrics.on_time_rate, "%"),
-                note: `${number(data.metrics.on_time_numerator)} / ${number(data.metrics.on_time_denominator)} 项按时完成`,
-                icon: CalendarClock,
-                rate: data.metrics.on_time_rate,
-              },
-              {
-                key: "quality",
-                label: "一次通过率",
-                value: number(data.metrics.first_pass_rate, "%"),
-                note: `${number(data.metrics.first_pass_numerator)} / ${number(data.metrics.first_pass_denominator)} 项首次通过`,
-                icon: ClipboardCheck,
-                rate: data.metrics.first_pass_rate,
-              },
-            ].map((item) => (
-              <article key={item.key} data-summary={item.key}>
-                <div className="portrait-summary-label">
-                  <span>{item.label}</span>
-                  <item.icon size={17} />
-                </div>
-                <strong>{item.value}</strong>
-                <small>{item.note}</small>
-                {item.rate !== undefined && (
-                  <div className="portrait-summary-meter" aria-hidden="true">
-                    <i style={{ width: `${Math.max(0, Math.min(100, item.rate ?? 0))}%` }} />
-                  </div>
-                )}
-              </article>
-            ))}
-          </section>
-          <div className="portrait-visual-grid">
-            <Panel
-              title="团队数据覆盖"
-              description="先确认画像覆盖了多少真实工作，再解读表现；未归属成果单独披露。"
-              className="portrait-visual-panel coverage-panel"
-            >
-              <TeamCoverageVisual
-                members={data.metrics.member_count}
-                covered={data.metrics.data_member_count}
-                deliveries={data.metrics.delivery}
-                unassigned={data.metrics.unassigned_delivery}
-              />
-            </Panel>
-            <Panel
-              title="六维表现，一期看清"
-              description="条形表示本期实际值，刻度标记上期位置；不同单位分别比较，不合成总分。"
-              className="portrait-visual-panel dimension-panel"
-            >
-              <DimensionCompareChart
-                dimensions={data.dimensions.map((metric) => ({
-                  key: metric.key,
-                  label: metric.label,
-                  value: metric.value ?? null,
-                  previousValue: metric.previous_value ?? null,
-                  unit: metric.unit,
-                  target: typeof objectValue(data.job_targets)[metric.key] === "number" ? Number(objectValue(data.job_targets)[metric.key]) : undefined,
-                }))}
-              />
-            </Panel>
+          <TeamSummary data={data} />
+          <div className="report-charts">
+            <DimensionCompareChart
+              dimensions={data.dimensions}
+              targets={objectValue(data.job_targets)}
+            />
+            <TeamCoverageVisual data={data} />
           </div>
           <ManagementFocusPanel
             focus={data.management}
@@ -2182,8 +2051,9 @@ function TeamPortraitPage({ me }: Props) {
             onEvidence={setEvidence}
           />
           <Panel
+            id="portrait-members"
             title="成员画像"
-            description={`共 ${data.total} 名成员，当前页显示 ${visibleMembers.length} 名；选择姓名进入个人页，返回保留筛选。`}
+            description={`共 ${data.total} 名成员，当前页显示 ${visibleMembers.length} 名。`}
             className="portrait-members-panel"
           >
             <fieldset className="portrait-member-view-filter">

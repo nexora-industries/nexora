@@ -56,6 +56,7 @@ import {
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AgentWorkspaceLayout } from "../app/agent-workspace-layout";
 import type { nav } from "../app/nav";
+import { AgentPicker, useAvailableBindings } from "../components/agent-picker";
 import { Feedback } from "../components/common";
 import { useConfirm } from "../components/dialog-provider";
 import { Button } from "../components/ui/button";
@@ -1851,7 +1852,8 @@ export function AgentSessionPanel({
   const [sessionId, setSessionId] = useState<string | undefined>(initialSessionId);
   const [runs, setRuns] = useState<Record<string, Run>>(() => readTerminalRuns(workspaceId));
   const [composerDrafts, setComposerDrafts] = useState<Record<string, string>>({});
-  const [draftModelId, setDraftModelId] = useState("");
+  const bindingOptions = useAvailableBindings("chat");
+  const [draftBindingId, setDraftBindingId] = useState("");
   const [draftCreatedId, setDraftCreatedId] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<ApiFailure | null>(null);
@@ -1918,16 +1920,14 @@ export function AgentSessionPanel({
   const composerKey = sessionId ?? "__new";
   const attachments = useComposerAttachments(composerKey);
   const composer = composerDrafts[composerKey] ?? "";
-  const modelValue = sessionId ? (session?.model_id ?? "") : draftModelId || models[0]?.id || "";
-  const canSend = canWrite && !noModels && !sending && (!!composer.trim() || attachments.files.length > 0);
-  const sendDisabled = !canSend || (sessionId ? !session || loading : !modelValue);
-  const currentModelMissing =
-    !!sessionId &&
-    !!session?.model_id &&
-    models.length > 0 &&
-    !models.some((model) => model.id === session.model_id);
-  const modelDisabled =
-    !canWrite || optionsQuery.isPending || models.length === 0 || (!!sessionId && (!session || !!activeRun));
+  const chatBindingValue =
+    draftBindingId ||
+    bindingOptions.options.find((option) => option.binding.runnable)?.binding.id ||
+    "";
+  const hasChatBinding = bindingOptions.options.some((option) => option.binding.runnable);
+  const canSend =
+    canWrite && hasChatBinding && !sending && (!!composer.trim() || attachments.files.length > 0);
+  const sendDisabled = !canSend || (sessionId ? !session || loading : !chatBindingValue);
 
   function handleRun(run: Run) {
     setRuns((prev) => {
@@ -1949,7 +1949,7 @@ export function AgentSessionPanel({
     if (!canWrite) return;
     setSessionId(undefined);
     setDraftCreatedId(null);
-    setDraftModelId(models[0]?.id ?? "");
+    setDraftBindingId("");
     setSendError(null);
     setCancelError(null);
     setModelError(null);
@@ -1959,28 +1959,10 @@ export function AgentSessionPanel({
     composerRef.current?.focus();
   }
 
-  async function changeSessionModel(value: string) {
-    if (!sessionId) {
-      setDraftModelId(value);
-      return;
-    }
-    if (!canWrite || !value || !session) return;
-    setModelError(null);
-    try {
-      await requestJSON(`/agent-workspaces/${enc(workspaceId)}/sessions/${enc(sessionId)}`, {
-        method: "PATCH",
-        body: JSON.stringify({ model_id: value }),
-      });
-      stream.resync();
-    } catch (failure) {
-      setModelError(asFailure(failure));
-    }
-  }
-
   async function submitMessage(delivery: "auto" | "steer" = "auto") {
     const content = composer.trim();
     if ((!content && attachments.files.length === 0) || sending || !canWrite) return;
-    if (noModels || (!sessionId && !modelValue)) return;
+    if (!hasChatBinding || (!sessionId && !chatBindingValue)) return;
     setSending(true);
     setSendError(null);
     const clientId = newClientId();
@@ -1989,7 +1971,7 @@ export function AgentSessionPanel({
       if (!sid) {
         const created = await requestJSON<{ id: string }>(
           `/agent-workspaces/${enc(workspaceId)}/sessions`,
-          { method: "POST", body: JSON.stringify({ model_id: modelValue || null }) },
+          { method: "POST", body: JSON.stringify({ binding_id: chatBindingValue }) },
         );
         sid = created.id;
         setDraftCreatedId(sid);
@@ -2271,33 +2253,18 @@ export function AgentSessionPanel({
               >
                 {canWrite ? "完全访问" : "只读访问"}
               </span>
-              <label className="aw-model">
-                <select
-                  aria-label="模型"
-                  value={modelValue}
-                  disabled={modelDisabled}
-                  onChange={(event) => void changeSessionModel(event.target.value)}
-                >
-                  {models.length === 0 ? (
-                    <option value={modelValue}>
-                      {optionsQuery.isPending ? "加载模型…" : "无可用模型"}
-                    </option>
-                  ) : (
-                    <>
-                      {!modelValue ? <option value="">默认模型</option> : null}
-                      {currentModelMissing ? (
-                        <option value={modelValue}>{session?.model_name ?? "当前模型"}</option>
-                      ) : null}
-                      {models.map((model) => (
-                        <option key={model.id} value={model.id}>
-                          {model.name}
-                          {model.provider_name ? ` · ${model.provider_name}` : ""}
-                        </option>
-                      ))}
-                    </>
-                  )}
-                </select>
-              </label>
+                            <span className="aw-model">
+                {sessionId ? (
+                  <span title="模型由智能体版本固定">{session?.model_name ?? "—"}</span>
+                ) : (
+                  <AgentPicker
+                    options={bindingOptions.options}
+                    value={chatBindingValue}
+                    onChange={setDraftBindingId}
+                    disabled={!canWrite}
+                  />
+                )}
+              </span>
               <ComposerActionButton
                 activeRun={activeRun}
                 resumableRun={resumableRun}
@@ -4169,7 +4136,8 @@ function AgentWorkspaceView({
   const [membersOpen, setMembersOpen] = useState(false);
   const [copyState, setCopyState] = useState<"idle" | "ok" | "fail">("idle");
   const [composerDrafts, setComposerDrafts] = useState<Record<string, string>>({});
-  const [draftModelId, setDraftModelId] = useState("");
+  const bindingOptions = useAvailableBindings("chat");
+  const [draftBindingId, setDraftBindingId] = useState("");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<ApiFailure | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
@@ -4278,8 +4246,15 @@ function AgentWorkspaceView({
   const scrollSignal = `${sessionId ?? "new"}:${displayedMessages.length}:${
     lastDisplayedMessage?.content.length ?? 0
   }`;
-  const canSend = canWrite && !noModels && !sending && (!!composer.trim() || attachments.files.length > 0);
-  const sendDisabled = !canSend || (sessionId ? !activeSession || visibleLoading : !draftModelId);
+  const chatBindingValue =
+    draftBindingId ||
+    bindingOptions.options.find((option) => option.binding.runnable)?.binding.id ||
+    "";
+  const hasChatBinding = bindingOptions.options.some((option) => option.binding.runnable);
+
+  const canSend =
+    canWrite && hasChatBinding && !sending && (!!composer.trim() || attachments.files.length > 0);
+  const sendDisabled = !canSend || (sessionId ? !activeSession || visibleLoading : !chatBindingValue);
   // 任务面板跟随当前运行；运行结束后保留最近一次运行的任务供回看。
   const tasksRunId = activeRun?.id ?? (streamAligned ? runOverride?.id : null) ?? null;
 
@@ -4381,25 +4356,10 @@ function AgentWorkspaceView({
     window.setTimeout(() => setCopyState("idle"), 1800);
   }
 
-  async function changeSessionModel(modelId: string) {
-    if (!sessionId || !canWrite || !modelId || !activeSession) return;
-    setModelError(null);
-    try {
-      await requestJSON(`/agent-workspaces/${enc(workspaceId)}/sessions/${enc(sessionId)}`, {
-        method: "PATCH",
-        body: JSON.stringify({ model_id: modelId }),
-      });
-      stream.resync();
-      void queryClient.invalidateQueries({ queryKey: ["agent-workspace-sessions", workspaceId] });
-    } catch (failure) {
-      setModelError(asFailure(failure));
-    }
-  }
-
   async function submitMessage(delivery: "auto" | "steer" = "auto") {
     const content = composer.trim();
     if ((!content && attachments.files.length === 0) || sending || !canWrite) return;
-    if (noModels || (!sessionId && !draftModelId)) return;
+    if (!hasChatBinding || (!sessionId && !chatBindingValue)) return;
     setSending(true);
     setSendError(null);
     const clientId = newClientId();
@@ -4411,7 +4371,7 @@ function AgentWorkspaceView({
           {
             method: "POST",
             // 不传标题，让服务端在首条消息后按内容自动命名（初始为「新会话」）。
-            body: JSON.stringify({ model_id: draftModelId || null }),
+            body: JSON.stringify({ binding_id: chatBindingValue }),
           },
         );
         sid = created.id;
@@ -4605,11 +4565,6 @@ function AgentWorkspaceView({
   }, [runs, workspaceId]);
 
   useEffect(() => {
-    if (sessionId) return;
-    if (!draftModelId && models.length > 0) setDraftModelId(models[0].id);
-  }, [draftModelId, models, sessionId]);
-
-  useEffect(() => {
     if (!cancellingId) return;
     if (!activeRun || activeRun.id !== cancellingId) setCancellingId(null);
   }, [activeRun, cancellingId]);
@@ -4723,18 +4678,6 @@ function AgentWorkspaceView({
       </div>
     );
   }
-
-  const modelValue = sessionId ? (activeSession?.model_id ?? "") : draftModelId;
-  const currentModelMissing =
-    !!sessionId &&
-    !!activeSession?.model_id &&
-    models.length > 0 &&
-    !models.some((model) => model.id === activeSession.model_id);
-  const modelDisabled =
-    !canWrite ||
-    optionsQuery.isPending ||
-    models.length === 0 ||
-    (!!sessionId && (!activeSession || !!activeRun));
 
   return shell(
     <div
@@ -4980,42 +4923,18 @@ function AgentWorkspaceView({
                 >
                   {canWrite ? "完全访问" : "只读访问"}
                 </span>
-                <label className="aw-model">
-                  <select
-                    aria-label="模型"
-                    value={modelValue}
-                    disabled={modelDisabled}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      if (!sessionId) {
-                        setDraftModelId(value);
-                        return;
-                      }
-                      void changeSessionModel(value);
-                    }}
-                  >
-                    {models.length === 0 ? (
-                      <option value={modelValue}>
-                        {optionsQuery.isPending ? "加载模型…" : "无可用模型"}
-                      </option>
-                    ) : (
-                      <>
-                        {!modelValue ? <option value="">默认模型</option> : null}
-                        {currentModelMissing ? (
-                          <option value={modelValue}>
-                            {activeSession?.model_name ?? "当前模型"}
-                          </option>
-                        ) : null}
-                        {models.map((model) => (
-                          <option key={model.id} value={model.id}>
-                            {model.name}
-                            {model.provider_name ? ` · ${model.provider_name}` : ""}
-                          </option>
-                        ))}
-                      </>
-                    )}
-                  </select>
-                </label>
+                                <span className="aw-model">
+                  {sessionId ? (
+                    <span title="模型由智能体版本固定">{activeSession?.model_name ?? "—"}</span>
+                  ) : (
+                    <AgentPicker
+                      options={bindingOptions.options}
+                      value={chatBindingValue}
+                      onChange={setDraftBindingId}
+                      disabled={!canWrite}
+                    />
+                  )}
+                </span>
                 <ComposerActionButton
                   activeRun={activeRun}
                   resumableRun={resumableRun}

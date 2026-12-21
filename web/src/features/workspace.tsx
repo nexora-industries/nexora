@@ -1,18 +1,22 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  ArrowUpDown,
   Bot,
+  ChevronDown,
   ChevronRight,
   Copy,
   Download,
   File,
-  FileImage,
-  FileText,
+  FilePlus2,
   Folder,
   FolderOpen,
   FolderPlus,
   HardDrive,
   History,
+  Layers,
+  LayoutGrid,
+  List,
   Lock,
   Paperclip,
   Pencil,
@@ -21,6 +25,7 @@ import {
   Search,
   Trash2,
   Upload,
+  UserRound,
   Users,
   X,
 } from "lucide-react";
@@ -149,15 +154,28 @@ function folderOptions(root: RootInfo | undefined, rootId: string, tree: TreeFol
   ];
 }
 
-function FileIcon({ entry }: { entry: Entry }) {
-  if (entry.kind === "folder") return <Folder size={18} />;
-  if (entry.content_type.startsWith("image/")) {
-    return <FileImage size={18} />;
+function FileArtwork({ entry }: { entry: Entry }) {
+  if (entry.kind === "folder") {
+    return (
+      <span className="wm-art wm-folder-art" aria-hidden="true">
+        <span className="wm-folder-back" />
+      </span>
+    );
   }
-  if (entry.content_type.startsWith("text/") || entry.content_type === "application/json") {
-    return <FileText size={18} />;
-  }
-  return <File size={18} />;
+  const extension = entry.name.match(/\.([a-z0-9]{1,5})$/i)?.[1].toUpperCase();
+  const label = extension ?? (entry.content_type.startsWith("text/") ? "TXT" : "FILE");
+  const tone = entry.content_type.startsWith("image/")
+    ? "image"
+    : ["JSON", "CSV", "XLS", "XLSX", "YML", "YAML"].includes(label)
+      ? "data"
+      : ["PDF", "PPT", "PPTX"].includes(label)
+        ? "print"
+        : "document";
+  return (
+    <span className={`wm-art wm-${tone}-art`} aria-hidden="true">
+      <span className="wm-paper" data-extension={label} />
+    </span>
+  );
 }
 
 function errorDetail(error: unknown) {
@@ -187,6 +205,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
   const [restoreItem, setRestoreItem] = useState<Models["WorkspaceTrashItem"] | null>(null);
   const [uploads, setUploads] = useState<UploadTask[]>([]);
   const [conflict, setConflict] = useState<UploadConflict | null>(null);
+  const [view, setView] = useState<"grid" | "list">("grid");
   const [treeOpen, setTreeOpen] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const uploadSeq = useRef(0);
@@ -230,6 +249,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
   const currentParent = parentId ?? selectedRoot ?? undefined;
   const rootInfo = roots.find((root) => root.id === selectedRoot) ?? undefined;
   const canWrite = Boolean(rootInfo && rootInfo.access !== "read" && !rootInfo.archived);
+  const canDrop = canWrite && mode === "files" && !selectedFile;
   const canManage = Boolean(rootInfo && rootInfo.access === "manage" && !rootInfo.archived);
   const myRootLabel = rootInfo?.owner_kind === "agent" ? rootInfo.owner_name : "我的文件";
 
@@ -287,8 +307,10 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
     }
   }
 
-  function enterFolder(entry: Entry) {
-    setParentId(entry.id);
+  function enterFolder(id: string) {
+    setParentId(id);
+    setMode("files");
+    setTreeOpen(false);
     setSelectedFile(null);
     setSelectedIds([]);
     setSearch("");
@@ -296,12 +318,14 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
   }
 
   function goRoot() {
-    if (!selectedRoot) return;
-    setParentId(selectedRoot);
+    if (selectedRoot) enterFolder(selectedRoot);
+  }
+
+  function showTrash() {
+    setMode("trash");
     setSelectedFile(null);
     setSelectedIds([]);
-    setSearch("");
-    setMode("files");
+    setTreeOpen(false);
     setError(null);
   }
 
@@ -391,7 +415,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
   function onDrop(event: DragEvent<HTMLElement>) {
     event.preventDefault();
     setDragActive(false);
-    if (canWrite && event.dataTransfer.files.length) void handleUploadFiles(event.dataTransfer.files);
+    if (canDrop && event.dataTransfer.files.length) void handleUploadFiles(event.dataTransfer.files);
   }
 
   async function trashSelected() {
@@ -505,22 +529,37 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
   const myRootId = overview.data.my_root_id;
   const folders = tree.data ?? [];
   const entries = search.trim() ? (searchResults.data ?? []) : (listing.data?.entries ?? []);
+  const folderCount = entries.filter((entry) => entry.kind === "folder").length;
   const loadingEntries = search.trim() ? searchResults.isPending : listing.isPending;
   const folderList = folderOptions(rootInfo, selectedRoot ?? "", folders);
   const selectedRootInfo = rootInfo;
   const used = selectedRootInfo?.capacity.used_bytes ?? 0;
   const quota = selectedRootInfo?.capacity.quota_bytes ?? 0;
-  const percent = quota > 0 ? Math.min(100, Math.round((used / quota) * 100)) : 0;
+  const percent = quota > 0 ? Math.min(100, Math.floor((used / quota) * 100)) : 0;
   const crumbs = listing.data?.breadcrumbs ?? [];
   const searching = Boolean(search.trim());
+  const selectAll = (
+    <input
+      type="checkbox"
+      aria-label="全选当前列表"
+      checked={entries.length > 0 && entries.every((entry) => selectedIds.includes(entry.id))}
+      ref={(input) => {
+        if (input) input.indeterminate = selectedIds.length > 0 && !input.checked;
+      }}
+      onChange={(event) => setSelectedIds(event.target.checked ? entries.map((entry) => entry.id) : [])}
+    />
+  );
 
   return (
     <section className="wm-page">
       <header className="wm-head">
         {roots.length > 0 && (
           <label className="wm-root-select">
-            <FolderOpen size={17} aria-hidden="true" />
-            <span className="sr-only">切换工作空间</span>
+            <span className="wm-space-mark">
+              <Layers size={23} />
+            </span>
+            <span className="truncate">{rootInfo?.is_mine ? "我的工作空间" : rootInfo?.owner_name}</span>
+            <ChevronDown size={17} />
             <select
               aria-label="切换工作空间"
               value={selectedRoot ?? ""}
@@ -539,13 +578,14 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
             </select>
           </label>
         )}
+        {rootInfo && rootInfo.owner_kind !== "agent" && (
+          <span className="wm-access">{accessLabel[rootInfo.access] ?? rootInfo.access}</span>
+        )}
         <div className="wm-head-actions">
           {myRootId ? (
             <Button
               variant="outline"
-              onClick={() =>
-                navigate(`/agent-workspaces?workspace=${encodeURIComponent(myRootId)}`)
-              }
+              onClick={() => navigate(`/agent-workspaces?workspace=${encodeURIComponent(myRootId)}`)}
               title="打开本项目的默认 Agent 工作空间"
             >
               <Bot size={16} />
@@ -554,20 +594,8 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
           ) : null}
           <Button variant="outline" onClick={() => setSharedOpen(true)}>
             <Users size={16} />
-            共用智能体 {overview.data.shared_agents.length}
+            共用智能体 <span>{overview.data.shared_agents.length}</span>
           </Button>
-          {selectedRootInfo && (
-            <div className="wm-capacity" title="容量包含历史版本与回收站">
-              <HardDrive size={15} />
-              <span>
-                {formatBytes(used)} / {formatBytes(quota)}
-              </span>
-              <span className="wm-capacity-track" aria-hidden="true">
-                <span style={{ width: `${percent}%` }} />
-              </span>
-              <span className="wm-capacity-percent">{percent}%</span>
-            </div>
-          )}
         </div>
       </header>
 
@@ -615,7 +643,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                 type="button"
                 className={mode === "files" ? "active" : ""}
                 aria-pressed={mode === "files"}
-                onClick={() => setMode("files")}
+                onClick={goRoot}
               >
                 文件
               </button>
@@ -623,7 +651,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                 type="button"
                 className={mode === "trash" ? "active" : ""}
                 aria-pressed={mode === "trash"}
-                onClick={() => setMode("trash")}
+                onClick={showTrash}
               >
                 回收站
               </button>
@@ -638,10 +666,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
               <div className="wm-tree-head">
                 <button
                   type="button"
-                  onClick={() => {
-                    goRoot();
-                    setTreeOpen(false);
-                  }}
+                  onClick={goRoot}
                   className={
                     mode === "files" && currentParent === selectedRoot
                       ? "wm-tree-root active"
@@ -654,43 +679,49 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                 <button
                   type="button"
                   className={mode === "trash" ? "wm-trash-link active" : "wm-trash-link"}
-                  onClick={() => {
-                    setMode("trash");
-                    setSelectedFile(null);
-                    setSelectedIds([]);
-                    setTreeOpen(false);
-                  }}
+                  onClick={showTrash}
                 >
                   <Trash2 size={14} /> 回收站
                 </button>
               </div>
-              <FolderTree
-                roots={folders}
-                parentId={selectedRoot}
-                currentFolder={currentParent}
-                onSelect={(id) => {
-                  setMode("files");
-                  setParentId(id);
-                  setSelectedFile(null);
-                  setSelectedIds([]);
-                  setSearch("");
-                  setTreeOpen(false);
-                }}
-                depth={0}
-              />
-              {folders.length === 0 && <p className="muted text-xs wm-tree-empty">暂无文件夹</p>}
+              <div className="wm-folders">
+                <h3>文件夹</h3>
+                <FolderTree
+                  key={selectedRoot}
+                  roots={folders}
+                  parentId={selectedRoot}
+                  currentFolder={mode === "files" ? currentParent : undefined}
+                  onSelect={enterFolder}
+                />
+                {folders.length === 0 && <p className="muted text-xs wm-tree-empty">暂无文件夹</p>}
+              </div>
+              {selectedRootInfo && (
+                <div className="wm-capacity" title="容量包含历史版本与回收站">
+                  <strong>
+                    <HardDrive size={16} /> 存储空间
+                    <span>{used > 0 && quota > 0 && percent === 0 ? "<1" : percent}%</span>
+                  </strong>
+                  <span className="wm-capacity-track" aria-hidden="true">
+                    <span style={{ width: `${percent}%`, minWidth: used ? 3 : 0 }} />
+                  </span>
+                  <span>
+                    {formatBytes(used)} / {formatBytes(quota)}
+                  </span>
+                </div>
+              )}
             </aside>
 
-            <main
-              className={dragActive && canWrite ? "wm-main wm-drag-active" : "wm-main"}
+            <section
+              aria-label="工作空间内容"
+              className={dragActive && canDrop ? "wm-main wm-drag-active" : "wm-main"}
               onDragEnter={(event) => {
-                if (canWrite) {
+                if (canDrop) {
                   event.preventDefault();
                   setDragActive(true);
                 }
               }}
               onDragOver={(event) => {
-                if (canWrite) event.preventDefault();
+                if (canDrop) event.preventDefault();
               }}
               onDragLeave={(event) => {
                 if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
@@ -699,7 +730,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
               }}
               onDrop={onDrop}
             >
-              {dragActive && canWrite && (
+              {dragActive && canDrop && (
                 <output className="wm-drop-hint">
                   <Upload size={22} />
                   释放以上传到当前目录
@@ -738,30 +769,20 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                 />
               ) : (
                 <>
-                  <nav className="wm-crumbs" aria-label="当前位置">
-                    <button type="button" onClick={goRoot}>
-                      {myRootLabel}
-                    </button>
-                    {crumbs.map((crumb) => (
-                      <span key={crumb.id} className="wm-crumb">
-                        <ChevronRight size={14} />
-                        <button type="button" onClick={() => setParentId(crumb.id)}>
-                          {crumb.name}
-                        </button>
-                      </span>
-                    ))}
-                  </nav>
                   <div className="wm-toolbar">
-                    <div className="inputIcon wm-search">
-                      <Search size={16} />
-                      <input
-                        type="search"
-                        aria-label="搜索文件名"
-                        placeholder="搜索文件名"
-                        value={search}
-                        onChange={(event) => setSearch(event.target.value)}
-                      />
-                    </div>
+                    <nav className="wm-crumbs" aria-label="当前位置">
+                      <button type="button" onClick={goRoot}>
+                        {myRootLabel}
+                      </button>
+                      {crumbs.map((crumb) => (
+                        <span key={crumb.id} className="wm-crumb">
+                          <ChevronRight size={14} />
+                          <button type="button" onClick={() => enterFolder(crumb.id)}>
+                            {crumb.name}
+                          </button>
+                        </span>
+                      ))}
+                    </nav>
                     {canWrite && (
                       <div className="wm-create-actions">
                         <Button
@@ -782,7 +803,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                             setNewTextOpen(true);
                           }}
                         >
-                          <Plus size={15} /> 新建文本
+                          <FilePlus2 size={15} /> 新建文本
                         </Button>
                         <Button disabled={busy !== null} onClick={() => fileInput.current?.click()}>
                           <Upload size={15} /> 上传文件
@@ -797,28 +818,74 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                       aria-label="选择上传文件"
                       onChange={onFileInput}
                     />
-                    <select
-                      aria-label="排序方式"
-                      value={`${sort}:${order}`}
-                      onChange={(event) => {
-                        const [nextSort, nextOrder] = event.target.value.split(":");
-                        setSort(nextSort);
-                        setOrder(nextOrder);
-                      }}
-                    >
-                      <option value="name:asc">名称 A→Z</option>
-                      <option value="name:desc">名称 Z→A</option>
-                      <option value="size:asc">大小从小到大</option>
-                      <option value="size:desc">大小从大到小</option>
-                      <option value="updated_at:desc">最近修改优先</option>
-                      <option value="updated_at:asc">最早修改优先</option>
-                    </select>
                   </div>
-                  <div className="wm-list-status" aria-live="polite">
-                    <span>
-                      {loadingEntries ? "正在读取…" : searching ? `${entries.length} 个搜索结果` : `${entries.length} 个项目`}
+                  <div className="wm-filters">
+                    <div className="wm-search">
+                      <Search size={16} />
+                      <input
+                        type="search"
+                        aria-label="搜索文件名"
+                        placeholder="搜索文件名"
+                        value={search}
+                        onChange={(event) => {
+                          setSelectedIds([]);
+                          setSearch(event.target.value);
+                        }}
+                      />
+                    </div>
+                    <label className="wm-sort">
+                      <ArrowUpDown size={15} />
+                      <select
+                        disabled={searching}
+                        aria-label="排序方式"
+                        value={`${sort}:${order}`}
+                        onChange={(event) => {
+                          const [nextSort, nextOrder] = event.target.value.split(":");
+                          setSort(nextSort);
+                          setOrder(nextOrder);
+                        }}
+                      >
+                        <option value="name:asc">名称 A→Z</option>
+                        <option value="name:desc">名称 Z→A</option>
+                        <option value="size:asc">大小从小到大</option>
+                        <option value="size:desc">大小从大到小</option>
+                        <option value="updated_at:desc">最近修改优先</option>
+                        <option value="updated_at:asc">最早修改优先</option>
+                      </select>
+                    </label>
+                    <div className="wm-view">
+                      <button
+                        type="button"
+                        aria-label="图标视图"
+                        title="图标视图"
+                        aria-pressed={view === "grid"}
+                        onClick={() => setView("grid")}
+                      >
+                        <LayoutGrid size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="列表视图"
+                        title="列表视图"
+                        aria-pressed={view === "list"}
+                        onClick={() => setView("list")}
+                      >
+                        <List size={18} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="wm-list-status">
+                    {view === "grid" && entries.length > 0 && selectAll}
+                    <span aria-live="polite">
+                      {loadingEntries
+                        ? "正在读取…"
+                        : searching
+                          ? `${entries.length} 个搜索结果`
+                          : `${folderCount} 个文件夹 · ${entries.length - folderCount} 个文件`}
                     </span>
-                    <span>{searching ? "搜索当前目录及子目录" : canWrite ? "可将文件拖到这里上传" : "当前为只读视图"}</span>
+                    <span>
+                      {searching ? "搜索当前目录及子目录" : canWrite ? "拖放文件到此处上传" : "只读"}
+                    </span>
                   </div>
 
                   {selectedIds.length > 0 && (
@@ -865,13 +932,15 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                           <span className="muted text-xs">
                             {task.status === "uploading"
                               ? "上传中…"
-                              : task.message ?? (task.status === "done" ? "已上传" : "上传失败")}
+                              : (task.message ?? (task.status === "done" ? "已上传" : "上传失败"))}
                           </span>
                           {task.status === "failed" && currentParent !== undefined && (
                             <button
                               type="button"
                               className="wm-inline-link"
-                              onClick={() => void uploadOne(task.file, task.parentId, undefined, task.id)}
+                              onClick={() =>
+                                void uploadOne(task.file, task.parentId, undefined, task.id)
+                              }
                             >
                               重试
                             </button>
@@ -914,25 +983,11 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                       )}
                     </div>
                   ) : (
-                    <div className="wm-table-wrap">
+                    <div className="wm-table-wrap" data-view={view}>
                       <table className="wm-table wm-files-table">
                         <thead>
                           <tr>
-                            <th className="wm-checkbox-cell">
-                              <input
-                                type="checkbox"
-                                aria-label="全选当前列表"
-                                checked={
-                                  entries.length > 0 &&
-                                  entries.every((entry) => selectedIds.includes(entry.id))
-                                }
-                                onChange={(event) =>
-                                  setSelectedIds(
-                                    event.target.checked ? entries.map((entry) => entry.id) : [],
-                                  )
-                                }
-                              />
-                            </th>
+                            <th className="wm-checkbox-cell">{view === "list" && selectAll}</th>
                             <th>名称</th>
                             <th>大小</th>
                             <th>最后修改人</th>
@@ -946,7 +1001,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                               key={entry.id}
                               className={selectedIds.includes(entry.id) ? "selected" : ""}
                               onDoubleClick={() =>
-                                entry.kind === "folder" ? enterFolder(entry) : openFile(entry)
+                                entry.kind === "folder" ? enterFolder(entry.id) : openFile(entry)
                               }
                             >
                               <td className="wm-checkbox-cell">
@@ -961,27 +1016,28 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                                 <button
                                   type="button"
                                   className="wm-name"
+                                  title={entry.name}
                                   onClick={() =>
-                                    entry.kind === "folder" ? enterFolder(entry) : openFile(entry)
+                                    entry.kind === "folder" ? enterFolder(entry.id) : openFile(entry)
                                   }
                                 >
-                                  <span className={`wm-file-icon wm-kind-${entry.kind}`}>
-                                    <FileIcon entry={entry} />
-                                  </span>
+                                  <FileArtwork entry={entry} />
                                   <span className="truncate">{entry.name}</span>
                                 </button>
                                 {searching && <small className="muted block">{entry.path}</small>}
                               </td>
                               <td data-label="大小">
-                                {entry.kind === "folder" ? "—" : formatBytes(entry.size)}
+                                {entry.kind === "folder" ? "文件夹" : formatBytes(entry.size)}
                               </td>
-                              <td data-label="最后修改人">
-                                {entry.updated_by_name}
-                                {entry.updated_by_kind === "agent" && (
-                                  <span className="wm-agent-tag">
-                                    <Bot size={11} /> 智能体
-                                  </span>
-                                )}
+                              <td data-label="最后修改人" title={entry.updated_by_name}>
+                                <span className="wm-author">
+                                  {entry.updated_by_kind === "agent" ? (
+                                    <Bot size={15} aria-label="智能体" />
+                                  ) : (
+                                    <UserRound size={14} />
+                                  )}
+                                  <span className="truncate">{entry.updated_by_name}</span>
+                                </span>
                               </td>
                               <td data-label="修改时间">{formatTime(entry.updated_at)}</td>
                               <td className="wm-row-actions" data-label="操作">
@@ -1041,7 +1097,7 @@ export function WorkspacePage({ projectId }: { projectId: string }) {
                   )}
                 </>
               )}
-            </main>
+            </section>
           </div>
         </>
       ) : (
@@ -1174,39 +1230,81 @@ function FolderTree({
   parentId,
   currentFolder,
   onSelect,
-  depth,
 }: {
   roots: TreeFolder[];
   parentId: string;
   currentFolder?: string;
   onSelect: (id: string) => void;
-  depth: number;
 }) {
-  const children = roots.filter((folder) => folder.parent_id === parentId);
-  if (!children.length) return null;
-  return (
-    <ul className="wm-folder-tree" style={{ paddingLeft: depth ? 14 : 0 }}>
-      {children.map((folder) => (
-        <li key={folder.id}>
-          <button
-            type="button"
-            className={currentFolder === folder.id ? "active" : ""}
-            onClick={() => onSelect(folder.id)}
-            title={folder.path}
-          >
-            <Folder size={14} /> <span>{folder.name}</span>
-          </button>
-          <FolderTree
-            roots={roots}
-            parentId={folder.id}
-            currentFolder={currentFolder}
-            onSelect={onSelect}
-            depth={depth + 1}
-          />
-        </li>
-      ))}
-    </ul>
-  );
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const { children, parents } = useMemo(() => {
+    const parents = new Map<string, string>();
+    const groups = new Map<string, TreeFolder[]>();
+    for (const folder of roots) {
+      if (!folder.parent_id) continue;
+      parents.set(folder.id, folder.parent_id);
+      const siblings = groups.get(folder.parent_id) ?? [];
+      siblings.push(folder);
+      groups.set(folder.parent_id, siblings);
+    }
+    return { children: groups, parents };
+  }, [roots]);
+
+  useEffect(() => {
+    if (!currentFolder || currentFolder === parentId || !parents.size) return;
+    setExpanded((previous) => {
+      const next = new Set(previous);
+      let id: string | undefined = currentFolder;
+      while (id && id !== parentId) {
+        next.add(id);
+        id = parents.get(id);
+      }
+      return next;
+    });
+  }, [currentFolder, parentId, parents]);
+
+  function branch(id: string) {
+    return (
+      <ul className="wm-folder-tree">
+        {children.get(id)?.map((folder) => {
+          const open = expanded.has(folder.id);
+          const hasChildren = children.has(folder.id);
+          return (
+            <li key={folder.id}>
+              <div>
+                {hasChildren && (
+                  <button
+                    type="button"
+                    className="wm-expand"
+                    aria-label={`${open ? "收起" : "展开"} ${folder.name}`}
+                    aria-expanded={open}
+                    onClick={() => {
+                      const next = new Set(expanded);
+                      if (open) next.delete(folder.id);
+                      else next.add(folder.id);
+                      setExpanded(next);
+                    }}
+                  >
+                    {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={currentFolder === folder.id ? "active" : ""}
+                  onClick={() => onSelect(folder.id)}
+                  title={folder.path}
+                >
+                  <Folder size={15} /> <span>{folder.name}</span>
+                </button>
+              </div>
+              {hasChildren && open && branch(folder.id)}
+            </li>
+          );
+        })}
+      </ul>
+    );
+  }
+  return branch(parentId);
 }
 
 function TrashView({

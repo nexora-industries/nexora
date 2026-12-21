@@ -116,10 +116,10 @@ manager 侧工具经 `tool-calls` 网关执行，先查 Run 的 toolbox 与 loca
 
 - `echo`：协议/网关连通性测试
 - `read_record`：按 Run 所属项目读取记录（workspace_session 由工作空间根反查项目，workflow_task 由任务取项目）
-- `search_knowledge`：在发起人可读的 tenant/项目知识库中做内容搜索
+- 知识文件工具：`list_knowledge_bases`、`list_knowledge_documents`、跨文件 `grop_knowledge`、`download_knowledge_document`，以及按范围授权的 `create_knowledge_document`、`update_knowledge_document`；运行时仅能访问 Run 冻结的知识库范围
 - 流程与委托的 `complete_task`：服务端先核验 Git 成果，再提交或审批当前任务并推进流程
 
-新 Run（workspace_session 的项目/独立工作空间）的 toolbox 只包含 4 个容器内文件工具：3 个只读平台工具改由**管理程序自身的 `/mcp` 服务器**发现和调用。管理程序创建 RunSpec 时写入 `name:"nexora"` 的 Streamable HTTP 服务器（`url:"<manager>/mcp"`、`bearer_token_env_var:"NEXORA_MCP_TOKEN"`、`required:false`），并在领取 Run / 启动 attempt 时签发一个 `mcp_tokens.kind='runtime'` 的 per-attempt Token（身份固定为 Run 发起人、只允许当前只读 MCP 工具、按 Run 项目收窄、24h 兜底过期、不出现在用户 MCP Token 列表），通过 `docker exec -e NEXORA_MCP_TOKEN=...` 注入容器环境；明文不进入 RunSpec，token 在 Run 结束 / 被租约回收 / 新 attempt 领取时撤销。旧 RunSpec 里已经冻结的 `location:"manager"` 绑定仍由 `/tool-calls` 网关执行（迁移兼容）。管理程序不再提供文件工具执行路径。v1 暂未开放写入类平台工具；`read_record` 目前只做项目成员校验，未细化到视图级 ACL。
+新 Run（workspace_session 的项目/独立工作空间）的 toolbox 只包含 4 个容器内文件工具：平台只读工具改由**管理程序自身的 `/mcp` 服务器**发现和调用。管理程序创建 RunSpec 时写入 `name:"nexora"` 的 Streamable HTTP 服务器（`url:"<manager>/mcp"`、`bearer_token_env_var:"NEXORA_MCP_TOKEN"`、`required:false`），并在领取 Run / 启动 attempt 时签发一个 `mcp_tokens.kind='runtime'` 的 per-attempt Token（身份固定为 Run 发起人、只允许当前只读 MCP 工具、按 Run 项目收窄、24h 兜底过期、不出现在用户 MCP Token 列表），通过 `docker exec -e NEXORA_MCP_TOKEN=...` 注入容器环境；明文不进入 RunSpec，token 在 Run 结束 / 被租约回收 / 新 attempt 领取时撤销。旧 RunSpec 里已经冻结的 `location:"manager"` 绑定仍由 `/tool-calls` 网关执行（迁移兼容）。管理程序不再提供工作空间文件工具执行路径。普通记录与知识文档写工具按各自来源和资源范围开放；`read_record` 会复用项目与视图实时权限校验。
 
 部署注意：API 进程（创建 RunSpec 的地方）需要与 Worker 配置相同的 `NEXORA_AGENT_MANAGER_URL`，这样写进 RunSpec 的 `<manager>/mcp` 才是容器可达的地址；`deploy/compose.prod.yaml` 已为 api 服务注入同一变量（默认 `http://host.docker.internal:3000`）。
 

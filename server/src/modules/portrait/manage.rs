@@ -2,7 +2,6 @@
 use super::*;
 use chrono::Days;
 use serde_json::json;
-use std::time::Duration as StdDuration;
 
 #[derive(Serialize, ToSchema, FromRow)]
 pub(super) struct ScopeView {
@@ -881,21 +880,21 @@ pub(super) async fn apply_ai_diagnostics(a: &mut Auth, portrait: &mut PersonalPo
         portrait.ai_status = "insufficient_samples".into();
         return;
     }
-    let provider: Option<(String, String, String, String)> = sqlx::query_as(
-        "SELECT p.kind,p.base_url,p.api_key,m.identifier FROM models m JOIN providers p ON p.id=m.provider_id
+    let provider: Option<(String, String, String, String, Uuid)> = sqlx::query_as(
+        "SELECT p.kind,p.base_url,p.api_key,m.identifier,m.id FROM models m JOIN providers p ON p.id=m.provider_id
          WHERE m.active AND p.active ORDER BY p.created_at,m.created_at LIMIT 1",
     )
     .fetch_optional(&mut *a.tx)
     .await
     .unwrap_or(None);
-    let Some((kind, base_url, api_key, model)) = provider else {
+    let Some((kind, _base_url, _api_key, _model, model_id)) = provider else {
         return;
     };
     let prompt = json!({
         "period_days":portrait.period.days,"metrics":sanitized,
         "instruction":"仅依据这些脱敏指标整理优势、待核实事项和可执行建议。不得推断个人责任，不得创造数字。"
     });
-    let generated = if kind == "mock" {
+    let mock_reply = if kind == "mock" {
         let items: Vec<Value> = portrait.metrics.iter().filter(|metric| {
             !metric.disputed && metric.sample_count >= portrait.min_samples && metric.value.is_some()
         }).filter_map(|metric| {
@@ -908,64 +907,27 @@ pub(super) async fn apply_ai_diagnostics(a: &mut Auth, portrait: &mut PersonalPo
         }).take(3).collect();
         Some(json!({"suggestions":items}))
     } else {
-        let base = base_url.trim().trim_end_matches('/');
-        if base.is_empty() || !(base.starts_with("https://") || base.starts_with("http://")) {
-            return;
-        }
-        let url = if kind == "azure" {
-            base.to_owned()
-        } else {
-            format!("{base}/chat/completions")
-        };
-        let client = match reqwest::Client::builder()
-            .timeout(StdDuration::from_secs(8))
-            .build()
-        {
-            Ok(client) => client,
-            Err(_) => return,
-        };
-        let mut request = client.post(url).json(&json!({
-            "model":model,"temperature":0,"messages":[
-                {"role":"system","content":"只返回 JSON 对象 suggestions，最多 3 项。每项含 metric_key、title、summary、evidence_ids、baseline_value、suggested_target；正文不要包含证据 UUID。"},
-                {"role":"user","content":prompt.to_string()}
-            ]
-        }));
-        if !api_key.trim().is_empty() {
-            request = if kind == "azure" {
-                request.header("api-key", api_key)
-            } else {
-                request.bearer_auth(api_key)
-            };
-        }
-        let response = match request.send().await {
-            Ok(response) if response.status().is_success() => response,
-            _ => return,
-        };
-        let body: Value = match response.json().await {
-            Ok(body) => body,
-            Err(_) => return,
-        };
-        let content = body
-            .get("choices")
-            .and_then(Value::as_array)
-            .and_then(|items| items.first())
-            .and_then(|item| item.get("message"))
-            .and_then(|message| message.get("content"));
-        match content {
-            Some(Value::Object(_)) => content.cloned(),
-            Some(Value::String(content)) => {
-                let stripped = content
-                    .trim()
-                    .trim_start_matches("```json")
-                    .trim_start_matches("```")
-                    .trim_end_matches("```")
-                    .trim();
-                serde_json::from_str(stripped).ok()
-            }
-            _ => None,
-        }
+        None
     };
-    let Some(generated) = generated else {
+    let reference = format!(
+        "portrait:{}:{}:{}",
+        portrait.member.id, portrait.period.from, portrait.period.to
+    );
+    let inferred = super::model_gateway::infer_business_model(
+        &mut a.tx,
+        super::model_gateway::BusinessCall {
+            module: "portrait",
+            reference: &reference,
+            model_id,
+            system_prompt: "只返回 JSON 对象 suggestions，最多 3 项。每项含 metric_key、title、summary、evidence_ids、baseline_value、suggested_target；正文不要包含证据 UUID。",
+            user_prompt: &prompt.to_string(),
+            mock_reply,
+            timeout_secs: 8,
+        },
+    )
+    .await
+    .unwrap_or(None);
+    let Some(generated) = inferred.and_then(|inference| inference.json()) else {
         return;
     };
     let items = validated_ai_items(generated, portrait, &evidence);

@@ -1,23 +1,26 @@
 #!/bin/sh
 # Backup and restore drill covering the database and all Git-managed storage.
 # It creates a fresh backup, restores the database into a temporary database,
-# extracts Git storage, compares database row fingerprints and verifies refs,
-# LFS objects, HTML versions, artifacts, release assets, package files and
-# export archives.
+# extracts file storage, compares database row fingerprints and verifies refs,
+# LFS objects, HTML and knowledge Markdown versions, artifacts, release assets,
+# package files and export archives.
 set -eu
 cd "$(dirname "$0")/.."
 compose() { docker compose -f server/compose.yaml "$@"; }
-usage() { echo "Usage: $0 [source-database] [source-git-root]"; }
+usage() { echo "Usage: $0 [source-database] [source-git-root] [source-knowledge-root]"; }
 case "${1:-}" in
   --help|-h) usage; exit 0 ;;
 esac
 source_db=${1:-nexora_dev}
 source_git=${2:-server/data/dev-git/$source_db}
+source_knowledge=${3:-server/data/knowledge/$source_db}
 case "$source_db" in
   ''|*[!a-zA-Z0-9_]*) echo "Invalid source database name" >&2; exit 2 ;;
 esac
 [ -d "$source_git" ] || { echo "Git storage directory not found: $source_git" >&2; exit 1; }
+[ -d "$source_knowledge" ] || { echo "Knowledge storage directory not found: $source_knowledge" >&2; exit 1; }
 source_git_abs=$(cd "$source_git" && pwd)
+source_knowledge_abs=$(cd "$source_knowledge" && pwd)
 restore_db="nexora_code_restore_$$"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/nexora-code-restore.XXXXXX")
 cleanup() {
@@ -26,7 +29,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 compose up -d --wait db >/dev/null
-ops/code-backup.sh "$source_db" "$source_git_abs" "$tmp/backup.tar.gz" >/dev/null
+ops/code-backup.sh "$source_db" "$source_git_abs" "$tmp/backup.tar.gz" "$source_knowledge_abs" >/dev/null
 mkdir -p "$tmp/restore"
 tar -xzf "$tmp/backup.tar.gz" -C "$tmp/restore"
 compose exec -T db createdb -U postgres "$restore_db"
@@ -122,6 +125,17 @@ while IFS='|' read -r path size expected_sha; do
 done <<EOF
 $(compose exec -T db psql -U postgres -d "$restore_db" -At -F '|' -c "SELECT storage_key,size,sha256 FROM workspace_versions WHERE storage_key IS NOT NULL ORDER BY id")
 EOF
+while IFS='|' read -r path size expected_sha; do
+  [ -n "$path" ] || continue
+  check_file "$tmp/restore/$path" "$size"
+  actual_sha=$(sha256sum "$tmp/restore/$path" | awk '{print $1}')
+  [ "$actual_sha" = "$expected_sha" ] || {
+    echo "Knowledge Markdown SHA-256 mismatch for $path (db=$expected_sha file=$actual_sha)" >&2
+    exit 1
+  }
+done <<EOF
+$(compose exec -T db psql -U postgres -d "$restore_db" -At -F '|' -c "SELECT storage_key,size,sha256 FROM document_versions ORDER BY id")
+EOF
 while IFS='|' read -r tenant repo oid size; do
   [ -n "$tenant" ] || continue
   prefix=$(printf '%s' "$oid" | cut -c1-2)
@@ -166,7 +180,8 @@ counts=$(compose exec -T db psql -U postgres -d "$restore_db" -Atc "
          ',package_versions='||(SELECT count(*) FROM package_versions)||
          ',exports='||(SELECT count(*) FROM repository_exports)||
          ',record_html_versions='||(SELECT count(*) FROM record_html_document_versions)||
-         ',workspace_html_versions='||(SELECT count(*) FROM workspace_versions WHERE storage_key IS NOT NULL)")
-echo "Code backup/restore drill passed for database=$source_db and git_root=$source_git_abs"
+         ',workspace_html_versions='||(SELECT count(*) FROM workspace_versions WHERE storage_key IS NOT NULL)||
+         ',knowledge_versions='||(SELECT count(*) FROM document_versions)")
+echo "Code backup/restore drill passed for database=$source_db, git_root=$source_git_abs and knowledge_root=$source_knowledge_abs"
 echo "Database content, $checked Git repositories and storage files verified"
 echo "$counts"

@@ -58,8 +58,8 @@ async fn binding(
     let sql = format!(
         "SELECT b.session_id,b.project_id,b.record_id,b.field_key,b.workspace_root_id,
            b.file_path,b.base_revision,b.last_saved_revision,b.last_saved_content_hash
-         FROM agent_runtime_runs r
-         JOIN agent_runtime_threads th ON th.id=r.thread_id
+         FROM agent_runs r
+         JOIN agent_threads th ON th.id=r.thread_id
          JOIN record_html_edit_sessions b ON b.session_id=th.origin_id
          JOIN agent_workspace_sessions s ON s.id=b.session_id
          JOIN agent_workspaces w ON w.id=s.workspace_id

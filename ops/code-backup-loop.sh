@@ -1,5 +1,5 @@
 #!/bin/sh
-# Periodic database + Git storage backup loop for the production Compose stack.
+# Periodic database + Git and knowledge file backup for production Compose.
 # Runs inside the backup service; configure retention and optional offsite mount.
 set -eu
 
@@ -7,6 +7,7 @@ interval=${NEXORA_BACKUP_INTERVAL_SECONDS:-86400}
 retention=${NEXORA_BACKUP_RETENTION_DAYS:-14}
 backup_dir=${NEXORA_BACKUP_DIR:-/backups}
 git_root=${NEXORA_BACKUP_GIT_ROOT:-/data/nexora-git}
+knowledge_root=${NEXORA_BACKUP_KNOWLEDGE_ROOT:-/data/nexora-knowledge}
 database=${PGDATABASE:-nexora}
 offsite=${NEXORA_BACKUP_OFFSITE_DIR:-}
 once=${NEXORA_BACKUP_ONCE:-0}
@@ -61,6 +62,7 @@ acquire_backup_lock() {
 case "$interval" in ''|*[!0-9]*) echo "NEXORA_BACKUP_INTERVAL_SECONDS must be an integer" >&2; exit 2 ;; esac
 case "$retention" in ''|*[!0-9]*) echo "NEXORA_BACKUP_RETENTION_DAYS must be an integer" >&2; exit 2 ;; esac
 [ -d "$git_root" ] || { echo "Git storage directory not found: $git_root" >&2; exit 1; }
+[ -d "$knowledge_root" ] || { echo "Knowledge storage directory not found: $knowledge_root" >&2; exit 1; }
 mkdir -p "$backup_dir"
 
 backup_once() {
@@ -74,19 +76,22 @@ backup_once() {
   test -s "$tmp/database.dump" || { echo "Database dump is empty" >&2; exit 1; }
   repositories=$(psql -d "$database" -Atc "SELECT count(*) FROM repositories")
   lfs_objects=$(psql -d "$database" -Atc "SELECT count(*) FROM lfs_objects")
+  knowledge_versions=$(psql -d "$database" -Atc "SELECT count(*) FROM document_versions")
   {
     echo "format=nexora-code-backup/1"
     echo "created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "database=$database"
     echo "git_root=$git_root"
+    echo "knowledge_root=$knowledge_root"
     echo "repositories=$repositories"
     echo "lfs_objects=$lfs_objects"
+    echo "knowledge_versions=$knowledge_versions"
     echo "database_dump=database.dump"
-    echo "layout=git-root-contents-at-archive-root"
+    echo "layout=git-and-knowledge-root-contents-at-archive-root"
     echo "consistency=advisory-write-window-and-git-ref-verification"
     echo "warning=archive contains deployment and encryption keys; protect this file"
   } > "$tmp/manifest.txt"
-  tar -czf "$target" -C "$tmp" database.dump manifest.txt -C "$git_root" .
+  tar -czf "$target" -C "$tmp" database.dump manifest.txt -C "$git_root" . -C "$knowledge_root" .
   git_ref_fingerprint > "$tmp/git-refs-after"
   if ! cmp -s "$tmp/git-refs-before" "$tmp/git-refs-after"; then
     rm -f "$target"
@@ -95,7 +100,7 @@ backup_once() {
   fi
   release_backup_lock
   chmod 600 "$target"
-  echo "Backup written to $target (repositories=$repositories lfs_objects=$lfs_objects)"
+  echo "Backup written to $target (repositories=$repositories lfs_objects=$lfs_objects knowledge_versions=$knowledge_versions)"
   if [ -n "$offsite" ]; then
     mkdir -p "$offsite"
     cp -p "$target" "$offsite/"

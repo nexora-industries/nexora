@@ -3,6 +3,7 @@ import {
   Archive,
   ArrowLeft,
   BarChart3,
+  Bot,
   ChartGantt,
   ClipboardCheck,
   FolderOpen,
@@ -18,6 +19,7 @@ import { ProjectWorkspace } from "../features/project-page";
 import { DeliveriesPage } from "../features/deliveries";
 import { ProjectPlanPage } from "../features/project-plan";
 import { ProjectCostPage } from "../features/cost";
+import { ProjectAgentsPage } from "../features/project-agents";
 import { ProjectSettingsPage } from "../features/project-settings";
 import { WorkspacePage } from "../features/workspace";
 import { api } from "../lib/api";
@@ -108,6 +110,12 @@ function ProjectSidebar({
           </div>
         )}
         <div className="nav-item">
+          <NavLink to={`/projects/${projectId}/agents`} title="智能体" onClick={close}>
+            <Bot size={17} />
+            <span>智能体</span>
+          </NavLink>
+        </div>
+        <div className="nav-item">
           <NavLink to={`/projects/${projectId}/workspace`} title="工作空间" onClick={close}>
             <FolderOpen size={17} />
             <span>工作空间</span>
@@ -155,7 +163,7 @@ export function ProjectLayout({
   me: Props["me"];
   projectId: string;
   viewKey?: string;
-  section?: "overview" | "settings" | "workspace" | "plan" | "cost" | "deliveries";
+  section?: "overview" | "settings" | "workspace" | "plan" | "cost" | "deliveries" | "agents";
 }) {
   const project = useQuery({
     queryKey: ["project", projectId],
@@ -199,6 +207,12 @@ export function ProjectLayout({
             },
           ]
         : []),
+      {
+        key: "project-agents",
+        name: "智能体",
+        icon: Bot,
+        path: `/projects/${projectId}/agents`,
+      },
       {
         key: "project-settings",
         name: "设置",
@@ -252,12 +266,19 @@ export function ProjectLayout({
           projectId={projectId}
           canExport={me.permissions.includes("cost.export")}
         />
+      ) : section === "agents" ? (
+        <ProjectAgentsPage key={projectId} projectId={projectId} me={me} project={project.data} />
       ) : section === "settings" ? (
-        <ProjectSettingsPage projectId={projectId} />
+        <ProjectSettingsPage projectId={projectId} me={me} />
       ) : section === "workspace" ? (
         <WorkspacePage key={projectId} projectId={projectId} />
       ) : (
-        <ProjectWorkspace projectId={projectId} viewKey={viewKey} />
+        <ProjectWorkspace
+          key={`${projectId}/${viewKey}`}
+          projectId={projectId}
+          viewKey={viewKey}
+          tenant={me.tenant}
+        />
       )}
     </ShellFrame>
   );

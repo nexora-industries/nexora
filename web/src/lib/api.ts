@@ -21,7 +21,7 @@ export const api = createClient<paths>({
       message?: string;
       code?: string;
       field_errors?: { message?: string }[];
-      blockers?: { message?: string }[];
+      blockers?: (string | { message?: string })[];
       [key: string]: unknown;
     };
     const ref = res.status >= 500 ? ` · ${res.headers.get("x-request-id")}` : "";
@@ -34,7 +34,9 @@ export const api = createClient<paths>({
       if (reasons.length) message += `：${reasons.join("；")}`;
     }
     if (Array.isArray(error.blockers) && error.blockers.length) {
-      const reasons = error.blockers.map((item) => item.message).filter(Boolean);
+      const reasons = error.blockers
+        .map((item) => (typeof item === "string" ? item : item.message))
+        .filter(Boolean);
       if (reasons.length) message += `：${reasons.join("；")}`;
     }
     const failure = new Error(message + ref) as ApiFailure;

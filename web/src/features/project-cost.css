@@ -1,0 +1,618 @@
+/* Project analytics. Portfolio and embedded record views have their own layouts. */
+.project-cost {
+  container: project-cost / inline-size;
+  --cost-shadow: 0 2px 6px light-dark(#1c387105, #00000012);
+  --panel-gap: clamp(12px, 1.4cqw, 18px);
+  --gutter: clamp(14px, 1.8cqw, 24px);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--section-gap, 16px);
+  align-content: start;
+  padding: 0 0 24px;
+  color: var(--body);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.project-cost :is(.cost-tab-content, .pc-stack, .cost-analysis-grid, .cost-section) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: var(--panel-gap);
+}
+.project-cost :is(.cost-panel, .pc-controls, .cost-focus, .cost-kpi, .cost-mini-panel, .pc-coverage) {
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--cost-shadow);
+}
+.project-cost .cost-panel { padding: var(--gutter); }
+.project-cost :is(.cost-panel-head, .cost-section-head) {
+  gap: 10px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.project-cost :is(.cost-panel-head, .cost-section-head) h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  line-height: 1.5;
+  font-weight: 630;
+  overflow-wrap: anywhere;
+}
+.project-cost h3 > svg { color: var(--accent); flex: none; }
+.project-cost .cost-count {
+  background: var(--soft);
+  border-radius: 6px;
+  padding: 3px 8px;
+}
+.project-cost [data-slot="button"], .cost-dialog [data-slot="button"] {
+  gap: 6px;
+  min-height: 35px;
+  padding: 7px 12px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.project-cost .cost-empty, .pc-no-items {
+  background: color-mix(in srgb, var(--soft) 62%, var(--surface));
+  border: none;
+  border-radius: 10px;
+  padding: 22px 16px;
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
+  line-height: 1.7;
+}
+.project-cost .cost-empty .cost-text-link { margin-inline: 4px; }
+.project-cost :is(.cost-muted, .cost-panel-head p, .cost-section-head p) { line-height: 1.7; }
+.project-cost :is(.cost-panel-head > div, .cost-section-head > div, label, select, input) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Header and reporting period */
+.pc-heading, .pc-tabline, .pc-filters, .project-cost .cost-period-meta {
+  display: flex;
+  align-items: center;
+}
+.pc-heading { gap: 14px; flex-wrap: wrap; }
+.pc-heading h1 {
+  font-size: 24px;
+  line-height: 1.45;
+  font-weight: 660;
+  color: var(--ink);
+  letter-spacing: -.025em;
+}
+.pc-heading span { font-size: 12px; color: var(--muted); }
+.pc-tabline {
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+  padding: 0 var(--gutter);
+}
+.project-cost .cost-tabs {
+  display: flex;
+  gap: clamp(16px, 2.4cqw, 34px);
+  border: none;
+  padding: 0;
+  background: none;
+  flex-wrap: nowrap;
+}
+.project-cost .cost-tabs button {
+  position: relative;
+  justify-content: center;
+  min-height: 56px;
+  padding: 0 3px;
+  background: none;
+  box-shadow: none;
+  border-radius: 0;
+  font-size: 14px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.project-cost .cost-tabs button:is(:hover, .is-active) { color: var(--accent); }
+.project-cost .cost-tabs button.is-active::after {
+  position: absolute;
+  content: "";
+  inset: auto 0 -1px;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  background: var(--accent);
+}
+.pc-filter-toggle { display: none; }
+.project-cost .cost-filterbar {
+  box-shadow: none;
+  border: none;
+  gap: 12px;
+  background: none;
+  padding: 12px var(--gutter);
+  align-items: center;
+}
+.pc-filters { gap: 10px; min-width: 0; align-items: end; }
+.project-cost :is(.cost-filterbar, .cost-toolbar) label {
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: normal;
+}
+.project-cost :is(.cost-filterbar, .cost-toolbar, .cost-derive-bar, .cost-inline-select, .pc-tracker) :is(select, input) {
+  border: 1px solid var(--edge);
+  background: var(--surface);
+  padding: 5px 9px;
+  border-radius: 8px;
+  font-size: 13px;
+  height: 35px;
+  color: var(--body);
+  font-weight: 450;
+}
+.pc-filters label:first-child { width: 178px; }
+.pc-filters label:nth-child(2), .pc-filters label:nth-child(3) { width: 146px; }
+.pc-filters[data-batch="true"] label:nth-child(3) { width: 177px; }
+.pc-filters label:nth-child(4) { width: 67px; }
+.project-cost .cost-period-meta {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--muted);
+  gap: 7px;
+  flex-basis: auto;
+  font-weight: 450;
+  max-width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.project-cost .cost-period-meta svg { flex: none; }
+.project-cost .cost-filterbar > .cost-filterbar-actions {
+  flex: 1 0 100%;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.project-cost .cost-filterbar-actions small { font-size: 12px; color: var(--muted); }
+
+/* Metrics and live signals */
+.project-cost .cost-kpis { grid-template-columns: 1.18fr repeat(4, minmax(0, 1fr)); }
+.project-cost .cost-kpi, .project-cost .cost-mini-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  padding: clamp(13px, 1.45cqw, 22px);
+  transform: none;
+  overflow-wrap: anywhere;
+}
+.project-cost :is(.cost-kpi, .cost-mini-panel):first-child {
+  background: radial-gradient(ellipse at 100% 0%, var(--tint), transparent 82%), var(--surface);
+  border-color: color-mix(in srgb, var(--accent) 16%, var(--line));
+}
+.project-cost .cost-kpi-label, .project-cost .cost-mini-panel > span {
+  gap: 8px;
+  color: var(--body);
+  font-size: 13px;
+  font-weight: 500;
+}
+.project-cost :is(.cost-kpi, .cost-mini-panel) strong {
+  font-family: inherit;
+  font-size: clamp(20px, 2.1cqw, 28px);
+  font-weight: 640;
+  line-height: 1.3;
+  letter-spacing: -.025em;
+}
+.project-cost :is(.cost-mini-panel, .cost-kpi) small {
+  margin-top: auto;
+  font-size: 12px;
+  color: var(--muted);
+}
+.project-cost :is(.cost-kpi-icon, .cost-mini-panel > svg) {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: color-mix(in srgb, currentColor 11%, var(--surface));
+  color: var(--accent);
+}
+.project-cost :is(.cost-mini-panel, .cost-kpi):nth-child(2) :is(.cost-kpi-icon, svg) { color: var(--plan-node); }
+.project-cost :is(.cost-mini-panel, .cost-kpi):nth-child(3) :is(.cost-kpi-icon, svg) { color: var(--plan-record); }
+.project-cost :is(.cost-mini-panel, .cost-kpi):nth-child(4) :is(.cost-kpi-icon, svg) { color: var(--cost-warm); }
+.project-cost .cost-kpi:nth-child(5) .cost-kpi-icon { color: var(--plan-info); }
+.project-cost .cost-focus {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px 16px;
+  padding: 14px var(--gutter);
+  align-items: center;
+}
+.project-cost .cost-focus-head { justify-content: flex-start; gap: 8px 16px; }
+.project-cost .cost-focus-head span:first-child { color: var(--accent); }
+.project-cost .cost-focus-main { grid-column: 1; gap: 8px; }
+.project-cost .cost-focus-main h3 { font-size: 14px; font-weight: 550; }
+.project-cost .cost-focus-main > svg { width: 17px; }
+.project-cost .cost-focus-main > div:first-of-type { flex: 0 1 auto; }
+.project-cost .cost-focus-actions button {
+  background: var(--tint);
+  min-height: 30px;
+  padding: 5px 10px;
+  color: var(--accent);
+  font-size: 12px;
+}
+.project-cost .cost-focus-actions button:hover { background: var(--ring); }
+.project-cost .cost-focus-fees {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  padding: 12px 16px;
+  line-height: 1.6;
+  color: var(--accent);
+  background: var(--tint);
+  border: none;
+  border-radius: 9px;
+}
+.pc-coverage { padding: 0 var(--gutter); font-size: 13px; }
+.pc-coverage summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  min-height: 48px;
+  list-style: none;
+  color: var(--muted);
+}
+.pc-coverage summary::-webkit-details-marker, .cost-breakdown-row summary::-webkit-details-marker { display: none; }
+.pc-coverage summary strong { color: var(--body); font-weight: 560; }
+.pc-coverage summary > svg:first-child { color: var(--cost-warm); }
+.pc-coverage-count { margin-left: auto; color: var(--cost-warm); }
+.pc-coverage[open] summary > svg:last-child { transform: rotate(180deg); }
+.pc-coverage ul { padding: 0 0 14px 25px; line-height: 1.9; list-style: disc; }
+
+/* Investment and delivery */
+.project-cost .cost-visual-grid, .pc-pair {
+  display: grid;
+  gap: var(--panel-gap);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.project-cost .cost-visual-panel { min-height: 0; grid-column: auto; }
+.project-cost .cost-visual-link { margin: 0; padding: 0; min-height: 24px; }
+.pc-composition {
+  flex: 1;
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(120px, .85fr) minmax(0, 1.25fr);
+  gap: 16px;
+}
+.pc-composition .cost-donut-layout { display: block; }
+.pc-composition .cost-donut-chart { width: min(100%, 205px); }
+.pc-composition .cost-donut-chart > div strong {
+  font-size: clamp(14px, 1.45cqw, 19px);
+  font-weight: 640;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.pc-categories .cost-compose-button {
+  grid-template-columns: 1fr auto;
+  gap: 4px 8px;
+  padding: 9px 6px;
+  min-height: 37px;
+  font-size: 13px;
+}
+.pc-categories .cost-compose-button > span { display: flex; align-items: center; gap: 7px; }
+.pc-categories .cost-compose-button span i {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  background: var(--cat-color);
+}
+.pc-categories .cost-compose-button small { grid-column: 1/-1; margin: 0; }
+.pc-categories .cost-compose-button small:empty { display: none; }
+.pc-categories .cost-compose-button strong { white-space: normal; overflow-wrap: anywhere; text-align: right; }
+.project-cost .unit-cost-heading { margin: 0 0 12px; }
+.project-cost .unit-cost-heading strong { font-size: 22px; font-weight: 630; }
+.project-cost .unit-cost-bars { margin-bottom: 16px; }
+.project-cost .unit-cost-bars strong { font-size: 12px; }
+.project-cost .unit-cost-outcomes > div { min-height: 100px; gap: 5px; padding: 12px; overflow-wrap: anywhere; }
+.project-cost .unit-cost-outcomes strong { font-size: 15px; }
+.project-cost .unit-cost-outcomes span { font-size: 12px; }
+.project-cost .cost-budget-actions { flex-wrap: wrap; gap: 7px; align-items: center; }
+.project-cost .cost-budget-actions .cost-count { background: none; padding: 0; }
+.project-cost .cost-muted { margin: 0; font-size: 13px; }
+.project-cost .cost-quality {
+  background: var(--soft);
+  border: none;
+  padding: 14px 16px;
+  font-size: 13px;
+}
+.project-cost .cost-quality-title { color: var(--cost-warm); }
+.project-cost .cost-quality ul { display: flex; flex-wrap: wrap; gap: 4px 26px; list-style: disc; }
+.project-cost .cost-mini-metrics > div { border: none; }
+.project-cost .opportunity-empty { min-height: 180px; justify-items: center; text-align: center; }
+
+.pc-unit-note {
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--ring);
+  line-height: 1.65;
+  font-size: 13px;
+  background: var(--soft);
+  color: var(--muted);
+}
+.project-cost .unit-cost-outcomes small { font-size: 11px; }
+.project-cost .cost-trend-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
+.project-cost .cost-trend-head { flex-wrap: wrap; }
+.project-cost :is(.cost-budget-card, .cost-trend-card, .cost-mini-metrics) { overflow-wrap: anywhere; min-width: 0; }
+.project-cost .cost-budgets { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
+.project-cost .cost-budget-bar i { min-width: 0; }
+
+/* Cost analysis, itemized entries and evidence */
+.project-cost .cost-mini-panel {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  align-items: center;
+  grid-template-rows: auto auto 1fr;
+}
+.project-cost .cost-mini-panel > svg { padding: 6px; grid-row: 1; margin: 0; }
+.project-cost .cost-mini-panel > :is(strong, small) { grid-column: 1/-1; }
+.project-cost .cost-toolbar-left { flex: 1; }
+.project-cost .cost-toolbar label { width: 148px; }
+.project-cost .cost-breakdown-row summary {
+  grid-template-columns: 18px minmax(0, 1fr) minmax(70px, 1fr) minmax(150px, auto);
+  padding-inline: 9px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  background: color-mix(in srgb, var(--soft) 55%, transparent);
+}
+.project-cost .cost-breakdown-row summary:hover { background: var(--tint); }
+.project-cost .cost-breakdown-row[open] summary > svg { transform: rotate(90deg); }
+.project-cost .cost-breakdown-bar i { min-width: 0; }
+.project-cost .cost-details-list { max-height: 420px; overflow: auto; }
+.pc-ledger .cost-entry-list { max-height: none; gap: 0; overflow: visible; }
+.pc-ledger .cost-entry-list > div:not(.cost-empty) {
+  display: flex;
+  gap: 24px;
+  align-items: center;
+  border-top: 1px solid var(--line);
+  padding: 14px 2px;
+  min-width: 0;
+}
+.pc-ledger .cost-entry-list > div:hover { background: color-mix(in srgb, var(--soft) 55%, transparent); }
+.pc-ledger .cost-entry {
+  flex: 1;
+  background: transparent;
+  padding: 0;
+  gap: 6px 18px;
+  min-width: 0;
+  font-size: 13px;
+}
+.pc-ledger .cost-text-link { font-size: 13px; font-weight: 550; }
+.project-cost .cost-entry-meta { font-size: 12px; overflow-wrap: anywhere; }
+.project-cost .cost-entry-amount { font-size: 14px; }
+.pc-ledger .pagination {
+  padding: 14px 0 0;
+  border-top: 1px solid var(--line);
+  gap: 10px;
+}
+.project-cost .cost-table-wrap { border: 1px solid var(--line); border-radius: 10px; }
+.project-cost .cost-table th { background: var(--soft); font-size: 12px; font-weight: 550; }
+.project-cost .cost-table td { vertical-align: middle; }
+.project-cost .cost-table :is(th, td) { padding: 11px 14px; }
+.project-cost .cost-table small { line-height: 1.5; }
+.pc-nodes .cost-table td { white-space: nowrap; }
+.pc-duration { display: grid; gap: 6px; min-width: 80px; }
+.pc-duration span { height: 5px; border-radius: 5px; background: var(--soft); }
+.pc-duration i { display: block; height: 100%; background: var(--primary); border-radius: inherit; }
+.pc-nodes td:nth-child(4) i { background: var(--plan-record); }
+.project-cost .cost-timeline-row { min-height: 42px; font-size: 13px; gap: 14px; }
+.project-cost .cost-timeline-kind { font-size: 12px; }
+.project-cost .cost-timeline-date { font-size: 12px; }
+.project-cost .cost-timeline-track { height: 22px; }
+.project-cost .cost-timeline-track i { height: 14px; top: 4px; }
+.project-cost .cost-inline-select { width: min(280px, 100%); }
+.project-cost .cost-derive-bar label { min-width: 0; width: min(320px, 100%); }
+.project-cost .cost-gantt-label, .project-cost .cost-timeline, .project-cost .cost-suggestion-main { min-width: 0; overflow-wrap: anywhere; }
+
+/* Verified savings and improvement lifecycle */
+.project-cost .pc-benefit {
+  display: grid;
+  grid-template-columns: 1.6fr repeat(4, minmax(0, 1fr));
+  padding-inline: 0;
+  background: linear-gradient(110deg, var(--tint), var(--surface) 43%);
+}
+.pc-benefit > div { padding-inline: clamp(12px, 2.4cqw, 30px); min-width: 0; }
+.pc-benefit > div + div { border-left: 1px solid var(--line); }
+.pc-benefit span { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+.pc-benefit strong {
+  display: block;
+  color: var(--ink);
+  font-weight: 650;
+  font-size: clamp(21px, 2.2cqw, 28px);
+  margin-top: 5px;
+  overflow-wrap: anywhere;
+}
+.pc-benefit > div:first-child :is(strong, svg) { color: var(--accent); }
+.pc-no-suggestions {
+  padding: 14px 15px 28px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.75;
+}
+.pc-no-suggestions svg {
+  width: 66px;
+  height: 66px;
+  padding: 15px;
+  margin: 0 auto 16px;
+  border-radius: 22px;
+  color: var(--accent);
+  background: linear-gradient(135deg, var(--tint), var(--soft));
+  box-shadow: 0 0 0 8px color-mix(in srgb, var(--tint) 40%, transparent);
+}
+.pc-no-suggestions strong { display: block; margin-bottom: 4px; font-size: 16px; font-weight: 600; color: var(--ink); }
+.pc-no-items { display: flex; align-items: center; justify-content: center; gap: 10px; }
+.pc-no-items svg { flex: none; color: var(--accent); }
+.pc-tracker select { width: auto; }
+.pc-tracker .cost-muted { margin: 16px 0 0; font-size: 12px; }
+.pc-tracker .cost-section { margin-top: 16px; gap: 10px; }
+.pc-tracker .cost-section-head { margin: 0; }
+.pc-tracker h4 { font-size: 14px; font-weight: 600; }
+.project-cost .cost-improvement-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+.project-cost .cost-improvement-card { min-width: 0; overflow-wrap: anywhere; box-shadow: none; }
+.project-cost .cost-suggestion { min-width: 0; }
+.project-cost .cost-suggestion-facts > div { flex-direction: column; gap: 4px; }
+.project-cost .cost-suggestion-facts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr)); }
+
+/* Cost forms are portalled into the app shell. */
+.dialog-content.cost-dialog {
+  width: min(94vw, 660px);
+  max-height: 90dvh;
+  padding: clamp(16px, 2.2vw, 26px);
+  gap: 18px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.cost-dialog .cost-form { gap: 15px; }
+.cost-dialog .cost-form label { font-size: 13px; gap: 6px; font-weight: 500; }
+.cost-dialog .cost-form :is(label, input, select, textarea, .cost-form-row) { min-width: 0; max-width: 100%; }
+.cost-dialog .cost-form :is(input:not([type="checkbox"]), select, textarea) {
+  min-height: 38px;
+  background-color: var(--surface);
+  border-color: var(--edge);
+  color: var(--ink);
+  font-weight: 400;
+}
+.cost-dialog .cost-form :is(input, select, textarea):focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+.cost-dialog .cost-form > .flex:last-child { border-top: 1px solid var(--line); padding-top: 15px; }
+.cost-dialog :is(.cost-form, .cost-review-list, .cost-focus-list) { overflow-wrap: anywhere; }
+
+/* Use available workspace width, including the collapsed sidebar layout. */
+@container project-cost (width < 1020px) {
+  .project-cost .cost-period-meta { margin-left: 0; }
+  .project-cost .cost-filterbar { gap: 8px; }
+  .project-cost .cost-kpi { padding: 13px 12px; }
+  .project-cost .cost-kpi-label { font-size: 12px; gap: 6px; }
+  .project-cost .cost-kpis { gap: 9px; }
+  .project-cost .cost-visual-grid, .pc-pair { grid-template-columns: minmax(0, 1fr); }
+  .pc-composition { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
+  .project-cost .cost-focus { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .project-cost .cost-focus-fees { grid-area: auto; padding: 7px 10px; }
+}
+@container project-cost (width < 800px) {
+  .pc-heading { gap: 2px; align-items: start; flex-direction: column; }
+  .pc-tabline { gap: 6px; }
+  .project-cost .cost-tabs { gap: 14px; }
+  .project-cost .cost-tabs button { font-size: 13px; }
+  .project-cost .cost-tabs button > svg { display: none; }
+  .project-cost .cost-analysis-kpis, .project-cost .cost-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .project-cost .cost-kpi:first-child { grid-column: 1/-1; }
+  .pc-filters { flex: 1 1 100%; flex-wrap: wrap; }
+  .pc-filters label:first-child { width: 174px; }
+  .project-cost .cost-panel-head p { font-size: 12px; }
+  .project-cost .cost-section-head > div, .project-cost .cost-derive-bar { flex-wrap: wrap; }
+  .project-cost .cost-table :is(th, td) { padding: 10px; }
+}
+@container project-cost (width < 620px) {
+  .project-cost .cost-workspace-bar { flex-direction: column; align-items: stretch; gap: 10px; }
+  .pc-heading { flex-direction: row; align-items: center; gap: 4px 10px; }
+  .pc-heading h1 { font-size: 21px; }
+  .pc-heading span { font-size: 11px; }
+  .project-cost [data-slot="button"] { padding: 6px 9px; font-size: 12px; gap: 5px; }
+  .project-cost .cost-workspace-actions { gap: 6px; }
+  .project-cost .cost-workspace-bar .cost-workspace-actions button { flex: 1; }
+  .pc-tabline { padding: 0 10px 9px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .project-cost .cost-tabs { justify-content: space-between; gap: 0; border-bottom: 1px solid var(--line); }
+  .project-cost .cost-tabs button { min-height: 44px; font-size: 12px; gap: 2px; padding: 0; }
+  .project-cost .cost-tabs button span { padding: 1px 3px; min-width: 14px; font-size: 9px; }
+  .pc-tabline .cost-workspace-actions { justify-content: flex-end; }
+  .pc-tabline .cost-workspace-actions:empty { display: none; }
+  .pc-tabline .cost-workspace-actions button { flex: 1; min-height: 32px; }
+  .pc-filter-toggle {
+    width: 100%;
+    padding: 11px 13px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--body);
+    overflow-wrap: anywhere;
+    text-align: left;
+  }
+  .pc-filter-toggle svg { flex: none; color: var(--accent); }
+  .pc-filter-toggle svg:last-child { margin-left: auto; color: var(--muted); }
+  .pc-filter-toggle[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+  .project-cost .cost-filterbar[data-open="false"] { display: none; }
+  .project-cost .cost-filterbar { padding-top: 4px; }
+  .pc-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .pc-filters[data-batch] label:nth-child(n) { width: 100%; }
+  .pc-filters label:first-child { grid-column: 1/-1; }
+  .pc-filters :is(input, select) { width: 100%; }
+  .pc-filters .cost-filterbar-actions { justify-content: flex-end; }
+  .project-cost .cost-kpi:first-child { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px; }
+  .project-cost .cost-kpi:first-child strong { text-align: right; }
+  .project-cost .cost-kpi:first-child small { grid-column: 1/-1; }
+  .project-cost .cost-focus-head { gap: 5px; }
+  .project-cost .cost-focus-main { gap: 7px; }
+  .project-cost .cost-focus-actions { flex-wrap: wrap; gap: 6px; }
+  .project-cost .cost-focus-fees { display: block; font-size: 12px; }
+  .project-cost .cost-focus-fees svg { display: inline; }
+  .pc-coverage summary { display: grid; grid-template-columns: auto 1fr auto auto; font-size: 12px; padding-block: 12px; gap: 5px; }
+  .pc-coverage summary > span:first-of-type { grid-area: 2 / 1 / auto / -1; }
+  .pc-composition { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .pc-composition .cost-donut-chart { width: 166px; }
+  .project-cost .unit-cost-outcomes > div { min-height: auto; }
+  .project-cost .cost-budget-actions .cost-count { white-space: normal; }
+  .project-cost .cost-section-head, .project-cost .cost-panel-head { margin-bottom: 10px; }
+  .project-cost .cost-toolbar-left { flex-basis: 100%; }
+  .project-cost .cost-toolbar-left label { flex: 1; }
+  .project-cost .cost-breakdown-row summary { grid-template-columns: 16px minmax(0, 1fr) auto; gap: 6px; }
+  .project-cost .cost-breakdown-bar { display: none; }
+  .pc-ledger .cost-entry-list > div:not(.cost-empty) { flex-direction: column; gap: 6px; align-items: stretch; }
+  .pc-ledger .cost-text-link { align-self: end; font-size: 12px; }
+  .project-cost .cost-entry { grid-template-columns: minmax(0, 1fr); }
+  .project-cost .cost-entry-amount { grid-area: auto; }
+  .project-cost .cost-mini-panel { grid-template-columns: minmax(0,1fr); }
+  .project-cost .cost-mini-panel > svg { display: none; }
+  .project-cost .cost-timeline-row { grid-template-columns: 46px minmax(0, 1fr) auto; gap: 7px; padding-block: 5px; }
+  .project-cost .cost-timeline-track { display: block; grid-area: 2 / 1 / auto / -1; height: 14px; }
+  .project-cost .cost-timeline-track i { top: 2px; height: 10px; }
+  .project-cost .pc-benefit { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 15px 0; }
+  .pc-benefit > div:first-child { grid-column: 1/-1; display: flex; justify-content: space-between; align-items: center; }
+  .pc-benefit > div:nth-child(2) { border: none; }
+  .pc-benefit span { font-size: 12px; }
+  .pc-benefit strong { font-size: 19px; }
+  .pc-no-items { flex-direction: column; }
+  .project-cost .cost-suggestion { display: block; }
+  .project-cost .cost-suggestion-index { float: right; }
+  .project-cost .cost-trend-periods { grid-template-columns: minmax(0, 1fr); }
+  .project-cost .cost-suggestion-facts { gap: 10px; }
+  .project-cost .cost-evidence > div { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+  .project-cost .cost-evidence { grid-template-columns: minmax(0, 1fr); }
+  .project-cost .cost-suggestion-actions { gap: 8px; }
+  .project-cost .pc-nodes :is(table, tbody) { display: block; }
+  .project-cost .pc-nodes thead { display: none; }
+  .project-cost .pc-nodes tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 14px;
+    gap: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .project-cost .pc-nodes tr:last-child { border: 0; }
+  .project-cost .pc-nodes td {
+    padding: 0;
+    border: 0;
+    font-size: 13px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .pc-nodes td[data-label]::before {
+    display: block;
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: 11px;
+    margin-bottom: 3px;
+  }
+  .pc-nodes td:nth-child(2) { text-align: right; }
+  .pc-nodes .pc-duration { min-width: 0; }
+}
+@container project-cost (width < 355px) {
+  .project-cost .cost-tabs button { font-size: 11px; }
+  .project-cost .cost-workspace-bar [data-slot="button"] { padding-inline: 5px; }
+  .project-cost .cost-kpi-label { font-size: 11.5px; }
+  .project-cost .cost-kpi-icon { width: 22px; height: 22px; }
+}

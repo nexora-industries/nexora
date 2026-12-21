@@ -21,6 +21,227 @@ const MAX_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
 const MAX_ATTACHMENTS: usize = 5;
 const ATTACHMENT_PREFIX: &str = ".nexora/uploads/";
 
+#[derive(sqlx::FromRow)]
+struct ChatBindingScope {
+    status: String,
+    current_revision: i32,
+    scope_kind: String,
+    personal_member_id: Option<Uuid>,
+    project_id: Option<Uuid>,
+}
+
+#[derive(sqlx::FromRow)]
+struct ChatBindingRevision {
+    agent_id: Uuid,
+    agent_version: i32,
+    purposes: Vec<String>,
+    audience: Value,
+    revoked_at: Option<DateTime<Utc>>,
+    spec: Value,
+}
+
+struct ChatBinding {
+    binding_id: Uuid,
+    binding_revision: i32,
+    agent_id: Uuid,
+    agent_version: i32,
+    def: super::agent::AgentDef,
+    effective: Vec<String>,
+    scenario: String,
+    project_id: Option<Uuid>,
+}
+
+/// 加载并校验用于对话的智能体授权修订：授权 active、修订未撤销、开放 chat、
+/// 调用者在 audience 内、同一租户范围内可读。返回该修订的已发布定义。
+async fn load_chat_binding(
+    tx: &mut Tx,
+    member: Uuid,
+    admin: bool,
+    binding_id: Uuid,
+    revision: Option<i32>,
+    purpose: &str,
+) -> Result<ChatBinding> {
+    let binding: Option<ChatBindingScope> = sqlx::query_as(
+        "SELECT status,current_revision,scope_kind,personal_member_id,project_id
+         FROM agent_bindings WHERE id=$1 AND tenant_id=current_tenant()",
+    )
+    .bind(binding_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(ChatBindingScope {
+        status,
+        current_revision,
+        scope_kind,
+        personal_member_id: personal,
+        project_id: project,
+    }) = binding
+    else {
+        return Err(Error::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "智能体授权不存在",
+        ));
+    };
+    if status != "active" {
+        return Err(Error::detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "agent_binding_unavailable",
+            "该智能体授权已暂停或撤销",
+            json!({"blockers":[{"code":format!("binding_{status}"),"remedy":"resume_binding"}],
+                   "binding_id":binding_id}),
+        ));
+    }
+    let revision = revision.unwrap_or(current_revision);
+    if revision <= 0 {
+        return Err(Error::detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "agent_binding_unavailable",
+            "该授权尚未配置版本",
+            json!({"blockers":[{"code":"binding_not_configured"}],"binding_id":binding_id}),
+        ));
+    }
+    let role = match scope_kind.as_str() {
+        "project" => {
+            let project = project.ok_or_else(not_found)?;
+            let loaded = super::project::load(tx, member, admin, project)
+                .await?
+                .ok_or_else(not_found)?;
+            loaded.role
+        }
+        "personal" => {
+            if personal != Some(member) && !admin {
+                return Err(not_found());
+            }
+            String::new()
+        }
+        "tenant" => {
+            if !admin {
+                return Err(Error::new(
+                    StatusCode::FORBIDDEN,
+                    "forbidden",
+                    "当前账号没有此权限",
+                ));
+            }
+            String::new()
+        }
+        _ => return Err(invalid("测试授权不能用于正式会话")),
+    };
+    let row: Option<ChatBindingRevision> = sqlx::query_as(
+        "SELECT r.agent_id,r.agent_version,r.purposes,r.audience,r.revoked_at,v.spec
+         FROM agent_binding_revisions r
+         JOIN agent_versions v ON v.tenant_id=r.tenant_id AND v.agent_id=r.agent_id
+           AND v.version=r.agent_version
+         WHERE r.binding_id=$1 AND r.revision=$2",
+    )
+    .bind(binding_id)
+    .bind(revision)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(ChatBindingRevision {
+        agent_id,
+        agent_version,
+        purposes,
+        audience,
+        revoked_at,
+        spec,
+    }) = row
+    else {
+        return Err(invalid("授权修订不存在"));
+    };
+    if revoked_at.is_some() {
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "permission_revoked",
+            "该授权修订已撤销",
+        ));
+    }
+    if !purposes.iter().any(|value| value == purpose) {
+        return Err(Error::detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "agent_binding_unavailable",
+            "该授权未开放所需使用场景",
+            json!({"blockers":[{"code":"purpose_not_allowed","remedy":"enable_purpose"}],
+                   "binding_id":binding_id,"binding_revision":revision,"purpose":purpose}),
+        ));
+    }
+    if !super::agent_access::audience_allows(&audience, &role, member) {
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "当前成员不在该授权允许调用的范围内",
+        ));
+    }
+    let def: super::agent::AgentDef =
+        serde_json::from_value(spec).map_err(|_| invalid("智能体版本定义无法解析"))?;
+    let (effective, _) =
+        super::agent_access::binding_revision_effective(tx, binding_id, revision, "chat").await?;
+    Ok(ChatBinding {
+        binding_id,
+        binding_revision: revision,
+        agent_id,
+        agent_version,
+        def,
+        effective,
+        scenario: purpose.to_owned(),
+        project_id: project,
+    })
+}
+
+async fn session_chat_binding(
+    tx: &mut Tx,
+    member: Uuid,
+    admin: bool,
+    session_id: Uuid,
+) -> Result<ChatBinding> {
+    let row: Option<(Option<Uuid>, Option<i32>, bool)> = sqlx::query_as(
+        "SELECT s.binding_id,s.binding_revision,
+                EXISTS(SELECT 1 FROM record_html_edit_sessions b
+                  WHERE b.session_id=s.id AND b.status='active')
+         FROM agent_workspace_sessions s WHERE s.id=$1",
+    )
+    .bind(session_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((Some(binding_id), revision, field_edit)) = row else {
+        return Err(Error::detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "agent_binding_required",
+            "该会话尚未绑定智能体授权，请从「我的助手」选择智能体重新开始会话",
+            json!({"blockers":[{"code":"session_binding_missing","remedy":"choose_agent"}]}),
+        ));
+    };
+    let purpose = if field_edit { "field_edit" } else { "chat" };
+    load_chat_binding(tx, member, admin, binding_id, revision, purpose).await
+}
+
+/// 会话新建 Run 时写入统一运行主表的身份/版本/授权绑定与本次有效范围。
+async fn mark_chat_run_bound(tx: &mut Tx, run_id: Uuid, binding: &ChatBinding) -> Result<()> {
+    let effective_scope = json!({
+        "scenario": binding.scenario,
+        "binding_id": binding.binding_id,
+        "binding_revision": binding.binding_revision,
+        "agent_id": binding.agent_id,
+        "agent_version": binding.agent_version,
+        "effective": binding.effective,
+    });
+    sqlx::query(
+        "UPDATE agent_runs SET scenario=$6,agent_id=$2,agent_version=$3,
+           binding_id=$4,binding_revision=$5,effective_scope=$7,
+           project_id=COALESCE(project_id,$8) WHERE id=$1",
+    )
+    .bind(run_id)
+    .bind(binding.agent_id)
+    .bind(binding.agent_version)
+    .bind(binding.binding_id)
+    .bind(binding.binding_revision)
+    .bind(&binding.scenario)
+    .bind(&effective_scope)
+    .bind(binding.project_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 pub(crate) fn router() -> OpenApiRouter<App> {
     OpenApiRouter::new()
         .routes(routes!(workspace_options))
@@ -264,14 +485,16 @@ struct WorkspacePatch {
 struct SessionInput {
     #[serde(default)]
     title: Option<String>,
+    /// 预置版本未固定模型时可选；其他版本以定义里的 model_id 为准。
     #[serde(default)]
     model_id: Option<Uuid>,
+    /// 必填：会话固定这一个智能体授权修订与版本。
+    binding_id: Uuid,
 }
 
 #[derive(Deserialize, ToSchema)]
 struct SessionPatch {
     title: Option<String>,
-    model_id: Option<Uuid>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -677,7 +900,7 @@ async fn runtime_thread_for_session(
 ) -> Result<Option<RuntimeThreadRow>> {
     Ok(sqlx::query_as(
         "SELECT id,summary,summary_before_seq,event_seq,message_seq
-         FROM agent_runtime_threads
+         FROM agent_threads
          WHERE origin_kind='workspace_session' AND origin_id=$1",
     )
     .bind(session_id)
@@ -695,7 +918,7 @@ async fn runtime_run_for_session_view(
            CASE WHEN status='starting' THEN 'queued' ELSE status END status,
            COALESCE(error_message,error_code) error,
            created_at,started_at,finished_at
-         FROM agent_runtime_runs WHERE id=$1",
+         FROM agent_runs WHERE id=$1",
     )
     .bind(run_id)
     .bind(session_id)
@@ -711,7 +934,7 @@ pub(super) async fn load_active_run(tx: &mut Tx, session_id: Uuid) -> Result<Opt
                CASE WHEN status='starting' THEN 'queued' ELSE status END status,
                COALESCE(error_message,error_code) error,
                created_at,started_at,finished_at
-             FROM agent_runtime_runs
+             FROM agent_runs
              WHERE thread_id=$1 AND status IN ('queued','starting','running')
              ORDER BY (status IN ('starting','running')) DESC,created_at,id LIMIT 1",
         )
@@ -1898,31 +2121,49 @@ async fn session_create(
         Some(value) => clean_name(value, "会话标题应为 1 到 80 个字符")?,
         None => "新会话".to_owned(),
     };
-    let model_id = match input.model_id {
-        Some(id) if active_model_exists(&mut a.tx, id).await? => Some(id),
-        Some(_) => return Err(invalid("模型不可用")),
-        None => first_model(&mut a.tx).await?,
+    // 会话必须绑定一个智能体授权；创建时固定 binding 修订与版本。
+    let binding =
+        load_chat_binding(&mut a.tx, a.member, a.admin, input.binding_id, None, "chat").await?;
+    let model_id = match binding.def.model_id {
+        Some(model_id) => {
+            if !active_model_exists(&mut a.tx, model_id).await? {
+                return Err(invalid("模型不可用"));
+            }
+            Some(model_id)
+        }
+        // 预置版本不固定具体模型：由本次会话或租户可用模型解析。
+        None => match input.model_id {
+            Some(id) if active_model_exists(&mut a.tx, id).await? => Some(id),
+            Some(_) => return Err(invalid("模型不可用")),
+            None => first_model(&mut a.tx).await?,
+        },
     };
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO agent_workspace_sessions(id,tenant_id,workspace_id,title,model_id,created_by)
-         VALUES($1,current_tenant(),$2,$3,$4,$5)",
+        "INSERT INTO agent_workspace_sessions(id,tenant_id,workspace_id,title,model_id,created_by,
+           binding_id,binding_revision)
+         VALUES($1,current_tenant(),$2,$3,$4,$5,$6,$7)",
     )
     .bind(id)
     .bind(ws)
     .bind(&title)
     .bind(model_id)
     .bind(a.member)
+    .bind(binding.binding_id)
+    .bind(binding.binding_revision)
     .execute(&mut *a.tx)
     .await?;
     sqlx::query(
-        "INSERT INTO agent_runtime_threads(id,tenant_id,origin_kind,origin_id,title,created_by)
-         VALUES($1,current_tenant(),'workspace_session',$2,$3,$4)",
+        "INSERT INTO agent_threads(id,tenant_id,origin_kind,origin_id,title,created_by,
+           binding_id,binding_revision,kind)
+         VALUES($1,current_tenant(),'workspace_session',$2,$3,$4,$5,$6,'chat')",
     )
     .bind(Uuid::new_v4())
     .bind(id)
     .bind(&title)
     .bind(a.member)
+    .bind(binding.binding_id)
+    .bind(binding.binding_revision)
     .execute(&mut *a.tx)
     .await?;
     a.finish_audit("agent_workspace.session.create", id.to_string())
@@ -1986,7 +2227,7 @@ async fn session_detail(
     let messages = messages_for(&mut tx, sid).await?;
     let inputs = pending_inputs_for(&mut tx, sid).await?;
     let input_queue_paused = sqlx::query_scalar(
-        "SELECT COALESCE((SELECT input_queue_paused FROM agent_runtime_threads
+        "SELECT COALESCE((SELECT input_queue_paused FROM agent_threads
           WHERE origin_kind='workspace_session' AND origin_id=$1),false)",
     )
     .bind(sid)
@@ -1995,8 +2236,8 @@ async fn session_detail(
     let questions: Vec<super::agent_runtime::QuestionView> = sqlx::query_as(
         "SELECT q.id,q.run_id,q.call_id,q.question,q.options,q.status,q.answer,q.created_at,q.answered_at
          FROM agent_runtime_questions q
-         JOIN agent_runtime_runs r ON r.id=q.run_id
-         JOIN agent_runtime_threads t ON t.id=r.thread_id
+         JOIN agent_runs r ON r.id=q.run_id
+         JOIN agent_threads t ON t.id=r.thread_id
          WHERE t.origin_kind='workspace_session' AND t.origin_id=$1 ORDER BY q.created_at",
     )
     .bind(sid)
@@ -2041,19 +2282,11 @@ async fn session_update(
         Some(value) => clean_name(value, "会话标题应为 1 到 80 个字符")?,
         None => row.title.clone(),
     };
-    let model_id = match input.model_id {
-        Some(id) if active_model_exists(&mut a.tx, id).await? => Some(id),
-        Some(_) => return Err(invalid("模型不可用")),
-        None => row.model_id,
-    };
-    sqlx::query(
-        "UPDATE agent_workspace_sessions SET title=$1,model_id=$2,updated_at=now() WHERE id=$3",
-    )
-    .bind(&title)
-    .bind(model_id)
-    .bind(sid)
-    .execute(&mut *a.tx)
-    .await?;
+    sqlx::query("UPDATE agent_workspace_sessions SET title=$1,updated_at=now() WHERE id=$2")
+        .bind(&title)
+        .bind(sid)
+        .execute(&mut *a.tx)
+        .await?;
     a.finish("agent_workspace.session.update", sid).await
 }
 
@@ -2080,7 +2313,7 @@ async fn session_delete(
     .execute(&mut *a.tx)
     .await?;
     if let Some(thread) = runtime_thread_for_session(&mut a.tx, sid).await? {
-        let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM agent_runtime_runs WHERE thread_id=$1 AND status IN ('queued','starting','running') ORDER BY id").bind(thread.id).fetch_all(&mut *a.tx).await?;
+        let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM agent_runs WHERE thread_id=$1 AND status IN ('queued','starting','running') ORDER BY id").bind(thread.id).fetch_all(&mut *a.tx).await?;
         for id in ids {
             super::agent_runtime::cancel_run(&mut a.tx, id).await?;
         }
@@ -2109,7 +2342,7 @@ async fn ensure_runtime_thread(tx: &mut Tx, session: &SessionRow) -> Result<Runt
         .fetch_one(&mut **tx)
         .await?;
     sqlx::query(
-        "INSERT INTO agent_runtime_threads(id,tenant_id,origin_kind,origin_id,title,created_by,
+        "INSERT INTO agent_threads(id,tenant_id,origin_kind,origin_id,title,created_by,
            summary,summary_before_seq,event_seq,message_seq)
          VALUES($1,current_tenant(),'workspace_session',$2,$3,$4,$5,$6,$7,$8)",
     )
@@ -2140,7 +2373,7 @@ async fn append_runtime_compat_event(
     payload: Value,
 ) -> Result<i64> {
     let seq: i64 = sqlx::query_scalar(
-        "UPDATE agent_runtime_threads SET event_seq=event_seq+1,updated_at=now()
+        "UPDATE agent_threads SET event_seq=event_seq+1,updated_at=now()
          WHERE id=$1 RETURNING event_seq",
     )
     .bind(thread_id)
@@ -2210,6 +2443,7 @@ async fn runtime_spec_for_session(
     model_name: String,
     workspace: &WorkspaceRow,
     session_id: Uuid,
+    agent: &super::agent::AgentDef,
 ) -> Result<nexora_agent_protocol::RunSpec> {
     use nexora_agent_protocol::{
         ContextPolicy, EnvironmentBinding, ModelBinding, OutputSpec, RunLimits, RunSpec,
@@ -2232,13 +2466,14 @@ async fn runtime_spec_for_session(
     .fetch_optional(&mut **tx)
     .await?;
     let mut mcp = super::agent_runtime::manager_mcp_server();
+    let html_binding_present = html_binding.is_some();
     let system_prompt = if let Some((record_id, project_id, field_key)) = html_binding {
         mcp.required = true;
         mcp.enabled_tools = ["read_record_field", "write_record_field"]
             .into_iter()
             .map(str::to_owned)
             .collect();
-        format!(
+        let mut prompt = format!(
             "你正在通过 MCP 编辑一条记录的一个 HTML 字段，而不是直接编辑数据库或工作空间文件。目标信息：project_id={project_id}，record_id={record_id}，field_key={field_key}。\n\
              必须遵循以下流程：\n\
              1. 首先调用 mcp__nexora__read_record_field，读取返回的 content、revision 和 source_file_version。HTML 正文只通过 MCP 读写，不使用 read、edit、write、bash 等文件工具，也不要查找任何内部副本路径。\n\
@@ -2246,18 +2481,57 @@ async fn runtime_spec_for_session(
              3. 调用 mcp__nexora__write_record_field，传入 record_id、field_key、完整的新 content、expected_revision 和 source_file_version，保存为新的不可变字段版本。保存后向用户报告新 revision。\n\
              4. 如果 stale=true、返回 conflict、记录或内容版本变化，不得强行覆盖，不得修改参数绕过冲突；说明情况并请用户从记录页重新打开智能体编辑。\n\
              这些 MCP 工具只能操作当前会话获授权的记录字段，其他记录或字段不可用。"
-        )
+        );
+        if !agent.prompt.trim().is_empty() {
+            prompt.push_str("\n\n");
+            prompt.push_str(&agent.prompt);
+        }
+        prompt
     } else {
-        String::new()
+        agent.prompt.clone()
     };
+    if !html_binding_present {
+        // 绑定版本的已发布定义决定可用工具；未声明的工具不进入发现列表。
+        let spec = serde_json::to_value(agent).unwrap_or_default();
+        let capabilities = super::agent_access::capabilities_from_spec(&spec);
+        let mut tools: Vec<String> = agent
+            .tools
+            .iter()
+            .filter(|tool| super::tool_service::is_mcp_tool(tool))
+            .cloned()
+            .collect();
+        if capabilities
+            .iter()
+            .any(|capability| capability == "record.read")
+            && !tools.iter().any(|tool| tool == "read_record")
+        {
+            tools.push("read_record".to_owned());
+        }
+        mcp.enabled_tools = tools;
+        if capabilities
+            .iter()
+            .any(|capability| capability.starts_with("field."))
+        {
+            mcp.required = true;
+        }
+    }
     Ok(RunSpec {
         system_prompt,
         model: ModelBinding {
             model_id,
             display_name: model_name,
         },
-        environment,
-        toolbox: runtime_toolbox(),
+        // 字段编辑只允许字段读写 MCP 工具，不挂载整个项目目录、不给容器文件工具。
+        environment: if html_binding_present {
+            EnvironmentBinding::Empty
+        } else {
+            environment
+        },
+        toolbox: if html_binding_present {
+            vec![]
+        } else {
+            runtime_toolbox()
+        },
         // Platform read tools now come from the manager's own MCP server;
         // the legacy manager Tool Gateway bindings stay supported for old,
         // already-frozen RunSpecs but are no longer included in new ones.
@@ -2267,10 +2541,12 @@ async fn runtime_spec_for_session(
             output_reserve_chars: 8_192,
         },
         limits: RunLimits {
-            max_tokens: None,
-            max_cost: None,
+            max_tokens: agent.limits.max_tokens.map(i64::from),
+            max_cost: agent.limits.max_cost,
         },
-        output: OutputSpec::default(),
+        output: OutputSpec {
+            json_schema: agent.output_schema.clone(),
+        },
     })
 }
 
@@ -2292,7 +2568,7 @@ async fn runtime_new_run_view(tx: &mut Tx, run_id: Uuid) -> Result<Value> {
     let row: RuntimeRunViewRow = sqlx::query_as(
         "SELECT id,thread_id,attempt,status,error_code,error_message,cancel_requested,
            created_at,started_at,finished_at,usage
-         FROM agent_runtime_runs WHERE id=$1",
+         FROM agent_runs WHERE id=$1",
     )
     .bind(run_id)
     .fetch_one(&mut **tx)
@@ -2362,6 +2638,7 @@ async fn message_send_active_runtime(
     client_id: String,
     delivery: &str,
     active: RunRow,
+    binding: &ChatBinding,
 ) -> Result<SendView> {
     let pending: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM agent_runtime_inputs
@@ -2378,7 +2655,7 @@ async fn message_send_active_runtime(
         ));
     }
     let position: i64 = sqlx::query_scalar(
-        "UPDATE agent_runtime_threads SET input_seq=input_seq+1,updated_at=now()
+        "UPDATE agent_threads SET input_seq=input_seq+1,updated_at=now()
          WHERE id=$1 RETURNING input_seq",
     )
     .bind(thread_id)
@@ -2390,10 +2667,17 @@ async fn message_send_active_runtime(
         active.id
     } else {
         let run_id = Uuid::new_v4();
-        let spec =
-            runtime_spec_for_session(&mut a.tx, model_id, model_name, workspace, row.id).await?;
+        let spec = runtime_spec_for_session(
+            &mut a.tx,
+            model_id,
+            model_name,
+            workspace,
+            row.id,
+            &binding.def,
+        )
+        .await?;
         sqlx::query(
-            "INSERT INTO agent_runtime_runs(id,tenant_id,thread_id,spec,spec_hash,status,attempt,created_by,input_versions)
+            "INSERT INTO agent_runs(id,tenant_id,thread_id,spec,spec_hash,status,attempt,created_by,input_versions)
              VALUES($1,current_tenant(),$2,$3,'','queued',0,$4,'[]'::jsonb)",
         )
         .bind(run_id)
@@ -2408,6 +2692,7 @@ async fn message_send_active_runtime(
         .bind(a.member)
         .execute(&mut *a.tx)
         .await?;
+        mark_chat_run_bound(&mut a.tx, run_id, binding).await?;
         run_id
     };
     sqlx::query(
@@ -2426,7 +2711,7 @@ async fn message_send_active_runtime(
     .execute(&mut *a.tx)
     .await?;
     if !steer {
-        sqlx::query("UPDATE agent_runtime_runs SET trigger_input_id=$2 WHERE id=$1")
+        sqlx::query("UPDATE agent_runs SET trigger_input_id=$2 WHERE id=$1")
             .bind(target_run_id)
             .bind(input_id)
             .execute(&mut *a.tx)
@@ -2448,7 +2733,7 @@ async fn message_send_active_runtime(
         .await?;
     }
     let (event_seq, message_seq): (i64, i64) =
-        sqlx::query_as("SELECT event_seq,message_seq FROM agent_runtime_threads WHERE id=$1")
+        sqlx::query_as("SELECT event_seq,message_seq FROM agent_threads WHERE id=$1")
             .bind(thread_id)
             .fetch_one(&mut *a.tx)
             .await?;
@@ -2479,6 +2764,7 @@ async fn message_send_runtime(
 ) -> Result<SendView> {
     let sid = row.id;
     let thread = ensure_runtime_thread(&mut a.tx, row).await?;
+    let session_binding = session_chat_binding(&mut a.tx, a.member, a.admin, sid).await?;
     if let Some(client) = input.client_id.as_deref() {
         let existing: Option<Uuid> = sqlx::query_scalar(
             "SELECT id FROM agent_runtime_messages WHERE thread_id=$1 AND client_id=$2",
@@ -2501,7 +2787,7 @@ async fn message_send_runtime(
                 "SELECT id,$2::uuid session_id,
                    CASE WHEN status='starting' THEN 'queued' ELSE status END status,
                    COALESCE(error_message,error_code) error,created_at,started_at,finished_at
-                 FROM agent_runtime_runs WHERE trigger_message_id=$1",
+                 FROM agent_runs WHERE trigger_message_id=$1",
             )
             .bind(message_id)
             .bind(sid)
@@ -2538,14 +2824,17 @@ async fn message_send_runtime(
     if content.chars().count() > 30_000 {
         return Err(invalid("消息不能超过 30000 个字符"));
     }
-    let model_id = match row.model_id {
-        Some(id) => id,
-        None => first_model(&mut a.tx)
-            .await?
-            .ok_or_else(|| invalid("还没有可用模型，请先在模型管理中配置"))?,
+    let model_id = match session_binding.def.model_id {
+        Some(model_id) => model_id,
+        None => match row.model_id {
+            Some(id) => id,
+            None => first_model(&mut a.tx)
+                .await?
+                .ok_or_else(|| invalid("还没有可用模型，请先在模型管理中配置"))?,
+        },
     };
     if !active_model_exists(&mut a.tx, model_id).await? {
-        return Err(invalid("当前会话的模型不可用，请重新选择"));
+        return Err(invalid("该智能体版本的模型不可用"));
     }
     let model_name: String = sqlx::query_scalar("SELECT name FROM models WHERE id=$1")
         .bind(model_id)
@@ -2554,7 +2843,7 @@ async fn message_send_runtime(
     let client_id = input
         .client_id
         .unwrap_or_else(|| Uuid::new_v4().to_string());
-    sqlx::query("SELECT id FROM agent_runtime_threads WHERE id=$1 FOR UPDATE")
+    sqlx::query("SELECT id FROM agent_threads WHERE id=$1 FOR UPDATE")
         .bind(thread.id)
         .execute(&mut *a.tx)
         .await?;
@@ -2589,7 +2878,7 @@ async fn message_send_runtime(
         "SELECT id,$2::uuid session_id,
            CASE WHEN status='starting' THEN 'queued' ELSE status END status,
            COALESCE(error_message,error_code) error,created_at,started_at,finished_at
-         FROM agent_runtime_runs WHERE thread_id=$1 AND status IN ('queued','starting','running')
+         FROM agent_runs WHERE thread_id=$1 AND status IN ('queued','starting','running')
          ORDER BY (status IN ('starting','running')) DESC,created_at,id LIMIT 1",
     )
     .bind(thread.id)
@@ -2598,8 +2887,17 @@ async fn message_send_runtime(
     .await?;
     if let Some(active) = active_run {
         return message_send_active_runtime(
-            a, row, workspace, thread.id, model_id, model_name, content, client_id, delivery,
+            a,
+            row,
+            workspace,
+            thread.id,
+            model_id,
+            model_name,
+            content,
+            client_id,
+            delivery,
             active,
+            &session_binding,
         )
         .await;
     }
@@ -2617,7 +2915,7 @@ async fn message_send_runtime(
         old_title
     };
     let seq: i64 = sqlx::query_scalar(
-        "UPDATE agent_runtime_threads SET message_seq=message_seq+1,updated_at=now()
+        "UPDATE agent_threads SET message_seq=message_seq+1,updated_at=now()
          WHERE id=$1 RETURNING message_seq",
     )
     .bind(thread.id)
@@ -2635,7 +2933,15 @@ async fn message_send_runtime(
     .bind(&client_id)
     .execute(&mut *a.tx)
     .await?;
-    let spec = runtime_spec_for_session(&mut a.tx, model_id, model_name, workspace, sid).await?;
+    let spec = runtime_spec_for_session(
+        &mut a.tx,
+        model_id,
+        model_name,
+        workspace,
+        sid,
+        &session_binding.def,
+    )
+    .await?;
     let run_id = super::agent_runtime::enqueue(
         &mut a.tx,
         thread.id,
@@ -2645,6 +2951,7 @@ async fn message_send_runtime(
         &json!([]),
     )
     .await?;
+    mark_chat_run_bound(&mut a.tx, run_id, &session_binding).await?;
     sqlx::query(
         "UPDATE agent_workspace_sessions SET title=$1,model_id=$2,last_activity_at=now(),
            updated_at=now() WHERE id=$3",
@@ -2654,7 +2961,7 @@ async fn message_send_runtime(
     .bind(sid)
     .execute(&mut *a.tx)
     .await?;
-    sqlx::query("UPDATE agent_runtime_threads SET title=$1,updated_at=now() WHERE id=$2")
+    sqlx::query("UPDATE agent_threads SET title=$1,updated_at=now() WHERE id=$2")
         .bind(&new_title)
         .bind(thread.id)
         .execute(&mut *a.tx)
@@ -2683,7 +2990,7 @@ async fn message_send_runtime(
     )
     .await?;
     let (event_seq, message_seq): (i64, i64) =
-        sqlx::query_as("SELECT event_seq,message_seq FROM agent_runtime_threads WHERE id=$1")
+        sqlx::query_as("SELECT event_seq,message_seq FROM agent_threads WHERE id=$1")
             .bind(thread.id)
             .fetch_one(&mut *a.tx)
             .await?;
@@ -2725,45 +3032,65 @@ pub(super) async fn create_record_html_session(
     record_title: &str,
     revision: i32,
     bytes: &[u8],
+    binding_id: Uuid,
 ) -> Result<RecordHtmlSessionView> {
     let actor_name = a.profile_name().to_owned();
     let root_id =
         super::workspace::ensure_user_agent_root(&mut a.tx, project_id, a.member, &actor_name)
             .await?
-            .ok_or_else(|| forbidden())?;
+            .ok_or_else(forbidden)?;
     let workspace_view =
         ensure_project_workspace_for_root(&mut a.tx, root_id, a.member, &actor_name)
             .await?
-            .ok_or_else(|| forbidden())?;
+            .ok_or_else(forbidden)?;
     let (workspace, _) =
         accessible_workspace(&mut a.tx, workspace_view.id, a.member, "editor").await?;
-    let model_id = first_model(&mut a.tx)
-        .await?
-        .ok_or_else(|| invalid("还没有可用模型，请先在模型管理中配置"))?;
-    if !active_model_exists(&mut a.tx, model_id).await? {
-        return Err(invalid("当前没有可用模型，请先在模型管理中配置"));
-    }
+    let binding =
+        load_chat_binding(&mut a.tx, a.member, a.admin, binding_id, None, "field_edit").await?;
+    let model_id = match binding.def.model_id {
+        Some(model_id) => {
+            if !active_model_exists(&mut a.tx, model_id).await? {
+                return Err(invalid("该智能体版本的模型不可用"));
+            }
+            model_id
+        }
+        None => {
+            let model_id = first_model(&mut a.tx)
+                .await?
+                .ok_or_else(|| invalid("还没有可用模型，请先在模型管理中配置"))?;
+            if !active_model_exists(&mut a.tx, model_id).await? {
+                return Err(invalid("当前没有可用模型，请先在模型管理中配置"));
+            }
+            model_id
+        }
+    };
     let session_id = Uuid::new_v4();
     let title = truncate_chars(&format!("编辑 {field_name} · {record_title}"), 80);
     sqlx::query(
-        "INSERT INTO agent_workspace_sessions(id,tenant_id,workspace_id,title,model_id,created_by)
-         VALUES($1,current_tenant(),$2,$3,$4,$5)",
+        "INSERT INTO agent_workspace_sessions(id,tenant_id,workspace_id,title,model_id,created_by,
+           binding_id,binding_revision)
+         VALUES($1,current_tenant(),$2,$3,$4,$5,$6,$7)",
     )
     .bind(session_id)
     .bind(workspace.id)
     .bind(&title)
     .bind(model_id)
     .bind(a.member)
+    .bind(binding.binding_id)
+    .bind(binding.binding_revision)
     .execute(&mut *a.tx)
     .await?;
     sqlx::query(
-        "INSERT INTO agent_runtime_threads(id,tenant_id,origin_kind,origin_id,title,created_by)
-         VALUES($1,current_tenant(),'workspace_session',$2,$3,$4)",
+        "INSERT INTO agent_threads(id,tenant_id,origin_kind,origin_id,title,created_by,
+           binding_id,binding_revision,kind)
+         VALUES($1,current_tenant(),'workspace_session',$2,$3,$4,$5,$6,'chat')",
     )
     .bind(Uuid::new_v4())
     .bind(session_id)
     .bind(&title)
     .bind(a.member)
+    .bind(binding.binding_id)
+    .bind(binding.binding_revision)
     .execute(&mut *a.tx)
     .await?;
     let content_hash = super::workspace::seed_record_html(
@@ -2831,8 +3158,8 @@ async fn question_answer(
         "UPDATE agent_runtime_questions q SET status='answered',answer=$2,answered_at=now()
          WHERE q.id=$1 AND q.status='pending'
            AND (q.options='[]'::jsonb OR q.options @> to_jsonb($2::text))
-           AND EXISTS(SELECT 1 FROM agent_runtime_runs r
-             JOIN agent_runtime_threads t ON t.id=r.thread_id
+           AND EXISTS(SELECT 1 FROM agent_runs r
+             JOIN agent_threads t ON t.id=r.thread_id
              WHERE r.id=q.run_id AND t.origin_kind='workspace_session' AND t.origin_id=$3)
          RETURNING {}",
         super::agent_runtime::QUESTION_COLUMNS
@@ -2895,7 +3222,7 @@ async fn authorize_workspace_input(
         .await
         .map_err(super::agent_runtime::rt_error_to_api)?;
     let session_id: Option<Uuid> = sqlx::query_scalar(
-        "SELECT origin_id FROM agent_runtime_threads
+        "SELECT origin_id FROM agent_threads
          WHERE id=$1 AND origin_kind='workspace_session'",
     )
     .bind(input.thread_id)
@@ -2908,7 +3235,7 @@ async fn authorize_workspace_input(
         return Err(not_found());
     };
     accessible_workspace(&mut a.tx, session.workspace_id, a.member, "editor").await?;
-    sqlx::query("SELECT id FROM agent_runtime_threads WHERE id=$1 FOR UPDATE")
+    sqlx::query("SELECT id FROM agent_threads WHERE id=$1 FOR UPDATE")
         .bind(input.thread_id)
         .execute(&mut *a.tx)
         .await?;
@@ -2941,7 +3268,7 @@ async fn input_steer(
         ));
     }
     let target_run: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM agent_runtime_runs
+        "SELECT id FROM agent_runs
          WHERE thread_id=$1 AND status IN ('starting','running')
          ORDER BY created_at,id LIMIT 1",
     )
@@ -2954,7 +3281,7 @@ async fn input_steer(
         return Ok(Json(input));
     };
     let paused: bool =
-        sqlx::query_scalar("SELECT input_queue_paused FROM agent_runtime_threads WHERE id=$1")
+        sqlx::query_scalar("SELECT input_queue_paused FROM agent_threads WHERE id=$1")
             .bind(input.thread_id)
             .fetch_one(&mut *a.tx)
             .await?;
@@ -2966,16 +3293,14 @@ async fn input_steer(
     .bind(target_run)
     .execute(&mut *a.tx)
     .await?;
-    sqlx::query(
-        "UPDATE agent_runtime_runs SET trigger_input_id=NULL WHERE id=$1 AND trigger_input_id=$2",
-    )
-    .bind(input.target_run_id)
-    .bind(input.id)
-    .execute(&mut *a.tx)
-    .await?;
+    sqlx::query("UPDATE agent_runs SET trigger_input_id=NULL WHERE id=$1 AND trigger_input_id=$2")
+        .bind(input.target_run_id)
+        .bind(input.id)
+        .execute(&mut *a.tx)
+        .await?;
     super::agent_runtime::cancel_run(&mut a.tx, input.target_run_id).await?;
     // Cancelling the now-empty queued run must not pause the remaining inbox.
-    sqlx::query("UPDATE agent_runtime_threads SET input_queue_paused=$2 WHERE id=$1")
+    sqlx::query("UPDATE agent_threads SET input_queue_paused=$2 WHERE id=$1")
         .bind(input.thread_id)
         .bind(paused)
         .execute(&mut *a.tx)
@@ -3014,7 +3339,7 @@ async fn input_cancel(
         ));
     }
     let paused: bool =
-        sqlx::query_scalar("SELECT input_queue_paused FROM agent_runtime_threads WHERE id=$1")
+        sqlx::query_scalar("SELECT input_queue_paused FROM agent_threads WHERE id=$1")
             .bind(input.thread_id)
             .fetch_one(&mut *a.tx)
             .await?;
@@ -3025,7 +3350,7 @@ async fn input_cancel(
     if input.status == "queued" {
         super::agent_runtime::cancel_run(&mut a.tx, input.target_run_id).await?;
         // Removing one queued message does not stop the rest of the inbox.
-        sqlx::query("UPDATE agent_runtime_threads SET input_queue_paused=$2 WHERE id=$1")
+        sqlx::query("UPDATE agent_threads SET input_queue_paused=$2 WHERE id=$1")
             .bind(input.thread_id)
             .bind(paused)
             .execute(&mut *a.tx)
@@ -3073,14 +3398,12 @@ async fn input_queue_resume(
         ));
     }
     let thread = ensure_runtime_thread(&mut a.tx, &session).await?;
-    sqlx::query(
-        "UPDATE agent_runtime_threads SET input_queue_paused=false,updated_at=now() WHERE id=$1",
-    )
-    .bind(thread.id)
-    .execute(&mut *a.tx)
-    .await?;
+    sqlx::query("UPDATE agent_threads SET input_queue_paused=false,updated_at=now() WHERE id=$1")
+        .bind(thread.id)
+        .execute(&mut *a.tx)
+        .await?;
     let event_run: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM agent_runtime_runs WHERE thread_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1",
+        "SELECT id FROM agent_runs WHERE thread_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1",
     )
     .bind(thread.id)
     .fetch_optional(&mut *a.tx)
@@ -3296,8 +3619,8 @@ async fn session_stream(
 async fn run_cancel(mut a: Auth, AxumPath(run): AxumPath<Uuid>) -> Result<Json<Change>> {
     a = require_agent_access(a).await?;
     let runtime: Option<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT r.thread_id,t.origin_id FROM agent_runtime_runs r
-         JOIN agent_runtime_threads t ON t.id=r.thread_id AND t.origin_kind='workspace_session'
+        "SELECT r.thread_id,t.origin_id FROM agent_runs r
+         JOIN agent_threads t ON t.id=r.thread_id AND t.origin_kind='workspace_session'
          WHERE r.id=$1",
     )
     .bind(run)
@@ -3326,8 +3649,8 @@ async fn run_resume(mut a: Auth, AxumPath(run): AxumPath<Uuid>) -> Result<Json<C
 /// workspace members can watch and stop command tasks of shared sessions.
 async fn authorize_workspace_run(a: &mut Auth, run: Uuid, role: &str) -> Result<Uuid> {
     let session_id: Option<Uuid> = sqlx::query_scalar(
-        "SELECT t.origin_id FROM agent_runtime_runs r
-         JOIN agent_runtime_threads t ON t.id=r.thread_id AND t.origin_kind='workspace_session'
+        "SELECT t.origin_id FROM agent_runs r
+         JOIN agent_threads t ON t.id=r.thread_id AND t.origin_kind='workspace_session'
          WHERE r.id=$1",
     )
     .bind(run)

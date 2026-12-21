@@ -179,7 +179,13 @@ async fn fixture() -> Fixture {
         200,
     )
     .await;
-    let agent = api(&app, &admin, "GET", "agents", Value::Null, 200).await[0]["id"]
+    let agent = api(&app, &admin, "GET", "agents", Value::Null, 200)
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["name"] == "流程 MCP 助手")
+        .unwrap()["id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -317,8 +323,8 @@ async fn start_instance(f: &Fixture, title: &str) -> Started {
     let task = Uuid::parse_str(started["task_ids"][0].as_str().unwrap()).unwrap();
     let instance = Uuid::parse_str(started["instance_id"].as_str().unwrap()).unwrap();
     let run = sqlx::query_scalar(
-        "SELECT r.id FROM agent_runtime_runs r
-         JOIN agent_runtime_threads th ON th.id=r.thread_id
+        "SELECT r.id FROM agent_runs r
+         JOIN agent_threads th ON th.id=r.thread_id
          WHERE th.origin_kind='workflow_task' AND th.origin_id=$1
          ORDER BY r.created_at DESC,r.id DESC LIMIT 1",
     )
@@ -397,7 +403,7 @@ async fn workflow_side_effects_require_explicit_mcp_calls() {
     let started = start_instance(&f, "MCP 原始活动").await;
     assert_eq!(task_state(&f.owner, started.task).await.0, "pending");
     let (status, spec, versions): (String, Value, Value) =
-        sqlx::query_as("SELECT status,spec,input_versions FROM agent_runtime_runs WHERE id=$1")
+        sqlx::query_as("SELECT status,spec,input_versions FROM agent_runs WHERE id=$1")
             .bind(started.run)
             .fetch_one(&f.owner)
             .await
@@ -417,13 +423,11 @@ async fn workflow_side_effects_require_explicit_mcp_calls() {
     );
     assert_eq!(versions["task_version"], json!(1));
     assert_eq!(versions["records"][0]["record_id"], json!(started.record));
-    sqlx::query(
-        "UPDATE agent_runtime_runs SET status='running',attempt=1,started_at=now() WHERE id=$1",
-    )
-    .bind(started.run)
-    .execute(&f.owner)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE agent_runs SET status='running',attempt=1,started_at=now() WHERE id=$1")
+        .bind(started.run)
+        .execute(&f.owner)
+        .await
+        .unwrap();
     let token = runtime_token(
         &f,
         started.run,
@@ -518,7 +522,7 @@ async fn workflow_side_effects_require_explicit_mcp_calls() {
     assert_eq!(tool_payload(&updated, false)["revision"], json!(2));
     let frozen_revision: i64 = sqlx::query_scalar(
         "SELECT (input_versions->'records'->0->>'revision')::bigint
-         FROM agent_runtime_runs WHERE id=$1",
+         FROM agent_runs WHERE id=$1",
     )
     .bind(started.run)
     .fetch_one(&f.owner)
@@ -653,7 +657,7 @@ async fn terminal_text_and_forged_json_never_advance_workflow() {
     ] {
         let started = start_instance(&f, title).await;
         sqlx::query(
-            "UPDATE agent_runtime_runs SET status='completed',finished_at=now(),result=$2 WHERE id=$1",
+            "UPDATE agent_runs SET status='completed',finished_at=now(),result=$2 WHERE id=$1",
         )
         .bind(started.run)
         .bind(json!({"output_text":output,"structured":{"action":"submit"}}))
@@ -764,7 +768,7 @@ async fn workflow_git_changes_are_verified_before_completion() {
     // A writable grant without changes completes normally and creates no PR.
     let empty = start_instance(&f, "无代码变更活动").await;
     let (spec, versions): (Value, Value) =
-        sqlx::query_as("SELECT spec,input_versions FROM agent_runtime_runs WHERE id=$1")
+        sqlx::query_as("SELECT spec,input_versions FROM agent_runs WHERE id=$1")
             .bind(empty.run)
             .fetch_one(&f.owner)
             .await
@@ -784,13 +788,11 @@ async fn workflow_git_changes_are_verified_before_completion() {
         assert!(tools.contains(&expected));
     }
     assert!(spec["system_prompt"].as_str().unwrap().contains("bash"));
-    sqlx::query(
-        "UPDATE agent_runtime_runs SET status='running',attempt=1,started_at=now() WHERE id=$1",
-    )
-    .bind(empty.run)
-    .execute(&f.owner)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE agent_runs SET status='running',attempt=1,started_at=now() WHERE id=$1")
+        .bind(empty.run)
+        .execute(&f.owner)
+        .await
+        .unwrap();
     let empty_token = runtime_token(&f, empty.run, vec!["complete_task"]).await;
     let empty_completion = mcp(
         &f,
@@ -807,12 +809,11 @@ async fn workflow_git_changes_are_verified_before_completion() {
     // The second run pushes an audited work branch. A moved baseline and an
     // unaudited foreign commit must each block completion without side effects.
     let started = start_instance(&f, "需要代码变更活动").await;
-    let versions: Value =
-        sqlx::query_scalar("SELECT input_versions FROM agent_runtime_runs WHERE id=$1")
-            .bind(started.run)
-            .fetch_one(&f.owner)
-            .await
-            .unwrap();
+    let versions: Value = sqlx::query_scalar("SELECT input_versions FROM agent_runs WHERE id=$1")
+        .bind(started.run)
+        .fetch_one(&f.owner)
+        .await
+        .unwrap();
     let base = versions["repository_grants"][0]["base_commit"]
         .as_str()
         .unwrap()
@@ -822,13 +823,11 @@ async fn workflow_git_changes_are_verified_before_completion() {
         .unwrap()
         .parse::<i64>()
         .unwrap();
-    sqlx::query(
-        "UPDATE agent_runtime_runs SET status='running',attempt=1,started_at=now() WHERE id=$1",
-    )
-    .bind(started.run)
-    .execute(&f.owner)
-    .await
-    .unwrap();
+    sqlx::query("UPDATE agent_runs SET status='running',attempt=1,started_at=now() WHERE id=$1")
+        .bind(started.run)
+        .execute(&f.owner)
+        .await
+        .unwrap();
     let token = runtime_token(&f, started.run, vec!["complete_task"]).await;
 
     let bare = f
@@ -985,4 +984,172 @@ async fn workflow_git_changes_are_verified_before_completion() {
     assert_eq!(source, "agent/task");
     assert_eq!(target, "main");
     assert_eq!(head, valid_head);
+}
+
+#[tokio::test]
+async fn agent_trigger_requires_flow_start_capability() {
+    let f = fixture().await;
+    let detail = api(
+        &f.app,
+        &f.admin,
+        "GET",
+        &format!("agents/{}", f.agent),
+        Value::Null,
+        200,
+    )
+    .await;
+    let mut definition = detail["draft"].clone();
+    definition["tools"] = json!(["start_flow", "update_record", "create_record"]);
+    definition["capabilities"] = json!(["record.read"]);
+    api(
+        &f.app,
+        &f.admin,
+        "PATCH",
+        &format!("agents/{}", f.agent),
+        json!({"definition":definition}),
+        200,
+    )
+    .await;
+    let started = start_instance(&f, "流程发起能力活动").await;
+    sqlx::query("UPDATE agent_runs SET status='running',attempt=1,started_at=now() WHERE id=$1")
+        .bind(started.run)
+        .execute(&f.owner)
+        .await
+        .unwrap();
+    let token = runtime_token(
+        &f,
+        started.run,
+        vec![
+            "start_flow",
+            "update_record",
+            "create_record",
+            "complete_task",
+        ],
+    )
+    .await;
+    // 版本未声明 flow.start：即使触发器允许该智能体，也不能发起流程。
+    let denied = mcp(
+        &f,
+        &token,
+        21,
+        "start_flow",
+        json!({"trigger_key":"agent_chain","record_ids":[started.record],"inputs":{}}),
+    )
+    .await;
+    assert!(denied["result"]["isError"].as_bool().unwrap(), "{denied}");
+    let payload = tool_payload(&denied, true);
+    assert_eq!(payload["code"], "flow_start_not_allowed");
+
+    // 发布带 flow.start 能力与 start_flow 工具的新版本后，能力门通过；
+    // 递归启动同一流程范围仍被单独的循环限制拦住。
+    let detail = api(
+        &f.app,
+        &f.admin,
+        "GET",
+        &format!("agents/{}", f.agent),
+        Value::Null,
+        200,
+    )
+    .await;
+    let mut definition = detail["draft"].clone();
+    definition["tools"] = json!(["start_flow", "update_record", "create_record"]);
+    definition["capabilities"] = json!(["flow.start", "record.read"]);
+    api(
+        &f.app,
+        &f.admin,
+        "PATCH",
+        &format!("agents/{}", f.agent),
+        json!({"definition":definition}),
+        200,
+    )
+    .await;
+    // 以项目快照补齐目标触发器（模板校验会拒绝自引用触发，因此这里直接写
+    // 项目快照，验证能力门通过后的递归限制仍独立生效）。
+    let mut snapshot: Value = sqlx::query_scalar("SELECT snapshot FROM projects WHERE id=$1")
+        .bind(f.project)
+        .fetch_one(&f.owner)
+        .await
+        .unwrap();
+    snapshot["triggers"].as_array_mut().unwrap().push(json!({
+        "key":"agent_chain","name":"智能体发起 MCP 流程","type":"agent",
+        "target_flow":"mcp_flow","enabled":true,"agents":[f.agent.to_string()],
+        "views":["activity"]
+    }));
+    sqlx::query("UPDATE projects SET snapshot=$2 WHERE id=$1")
+        .bind(f.project)
+        .bind(&snapshot)
+        .execute(&f.owner)
+        .await
+        .unwrap();
+    let started2 = start_instance(&f, "流程发起能力活动二").await;
+    sqlx::query("UPDATE agent_runs SET status='running',attempt=1,started_at=now() WHERE id=$1")
+        .bind(started2.run)
+        .execute(&f.owner)
+        .await
+        .unwrap();
+    let token2 = runtime_token(
+        &f,
+        started2.run,
+        vec![
+            "start_flow",
+            "update_record",
+            "create_record",
+            "complete_task",
+        ],
+    )
+    .await;
+    let recursed = mcp(
+        &f,
+        &token2,
+        22,
+        "start_flow",
+        json!({"trigger_key":"agent_chain","record_ids":[started2.record],"inputs":{}}),
+    )
+    .await;
+    assert!(
+        recursed["result"]["isError"].as_bool().unwrap(),
+        "{recursed}"
+    );
+    let payload = tool_payload(&recursed, true);
+    assert_ne!(payload["code"], "flow_start_not_allowed");
+    assert!(
+        payload["error"]
+            .as_str()
+            .is_some_and(|text| text.contains("递归")),
+        "{payload}"
+    );
+
+    // 触发器的 views 声明允许的来源记录范围：activity 记录不在 ["other_view"] 内。
+    // 另复制一份目标流程，避免与当前实例同流程的递归前置检查先命中。
+    let mut copied = snapshot["flows"][0].clone();
+    copied["key"] = json!("mcp_chain_target");
+    copied["name"] = json!("智能体发起目标流程");
+    snapshot["flows"].as_array_mut().unwrap().push(copied);
+    snapshot["triggers"].as_array_mut().unwrap().push(json!({
+        "key":"agent_chain_other","name":"来源范围受限触发","type":"agent",
+        "target_flow":"mcp_chain_target","enabled":true,"agents":[f.agent.to_string()],
+        "views":["other_view"]
+    }));
+    sqlx::query("UPDATE projects SET snapshot=$2 WHERE id=$1")
+        .bind(f.project)
+        .bind(&snapshot)
+        .execute(&f.owner)
+        .await
+        .unwrap();
+    let outside = mcp(
+        &f,
+        &token2,
+        23,
+        "start_flow",
+        json!({"trigger_key":"agent_chain_other","record_ids":[started2.record],"inputs":{}}),
+    )
+    .await;
+    assert!(outside["result"]["isError"].as_bool().unwrap(), "{outside}");
+    let payload = tool_payload(&outside, true);
+    assert!(
+        payload["error"]
+            .as_str()
+            .is_some_and(|text| text.contains("来源范围")),
+        "{payload}"
+    );
 }

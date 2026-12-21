@@ -3837,7 +3837,7 @@ pub(crate) async fn issue_runtime_git_token(
         vec!["repo:read".to_owned()]
     };
     let input_versions: serde_json::Value =
-        sqlx::query_scalar("SELECT input_versions FROM agent_runtime_runs WHERE id=$1")
+        sqlx::query_scalar("SELECT input_versions FROM agent_runs WHERE id=$1")
             .bind(run_id)
             .fetch_one(&mut **tx)
             .await

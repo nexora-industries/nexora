@@ -8,7 +8,12 @@ import { formatTime } from "../lib/fields";
 import type { Props } from "./members";
 
 const tools = [
-  { value: "search_knowledge", label: "检索知识" },
+  { value: "list_knowledge_bases", label: "列出知识库" },
+  { value: "list_knowledge_documents", label: "列出知识文档" },
+  { value: "grop_knowledge", label: "跨文件搜索知识" },
+  { value: "download_knowledge_document", label: "下载知识文档" },
+  { value: "create_knowledge_document", label: "创建知识文档" },
+  { value: "update_knowledge_document", label: "更新知识文档" },
   { value: "read_record", label: "读取记录" },
   { value: "create_record", label: "新增记录" },
   { value: "update_record", label: "修改记录" },

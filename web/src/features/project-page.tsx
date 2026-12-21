@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import {
   Archive,
+  ArrowDownWideNarrow,
   Bot,
   Check,
   Clock,
@@ -16,19 +17,23 @@ import {
   LayoutGrid,
   Link2,
   List,
+  ListChecks,
   ListTree,
   MessageSquare,
   Paperclip,
+  PencilLine,
   Plus,
   RefreshCw,
   Search,
-  Trash2,
+  Send,
+  SlidersHorizontal,
   Upload,
   X,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { AgentPicker, useAvailableBindings } from "../components/agent-picker";
 import { Feedback, Modal } from "../components/common";
 import { useConfirm } from "../components/dialog-provider";
 import {
@@ -50,8 +55,10 @@ import {
   taskStatusLabels,
   waitKindLabels,
 } from "../lib/fields";
-import { markdownToPlainText } from "../lib/markdown";
 import { RecordCostSection } from "./cost";
+import { PropertyIcon, RecordSheetFrame } from "./record-sheet-frame";
+import { RecordOverview, RecordsTable } from "./record-view";
+import { recordsQuery, referenceQuery } from "./record-queries";
 import { RecordPlanSection } from "./record-plan";
 import { TaskDelegationActions } from "./task-delegation";
 
@@ -112,211 +119,6 @@ async function fileToBase64(file: File) {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
   return btoa(binary);
-}
-
-function recordsQuery(projectId: string, viewKey: string, q: string, sort: string) {
-  return {
-    queryKey: ["records", projectId, viewKey, q, sort],
-    queryFn: async ({ pageParam }: { pageParam: string | undefined }) => {
-      const res = await api.GET("/api/v1/projects/{id}/views/{key}/records", {
-        params: {
-          path: { id: projectId, key: viewKey },
-          query: {
-            cursor: pageParam,
-            limit: 20,
-            q: q || undefined,
-            sort,
-          },
-        },
-      });
-      if (!res.data) throw new Error("加载记录失败");
-      return res.data;
-    },
-    initialPageParam: undefined as string | undefined,
-    getNextPageParam: (last: Models["RecordPage"]) => last.next_cursor ?? undefined,
-  };
-}
-
-function RecordsTable({
-  projectId,
-  rows,
-  view,
-  members,
-  display,
-  onOpen,
-  tasksByRecord,
-  onStartFlow,
-}: {
-  projectId: string;
-  rows: Row[];
-  view: View;
-  members: Map<string, string>;
-  display: string;
-  onOpen: (id: string) => void;
-  tasksByRecord: Map<string, Models["TaskView"][] | undefined>;
-  onStartFlow?: (recordId: string) => void;
-}) {
-  const fields = new Map(view.fields.map((f) => [f.key, f]));
-  const columns = view.preferences.length ? view.preferences : view.default_columns;
-  const byId = new Map(rows.map((r) => [r.id, r]));
-  function depth(record: Row) {
-    let count = 0;
-    let parent = record.parent_id;
-    while (parent && count < 20) {
-      count += 1;
-      parent = byId.get(parent)?.parent_id ?? null;
-    }
-    return count;
-  }
-  function cell(key: string, record: Row) {
-    if (key === "title")
-      return (
-        <button type="button" className="link-button" onClick={() => onOpen(record.id)}>
-          {display === "tree"
-            ? `${"— ".repeat(depth(record))}${record.title || "未命名"}`
-            : record.title || "未命名"}
-        </button>
-      );
-    if (key === "status")
-      return (
-        <span className={`tag status-${record.status}`}>
-          {statusLabels[record.status] ?? record.status}
-        </span>
-      );
-    if (key === "created_by") return record.created_by;
-    if (key === "updated_by") return record.updated_by;
-    if (key === "created_at") return formatTime(record.created_at);
-    if (key === "updated_at") return formatTime(record.updated_at);
-    if (key === "version") return record.revision;
-    if (key === "body") {
-      const summary = record.body ? markdownToPlainText(record.body) : "";
-      return summary ? <span className="truncate">{summary}</span> : "—";
-    }
-    if (key === "parent") return record.parent_title ?? "—";
-    if (
-      key === "project" ||
-      key === "tenant" ||
-      key === "current_flow" ||
-      key === "current_node" ||
-      key === "assignee"
-    )
-      return "—";
-    const field = fields.get(key);
-    if (!field) return "—";
-    const data = (record.data ?? {}) as Record<string, unknown>;
-    if (field.type === "html") {
-      const value = data[field.key];
-      const present = isHtmlReference(value) || (typeof value === "string" && value.trim());
-      if (!present) return "—";
-      if (display === "grid") return "预览";
-      return (
-        <button type="button" className="link-button" onClick={() => onOpen(record.id)}>
-          预览
-        </button>
-      );
-    }
-    return displayValue(field, data[field.key], members);
-  }
-  if (display === "grid")
-    return (
-      <div className="record-grid">
-        {rows.map((record) => (
-          <button
-            type="button"
-            key={record.id}
-            className="record-card"
-            onClick={() => onOpen(record.id)}
-          >
-            <strong>{record.title || "未命名"}</strong>
-            <span className={`tag status-${record.status}`}>
-              {statusLabels[record.status] ?? record.status}
-            </span>
-            <dl>
-              {columns
-                .filter((key) => key !== "title")
-                .slice(0, 4)
-                .map((key) => (
-                  <div key={key}>
-                    <dt>{fields.get(key)?.name ?? key}</dt>
-                    <dd>{cell(key, record)}</dd>
-                  </div>
-                ))}
-            </dl>
-            <span className="muted text-xs">
-              {record.updated_by} · {formatTime(record.updated_at)}
-            </span>
-          </button>
-        ))}
-      </div>
-    );
-  return (
-    <div className="records record-table">
-      <table>
-        <thead>
-          <tr>
-            {columns.map((key) => (
-              <th key={key}>{fields.get(key)?.name ?? key}</th>
-            ))}
-            <th className="record-actions-column">操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((record) => (
-            <tr key={record.id}>
-              {columns.map((key) => (
-                <td key={key}>{cell(key, record)}</td>
-              ))}
-              <td className="record-actions-cell">
-                <RecordRowActions
-                  projectId={projectId}
-                  record={record}
-                  tasks={tasksByRecord.get(record.id)}
-                  onStartFlow={onStartFlow ? () => onStartFlow(record.id) : undefined}
-                />
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function RecordRowActions({
-  projectId,
-  record,
-  tasks,
-  onStartFlow,
-}: {
-  projectId: string;
-  record: Row;
-  tasks: Models["TaskView"][] | undefined;
-  onStartFlow?: () => void;
-}) {
-  if (!tasks) return <span className="muted text-xs">加载中…</span>;
-  if (!tasks.length) {
-    if (onStartFlow)
-      return (
-        <Button variant="outline" className="record-row-start" onClick={onStartFlow}>
-          发起流程
-        </Button>
-      );
-    return (
-      <span className="muted" title="该记录当前没有进行中的流程任务">
-        —
-      </span>
-    );
-  }
-  return (
-    <div className="record-row-actions">
-      {tasks.map((task) => (
-        <div className="record-row-task" key={task.id}>
-          <span className="tag record-row-node">{task.node_name}</span>
-          <TaskActions projectId={projectId} record={record} task={task} />
-        </div>
-      ))}
-    </div>
-  );
 }
 
 function RecordForm({
@@ -403,15 +205,7 @@ function RecordForm({
     new Set(custom.filter((f) => f.type === "record" && f.ref_view).map((f) => f.ref_view as string)),
   );
   const refQueries = useQueries({
-    queries: refViews.map((key) => ({
-      queryKey: ["records-ref", projectId, key],
-      queryFn: async () => {
-        const res = await api.GET("/api/v1/projects/{id}/views/{key}/records", {
-          params: { path: { id: projectId, key }, query: { limit: 100 } },
-        });
-        return res.data;
-      },
-    })),
+    queries: refViews.map((key) => referenceQuery(projectId, key)),
   });
   const refOptions = (key: string) => refQueries[refViews.indexOf(key)]?.data?.items ?? [];
   const parentOptions = useQuery({
@@ -491,7 +285,7 @@ function RecordForm({
     if (
       title !== record.title ||
       body !== record.body ||
-      (parentId || null) !== record.parent_id
+      (parentId || null) !== (record.parent_id ?? null)
     )
       return true;
     return formFields.some((field) => {
@@ -503,13 +297,20 @@ function RecordForm({
       return JSON.stringify(normalize(data[field.key])) !== JSON.stringify(normalize(savedData[field.key]));
     });
   }
+  const fieldEditBindings = useAvailableBindings("field_edit");
+  const fieldEditOptions = fieldEditBindings.options.filter(
+    (option) => option.binding.project_id === projectId && option.binding.runnable,
+  );
+  const [fieldEditBindingId, setFieldEditBindingId] = useState("");
+  const fieldEditBinding = fieldEditBindingId || fieldEditOptions[0]?.binding.id || "";
   const agentEdit = useMutation({
-    mutationFn: async (fieldKey: string) => {
+    mutationFn: async ({ fieldKey, bindingId }: { fieldKey: string; bindingId: string }) => {
       if (!record) throw new Error("请先保存记录，再使用智能体编辑");
+      if (!bindingId) throw new Error("请选择字段编辑智能体");
       if (hasUnsavedChanges()) await save.mutateAsync();
       const response = await api.POST(
         "/api/v1/projects/{id}/records/{record}/html/{fieldKey}/agent-session",
-        { params: { path: { id: projectId, record: record.id, fieldKey } } },
+        { params: { path: { id: projectId, record: record.id, fieldKey }, query: { binding_id: bindingId } } },
       );
       if (!response.data) throw new Error("创建智能体编辑会话失败");
       return response.data;
@@ -578,7 +379,7 @@ function RecordForm({
       case "multiselect": {
         const selected = Array.isArray(value) ? (value as string[]) : [];
         return (
-          <div className="row gap-3 wrap">
+          <div className="flex gap-3 flex-wrap">
             {(field.options ?? []).map((option) => (
               <label key={option} className="inline-check">
                 <input
@@ -626,6 +427,9 @@ function RecordForm({
             onChange={(e) => setValue(field.key, e.target.value || undefined)}
           >
             <option value="">未选择</option>
+            {typeof value === "string" && value && !refOptions(field.ref_view ?? "").some(item => item.id === value) && (
+              <option value={value}>{value.slice(0, 8)}</option>
+            )}
             {refOptions(field.ref_view ?? "").map((item) => (
               <option key={item.id} value={item.id}>
                 {item.title || "未命名"}
@@ -658,16 +462,35 @@ function RecordForm({
   }
   const titleBody = (
     <>
-      <label>
-        <span className="form-label">标题</span>
-        <input
-          required
-          disabled={!canEdit}
-          value={title}
-          maxLength={200}
-          onChange={(e) => setTitle(e.target.value)}
-        />
-      </label>
+      {variant === "sheet" ? (
+        <h2 className="record-heading" aria-label={title || "未命名记录"}>
+          <textarea
+            aria-label="标题"
+            rows={1}
+            required
+            disabled={!canEdit}
+            value={title}
+            placeholder="输入标题"
+            maxLength={200}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) event.preventDefault();
+            }}
+            onChange={(event) => setTitle(event.target.value.replace(/[\r\n]+/g, " "))}
+          />
+          {canEdit && <PencilLine size={16} aria-hidden />}
+        </h2>
+      ) : (
+        <label>
+          <span className="form-label">标题</span>
+          <input
+            required
+            disabled={!canEdit}
+            value={title}
+            maxLength={200}
+            onChange={(e) => setTitle(e.target.value)}
+          />
+        </label>
+      )}
       <div className="markdown-field">
         <span className="form-label">正文</span>
         <MarkdownEditor
@@ -698,19 +521,33 @@ function RecordForm({
               />
             );
           }
+          const label = (
+            <span className="form-label">
+              {variant === "sheet" && <PropertyIcon type={field.type} />}
+              {field.name}
+              {field.required && <span className="negative"> *</span>}
+            </span>
+          );
+          if (field.type === "multiselect") {
+            return (
+              <fieldset key={field.key} className="span-2">
+                <legend className="mb-2">{label}</legend>
+                {renderInput(field)}
+              </fieldset>
+            );
+          }
           return (
             // biome-ignore lint/a11y/noLabelWithoutControl: the control is rendered by field type
-            <label key={field.key} className={field.type === "multiselect" ? "span-2" : ""}>
-              <span className="form-label">
-                {field.name}
-                {field.required && <span className="negative"> *</span>}
-              </span>
+            <label key={field.key}>
+              {label}
               {renderInput(field)}
             </label>
           );
         })}
         <label>
-          <span className="form-label">父级记录</span>
+          <span className="form-label">
+            {variant === "sheet" && <ListTree size={14} aria-hidden />}父级记录
+          </span>
           <select
             form={formId}
             disabled={!canEdit}
@@ -718,6 +555,9 @@ function RecordForm({
             onChange={(e) => setParentId(e.target.value)}
           >
             <option value="">无</option>
+            {parentId && !parentOptions.data?.some(item => item.id === parentId) && (
+              <option value={parentId}>{record?.parent_title || parentId.slice(0, 8)}</option>
+            )}
             {parentOptions.data
               ?.filter((item) => item.id !== record?.id)
               .map((item) => (
@@ -737,7 +577,7 @@ function RecordForm({
         type="submit"
         form={formId}
         className="sheet-save-button"
-        title="保存记录"
+        title="保存记录 (⌘ / Ctrl + S)"
         disabled={save.isPending || agentEdit.isPending}
       >
         <Check size={16} strokeWidth={2.6} aria-hidden />
@@ -751,6 +591,7 @@ function RecordForm({
             <form
               id={formId}
               className="record-form"
+              data-sheet-section="content"
               onSubmit={(e) => {
                 e.preventDefault();
                 save.mutate();
@@ -766,17 +607,40 @@ function RecordForm({
                 const mode = htmlFieldModes[field.key] ?? "preview";
                 const previewTitle = record?.title ? `${field.name} - ${record.title}` : field.name;
                 const agentButton = canEdit && record && inForm ? (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={agentEdit.isPending || save.isPending || contentQuery?.isPending}
-                    onClick={() => agentEdit.mutate(field.key)}
-                  >
-                    <Bot size={14} aria-hidden />
-                    {agentEdit.isPending && agentEdit.variables === field.key
-                      ? "正在打开…"
-                      : "使用智能体编辑"}
-                  </Button>
+                  <>
+                    {fieldEditOptions.length > 0 ? (
+                      <AgentPicker
+                        options={fieldEditOptions}
+                        value={fieldEditBinding}
+                        onChange={setFieldEditBindingId}
+                        label="字段编辑智能体"
+                        disabled={agentEdit.isPending || save.isPending}
+                      />
+                    ) : null}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={
+                        agentEdit.isPending ||
+                        save.isPending ||
+                        contentQuery?.isPending ||
+                        !fieldEditBinding
+                      }
+                      title={
+                        fieldEditBinding
+                          ? "使用所选智能体编辑这个字段"
+                          : "请先在项目设置 → 智能体中配置字段编辑授权"
+                      }
+                      onClick={() =>
+                        agentEdit.mutate({ fieldKey: field.key, bindingId: fieldEditBinding })
+                      }
+                    >
+                      <Bot size={14} aria-hidden />
+                      {agentEdit.isPending && agentEdit.variables?.fieldKey === field.key
+                        ? "正在打开…"
+                        : "使用智能体编辑"}
+                    </Button>
+                  </>
                 ) : null;
                 const toggleMode = () =>
                   setHtmlFieldModes((current) => ({
@@ -840,8 +704,8 @@ function RecordForm({
               <div className="record-form-sections">{sections}</div>
             )}
           </div>
-          <aside className="record-form-side">
-            <h3>其他属性字段</h3>
+          <section className="record-form-side" data-sheet-section="fields">
+            <h3><SlidersHorizontal size={16} />记录属性</h3>
             {fieldsSection}
             {readOnlyFields.length > 0 && (
               <>
@@ -856,14 +720,32 @@ function RecordForm({
                 </dl>
               </>
             )}
+            {record && (
+              <dl className="record-audit">
+                <div>
+                  <dt>创建人</dt>
+                  <dd>{record.created_by}<time>{formatTime(record.created_at)}</time></dd>
+                </div>
+                <div>
+                  <dt>最后编辑</dt>
+                  <dd>{record.updated_by}<time>{formatTime(record.updated_at)}</time></dd>
+                </div>
+              </dl>
+            )}
             {!canEdit && <p className="muted text-sm">当前角色只能查看此记录。</p>}
             <Feedback error={save.error ?? agentEdit.error} />
             {!actionsHost && saveButton && (
               <div className="row gap-2 justify-end">{saveButton}</div>
             )}
-          </aside>
+          </section>
         </div>
-        {actionsHost && saveButton ? createPortal(saveButton, actionsHost) : null}
+        {actionsHost && saveButton ? createPortal(
+          <>
+            {hasUnsavedChanges() && <span className="sheet-dirty">未保存</span>}
+            {saveButton}
+          </>,
+          actionsHost,
+        ) : null}
       </>
     );
   }
@@ -1089,6 +971,7 @@ function TaskActions({
           .map((action) => (
             <Button
               key={action}
+              data-action={action}
               variant={action === "claim" ? "default" : "outline"}
               disabled={act.isPending}
               onClick={async () => {
@@ -1361,281 +1244,38 @@ function RecordSheet({
   const record = data?.record;
   const canEdit = record?.allowed_actions.includes("update") ?? false;
   const canDelete = record?.allowed_actions.includes("delete") ?? false;
-  const metadata = record && (
-    <div
-      className="sheet-meta"
-      title={`创建人 ${record.created_by} · 创建于 ${formatTime(record.created_at)} · 最后编辑 ${record.updated_by} · 更新于 ${formatTime(record.updated_at)}`}
-    >
-      <span className={`tag status-${record.status}`}>
-        {statusLabels[record.status] ?? record.status}
-      </span>
-      <span className="muted text-xs">版本 v{record.revision}</span>
-      <span className="muted text-xs">
-        最后编辑 {record.updated_by} · {formatTime(record.updated_at)}
-      </span>
-    </div>
-  );
-  if (detail.isPending)
-    return (
-      <div className="sheet-backdrop">
-        <button type="button" className="sheet-overlay" aria-label="关闭" onClick={onClose} />
-        <aside className="sheet">
-          <p className="p-6 muted">加载中…</p>
-        </aside>
-      </div>
-    );
   return (
-    <div className="sheet-backdrop">
-      <button type="button" className="sheet-overlay" aria-label="关闭" onClick={onClose} />
-      <aside className="sheet" aria-label="记录详情">
-        <header className="sheet-head">
-          <div className="row gap-2">
-            <Button variant="ghost" onClick={onClose} title="关闭">
-              <X size={18} />
-            </Button>
-            <h2>{record?.title || "记录详情"}</h2>
-          </div>
-          <div className="row gap-2 sheet-head-actions">
-            <div className="row gap-2" ref={actionsRef} />
-            {canDelete && record && (
-              <Button
-                variant="outline"
-                className="negative sheet-delete-button"
-                title="删除记录"
-                onClick={async () => {
-                  const confirmed = await confirm({
-                    title: "确认删除该记录？",
-                    description: "历史版本与审计仍保留。",
-                    confirmText: "删除记录",
-                    destructive: true,
-                  });
-                  if (confirmed) remove.mutate();
-                }}
-              >
-                <Trash2 size={15} aria-hidden />
-                删除
-              </Button>
-            )}
-          </div>
-        </header>
-        <Feedback error={detail.error ?? remove.error} />
-        {record && data && (
-          <div className="sheet-body">
-            {metadata}
-            <RecordForm
-              key={record.id}
-              projectId={projectId}
-              viewKey={view.key}
-              view={view}
-              record={record}
-              variant="sheet"
-              canEdit={canEdit}
-              actionsHost={actionsHost}
-              sections={
-                <>
-                  <section className="detail-section">
-                    <h3>
-                      <Link2 size={15} /> 关联记录
-                    </h3>
-                    {data.links.length === 0 && <p className="muted text-sm">暂无关联</p>}
-                    <ul className="link-list">
-                      {data.links.map((link) => (
-                        <li key={link.id}>
-                          <span className="tag">{link.direction === "out" ? "关联到" : "被关联"}</span>
-                          {link.kind === "depends" && <span className="tag">依赖</span>}
-                          {link.to_revision && <span className="tag">v{link.to_revision}</span>}
-                          <span>{link.title || link.record_id}</span>
-                          {canEdit && (
-                            <Button
-                              variant="ghost"
-                              title="移除关联"
-                              onClick={() => removeLink.mutate(link.id)}
-                            >
-                              <X size={14} />
-                            </Button>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                    {canEdit && (
-                      <div className="row gap-2 link-add-row">
-                        <select
-                          aria-label="关联类型"
-                          className="link-kind-select"
-                          value={linkKind}
-                          onChange={(e) => setLinkKind(e.target.value)}
-                        >
-                          <option value="related">相关</option>
-                          <option value="depends">依赖</option>
-                        </select>
-                        <input
-                          aria-label="引用版本"
-                          type="number"
-                          min={1}
-                          placeholder="版本"
-                          value={linkRevision}
-                          onChange={(e) => setLinkRevision(e.target.value)}
-                          style={{ width: "5rem" }}
-                        />
-                        <select value={linkTarget} onChange={(e) => setLinkTarget(e.target.value)}>
-                          <option value="">选择记录</option>
-                          {options.data
-                            ?.filter((item) => item.id !== recordId)
-                            .map((item) => (
-                              <option key={item.id} value={item.id}>
-                                {item.title || "未命名"}
-                              </option>
-                            ))}
-                        </select>
-                        <Button
-                          variant="outline"
-                          disabled={!linkTarget || addLink.isPending}
-                          onClick={() => addLink.mutate()}
-                        >
-                          <Plus size={15} />
-                          添加关联
-                        </Button>
-                      </div>
-                    )}
-                    <Feedback error={addLink.error ?? removeLink.error} />
-                  </section>
-                  <section className="detail-section">
-                    <h3>
-                      <GitBranch size={15} /> 代码关联
-                    </h3>
-                    {codeEvidence.data && (
-                      <p className="muted text-sm">
-                        托管证据：{codeEvidence.data.ready ? "已满足" : "待补齐"}
-                        {codeEvidence.data.required_repositories > 0
-                          ? `（必需仓库 ${codeEvidence.data.required_repositories} 个）`
-                          : "（无必需仓库）"}
-                        {codeEvidence.data.repositories
-                          .filter((repo) => repo.require_hosted_evidence && !repo.ready)
-                          .map((repo) => ` ${repo.repository_full_name}：${repo.missing.join("、")}`)
-                          .join("")}
-                      </p>
-                    )}
-                    {codeLinks.data?.length === 0 && (
-                      <p className="muted text-sm">暂无代码关联</p>
-                    )}
-                    <ul className="link-list">
-                      {codeLinks.data?.map((link) => (
-                        <li key={link.id}>
-                          <span className="tag">{codeKindLabels[link.kind] ?? link.kind}</span>
-                          <span className="mono">{link.reference}</span>
-                          {link.title && <span>{link.title}</span>}
-                          <span className="muted text-xs">{link.repository_full_name}</span>
-                          {canEdit && (
-                            <Button
-                              variant="ghost"
-                              title="移除代码关联"
-                              onClick={() => removeCodeLink.mutate(link.id)}
-                            >
-                              <X size={14} />
-                            </Button>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                    {canEdit && (
-                      <div className="row gap-2 link-add-row wrap">
-                        <select
-                          aria-label="关联仓库"
-                          value={codeRepositoryId}
-                          onChange={(event) => setCodeRepositoryId(event.target.value)}
-                        >
-                          <option value="">选择仓库</option>
-                          {codeRepositories.data
-                            ?.filter((item) => item.status === "active")
-                            .map((item) => (
-                              <option key={item.repository_id} value={item.repository_id}>
-                                {item.repository_full_name}
-                              </option>
-                            ))}
-                        </select>
-                        <select
-                          aria-label="代码对象类型"
-                          value={codeKind}
-                          onChange={(event) => setCodeKind(event.target.value)}
-                        >
-                          {Object.entries(codeKindLabels).map(([value, label]) => (
-                            <option key={value} value={value}>
-                              {label}
-                            </option>
-                          ))}
-                        </select>
-                        <input
-                          aria-label="代码对象引用"
-                          placeholder="分支、提交、编号或 UUID"
-                          value={codeReference}
-                          onChange={(event) => setCodeReference(event.target.value)}
-                        />
-                        <input
-                          aria-label="代码对象名称"
-                          placeholder="标题（可选）"
-                          value={codeTitle}
-                          onChange={(event) => setCodeTitle(event.target.value)}
-                        />
-                        <Button
-                          variant="outline"
-                          disabled={!codeRepositoryId || !codeReference.trim() || addCodeLink.isPending}
-                          onClick={() => addCodeLink.mutate()}
-                        >
-                          <Plus size={15} />
-                          添加代码关联
-                        </Button>
-                      </div>
-                    )}
-                    <Feedback error={addCodeLink.error ?? removeCodeLink.error} />
-                  </section>
-                  <section className="detail-section">
-                    <h3>
-                      <Paperclip size={15} /> 附件
-                    </h3>
-                    {data.attachments.length === 0 && <p className="muted text-sm">暂无附件</p>}
-                    <ul className="link-list">
-                      {data.attachments.map((item) => (
-                        <li key={item.id}>
-                          <a
-                            href={`/api/v1/projects/${projectId}/attachments/${item.id}`}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            {item.name}
-                          </a>
-                          <span className="tag">v{item.version}</span>
-                          <span className="muted text-xs">
-                            {item.uploaded_by} · {(item.size / 1024).toFixed(1)} KB
-                          </span>
-                          {canEdit && (
-                            <Button
-                              variant="ghost"
-                              title="删除附件"
-                              onClick={() => removeAttachment.mutate(item.id)}
-                            >
-                              <X size={14} />
-                            </Button>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                    {canEdit && (
-                      <label className="upload-label">
-                        <Upload size={15} />
-                        上传附件（最大 5MB）
-                        <input
-                          type="file"
-                          className="sr-only"
-                          onChange={(e) => {
-                            const file = e.target.files?.[0];
-                            if (file) upload.mutate(file);
-                            e.target.value = "";
-                          }}
-                        />
-                      </label>
-                    )}
-                    <Feedback error={upload.error ?? removeAttachment.error} />
-                  </section>
+    <RecordSheetFrame
+      viewName={view.name}
+      data={data}
+      codeCount={codeLinks.data?.length ?? 0}
+      actionsRef={actionsRef}
+      onClose={onClose}
+      onDelete={canDelete ? async () => {
+        const confirmed = await confirm({
+          title: "确认删除该记录？",
+          description: "历史版本与审计仍保留。",
+          confirmText: "删除记录",
+          destructive: true,
+        });
+        if (confirmed) remove.mutate();
+      } : undefined}
+    >
+      <Feedback error={detail.error ?? remove.error} loading={detail.isPending} />
+      {record && data && (
+        <RecordForm
+          key={record.id}
+          projectId={projectId}
+          viewKey={view.key}
+          view={view}
+          record={record}
+          variant="sheet"
+          canEdit={canEdit}
+          actionsHost={actionsHost}
+          sections={
+            <>
+              {(data.waits.length > 0 || data.tasks.length > 0) && (
+                <div data-sheet-section="flow" className="record-flows">
                   {data.waits.length > 0 && (
                     <section className="detail-section">
                       <h3>
@@ -1678,7 +1318,7 @@ function RecordSheet({
                   {data.tasks.length > 0 && (
                     <section className="detail-section">
                       <h3>
-                        <GitBranch size={15} /> 流程任务
+                        <ListChecks size={16} /> 流程任务
                       </h3>
                       {data.tasks.map((task) => (
                         <div className="task-card" key={task.id}>
@@ -1687,17 +1327,17 @@ function RecordSheet({
                               {task.flow_name}
                               {task.range_key !== "full" ? ` · ${task.range_name}` : ""}
                             </strong>
-                            <span className="tag">{task.node_name}</span>
+                            <span className="tag record-node">{task.node_name}</span>
                             <span className="tag">{taskModeLabels[task.mode] ?? task.mode}</span>
-                            <span className="tag">
+                            <span className="tag record-task-state">
                               {taskStatusLabels[task.status] ?? task.status}
                             </span>
                             {task.assignee && (
                               <span className="muted text-xs">办理人 {task.assignee}</span>
                             )}
                             {task.due_at && (
-                              <span className="muted text-xs">
-                                期限 {formatTime(task.due_at)}
+                              <span className="record-deadline">
+                                <Clock size={13}/> 期限 {formatTime(task.due_at)}
                               </span>
                             )}
                           </div>
@@ -1709,86 +1349,308 @@ function RecordSheet({
                       ))}
                     </section>
                   )}
-                  <section className="detail-section">
-                    <h3>
-                      <MessageSquare size={15} /> 评论
-                    </h3>
-                    {data.comments.length === 0 && <p className="muted text-sm">暂无评论</p>}
-                    <ul className="comment-list">
-                      {data.comments.map((item) => (
-                        <li key={item.id}>
-                          <div className="row justify-between">
-                            <strong>{item.author}</strong>
-                            <span className="muted text-xs">{formatTime(item.created_at)}</span>
-                          </div>
-                          <p>{item.body}</p>
-                          <Button
-                            variant="link"
-                            className="negative text-xs"
-                            onClick={() => removeComment.mutate(item.id)}
-                          >
-                            删除
-                          </Button>
-                        </li>
-                      ))}
-                    </ul>
-                    <div className="row gap-2 items-start">
-                      <textarea
-                        rows={2}
-                        placeholder="写下评论，其他人可在此跟进"
-                        value={comment}
-                        onChange={(e) => setComment(e.target.value)}
-                      />
+                </div>
+              )}
+              <section className="detail-section" data-sheet-section="comments">
+                <h3>
+                  <MessageSquare size={15} /> 评论
+                </h3>
+                <ul className="comment-list">
+                  {data.comments.map((item) => (
+                    <li key={item.id}>
+                      <div className="row justify-between">
+                        <strong>{item.author}</strong>
+                        <span className="muted text-xs">{formatTime(item.created_at)}</span>
+                      </div>
+                      <p>{item.body}</p>
                       <Button
-                        disabled={!comment.trim() || addComment.isPending}
-                        onClick={() => addComment.mutate()}
+                        variant="link"
+                        className="negative text-xs"
+                        onClick={() => removeComment.mutate(item.id)}
                       >
-                        发送
+                        删除
                       </Button>
-                    </div>
-                    <Feedback error={addComment.error ?? removeComment.error} />
-                  </section>
-                  <RecordPlanSection
-                    key={record.id}
+                    </li>
+                  ))}
+                </ul>
+                <div className="record-compose">
+                  <textarea
+                    rows={2}
+                    aria-label="写下评论"
+                    onKeyDown={(event) => {
+                      if (
+                        (event.metaKey || event.ctrlKey) &&
+                        event.key === "Enter" &&
+                        !event.nativeEvent.isComposing &&
+                        comment.trim() &&
+                        !addComment.isPending
+                      ) {
+                        event.preventDefault();
+                        addComment.mutate();
+                      }
+                    }}
+                    placeholder="写下评论，其他人可在此跟进"
+                    value={comment}
+                    onChange={(e) => setComment(e.target.value)}
+                  />
+                  <Button
+                    title="发送评论 (⌘ / Ctrl + Enter)"
+                    disabled={!comment.trim() || addComment.isPending}
+                    onClick={() => addComment.mutate()}
+                  >
+                    <Send size={14} /> 发送
+                  </Button>
+                </div>
+                <Feedback error={addComment.error ?? removeComment.error} />
+              </section>
+              <section className="detail-section" data-sheet-section="links">
+                <h3>
+                  <Link2 size={15} /> 关联记录
+                </h3>
+                {data.links.length === 0 && <p className="muted text-sm">暂无关联</p>}
+                <ul className="link-list">
+                  {data.links.map((link) => (
+                    <li key={link.id}>
+                      <span className="tag">{link.direction === "out" ? "关联到" : "被关联"}</span>
+                      {link.kind === "depends" && <span className="tag">依赖</span>}
+                      {link.to_revision && <span className="tag">v{link.to_revision}</span>}
+                      <span>{link.title || link.record_id}</span>
+                      {canEdit && (
+                        <Button
+                          variant="ghost"
+                          title="移除关联"
+                          onClick={() => removeLink.mutate(link.id)}
+                        >
+                          <X size={14} />
+                        </Button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+                {canEdit && (
+                  <div className="row gap-2 link-add-row">
+                    <select
+                      aria-label="关联类型"
+                      className="link-kind-select"
+                      value={linkKind}
+                      onChange={(e) => setLinkKind(e.target.value)}
+                    >
+                      <option value="related">相关</option>
+                      <option value="depends">依赖</option>
+                    </select>
+                    <input
+                      aria-label="引用版本"
+                      type="number"
+                      min={1}
+                      placeholder="版本"
+                      value={linkRevision}
+                      onChange={(e) => setLinkRevision(e.target.value)}
+                    />
+                    <select aria-label="选择记录" value={linkTarget} onChange={(e) => setLinkTarget(e.target.value)}>
+                      <option value="">选择记录</option>
+                      {options.data
+                        ?.filter((item) => item.id !== recordId)
+                        .map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.title || "未命名"}
+                          </option>
+                        ))}
+                    </select>
+                    <Button
+                      variant="outline"
+                      disabled={!linkTarget || addLink.isPending}
+                      onClick={() => addLink.mutate()}
+                    >
+                      <Plus size={15} />
+                      添加关联
+                    </Button>
+                  </div>
+                )}
+                <Feedback error={addLink.error ?? removeLink.error} />
+              </section>
+              <section className="detail-section">
+                <h3>
+                  <GitBranch size={15} /> 代码关联
+                </h3>
+                {codeEvidence.data && (
+                  <p className="muted text-sm">
+                    托管证据：{codeEvidence.data.ready ? "已满足" : "待补齐"}
+                    {codeEvidence.data.required_repositories > 0
+                      ? `（必需仓库 ${codeEvidence.data.required_repositories} 个）`
+                      : "（无必需仓库）"}
+                    {codeEvidence.data.repositories
+                      .filter((repo) => repo.require_hosted_evidence && !repo.ready)
+                      .map((repo) => ` ${repo.repository_full_name}：${repo.missing.join("、")}`)
+                      .join("")}
+                  </p>
+                )}
+                {codeLinks.data?.length === 0 && (
+                  <p className="muted text-sm">暂无代码关联</p>
+                )}
+                <ul className="link-list">
+                  {codeLinks.data?.map((link) => (
+                    <li key={link.id}>
+                      <span className="tag">{codeKindLabels[link.kind] ?? link.kind}</span>
+                      <span className="mono">{link.reference}</span>
+                      {link.title && <span>{link.title}</span>}
+                      <span className="muted text-xs">{link.repository_full_name}</span>
+                      {canEdit && (
+                        <Button
+                          variant="ghost"
+                          title="移除代码关联"
+                          onClick={() => removeCodeLink.mutate(link.id)}
+                        >
+                          <X size={14} />
+                        </Button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+                {canEdit && (
+                  <div className="row gap-2 link-add-row code-link-add">
+                    <select
+                      aria-label="关联仓库"
+                      value={codeRepositoryId}
+                      onChange={(event) => setCodeRepositoryId(event.target.value)}
+                    >
+                      <option value="">选择仓库</option>
+                      {codeRepositories.data
+                        ?.filter((item) => item.status === "active")
+                        .map((item) => (
+                          <option key={item.repository_id} value={item.repository_id}>
+                            {item.repository_full_name}
+                          </option>
+                        ))}
+                    </select>
+                    <select
+                      aria-label="代码对象类型"
+                      value={codeKind}
+                      onChange={(event) => setCodeKind(event.target.value)}
+                    >
+                      {Object.entries(codeKindLabels).map(([value, label]) => (
+                        <option key={value} value={value}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      aria-label="代码对象引用"
+                      placeholder="分支、提交、编号或 UUID"
+                      value={codeReference}
+                      onChange={(event) => setCodeReference(event.target.value)}
+                    />
+                    <input
+                      aria-label="代码对象名称"
+                      placeholder="标题（可选）"
+                      value={codeTitle}
+                      onChange={(event) => setCodeTitle(event.target.value)}
+                    />
+                    <Button
+                      variant="outline"
+                      disabled={!codeRepositoryId || !codeReference.trim() || addCodeLink.isPending}
+                      onClick={() => addCodeLink.mutate()}
+                    >
+                      <Plus size={15} />
+                      添加代码关联
+                    </Button>
+                  </div>
+                )}
+                <Feedback error={addCodeLink.error ?? removeCodeLink.error} />
+              </section>
+              <section className="detail-section" data-sheet-section="files">
+                <h3>
+                  <Paperclip size={15} /> 附件
+                </h3>
+                {data.attachments.length === 0 && <p className="muted text-sm">暂无附件</p>}
+                <ul className="link-list">
+                  {data.attachments.map((item) => (
+                    <li key={item.id}>
+                      <a
+                        href={`/api/v1/projects/${projectId}/attachments/${item.id}`}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        {item.name}
+                      </a>
+                      <span className="tag">v{item.version}</span>
+                      <span className="muted text-xs">
+                        {item.uploaded_by} · {(item.size / 1024).toFixed(1)} KB
+                      </span>
+                      {canEdit && (
+                        <Button
+                          variant="ghost"
+                          title="删除附件"
+                          onClick={() => removeAttachment.mutate(item.id)}
+                        >
+                          <X size={14} />
+                        </Button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+                {canEdit && (
+                  <label className="upload-label">
+                    <Upload size={15} />
+                    上传附件（最大 5MB）
+                    <input
+                      type="file"
+                      className="sr-only"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) upload.mutate(file);
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
+                )}
+                <Feedback error={upload.error ?? removeAttachment.error} />
+              </section>
+              <div className="record-schedule" data-sheet-section="plan">
+                <RecordPlanSection
+                  key={record.id}
+                  projectId={projectId}
+                  recordId={record.id}
+                  viewKey={view.key}
+                  recordTitle={record.title}
+                  recordRevision={record.revision}
+                  canEdit={canEdit}
+                />
+                <RecordCostSection projectId={projectId} recordId={record.id} />
+              </div>
+              <section className="detail-section" data-sheet-section="history">
+                <h3>
+                  <History size={15} /> 流转历史
+                </h3>
+                <ul className="history-list">
+                  {data.history.map((item) => (
+                    <li key={item.revision}>
+                      <button
+                        type="button"
+                        aria-pressed={revision === item.revision}
+                        onClick={() => setRevision(revision === item.revision ? null : item.revision)}
+                      >
+                        <span>v{item.revision}</span>
+                        <strong>{item.title || "未命名"}</strong>
+                        <span>{item.created_by} · {formatTime(item.created_at)}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                {revision !== null && record && (
+                  <RevisionSnapshot
                     projectId={projectId}
                     recordId={record.id}
-                    viewKey={view.key}
-                    recordTitle={record.title}
-                    recordRevision={record.revision}
-                    canEdit={canEdit}
+                    revision={revision}
+                    view={view}
+                    current={data?.record}
                   />
-                  <RecordCostSection projectId={projectId} recordId={record.id} />
-                  <section className="detail-section">
-                    <h3>
-                      <History size={15} /> 流转历史
-                    </h3>
-                    <ul className="history-list">
-                      {data.history.map((item) => (
-                        <li key={item.revision}>
-                          <button type="button" onClick={() => setRevision(item.revision)}>
-                            v{item.revision} · {item.title || "未命名"} · {item.created_by} ·{" "}
-                            {formatTime(item.created_at)}
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                    {revision !== null && record && (
-                      <RevisionSnapshot
-                        projectId={projectId}
-                        recordId={record.id}
-                        revision={revision}
-                        view={view}
-                        current={data?.record}
-                      />
-                    )}
-                  </section>
-                </>
-              }
-            />
-          </div>
-        )}
-      </aside>
-    </div>
+                )}
+              </section>
+            </>
+          }
+        />
+      )}
+    </RecordSheetFrame>
   );
 }
 
@@ -2052,7 +1914,13 @@ function StartFlowDialog({
   );
 }
 
-export function ProjectWorkspace({ projectId, viewKey }: { projectId: string; viewKey?: string }) {
+export function ProjectWorkspace({
+  projectId, viewKey, tenant,
+}: {
+  projectId: string;
+  viewKey?: string;
+  tenant: string;
+}) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const sourceInstance = searchParams.get("instance");
@@ -2098,7 +1966,7 @@ export function ProjectWorkspace({ projectId, viewKey }: { projectId: string; vi
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState("updated");
   const [q, setQ] = useState("");
-  const [display, setDisplay] = useState("list");
+  const [modeOverride, setModeOverride] = useState<{ layout?: string; mode: string }>();
   const layoutName = searchParams.get("layout");
   const layout = view.data?.layouts?.find((item) => item.name === layoutName);
   const configured = (form: "create_form" | "edit_form") => {
@@ -2117,8 +1985,14 @@ export function ProjectWorkspace({ projectId, viewKey }: { projectId: string; vi
   const [started, setStarted] = useState<Models["InstanceMutation"] | null>(null);
   const [creating, setCreating] = useState(false);
   const [selected, setSelected] = useState<string | null>(() => searchParams.get("record"));
+  const status = searchParams.get("status") ?? "";
+  useEffect(() => {
+    if (search.trim() === q) return;
+    const timer = window.setTimeout(() => setQ(search.trim()), 300);
+    return () => window.clearTimeout(timer);
+  }, [q, search]);
   const list = useInfiniteQuery({
-    ...recordsQuery(projectId, viewKey ?? "", q, sort),
+    ...recordsQuery(projectId, viewKey ?? "", q, sort, status),
     enabled: Boolean(viewKey && view.data),
   });
   useEffect(() => {
@@ -2152,9 +2026,10 @@ export function ProjectWorkspace({ projectId, viewKey }: { projectId: string; vi
       replace: true,
     });
   }, [recordParam, viewKey, views.data, linkedRecordView, sourceInstance, navigate, projectId]);
-  useEffect(() => {
-    if (view.data) setDisplay(layout?.display ?? view.data.display);
-  }, [view.data, layout]);
+  const display =
+    modeOverride && modeOverride.layout === layout?.name
+      ? modeOverride.mode
+      : layout?.display ?? view.data?.display ?? "list";
   const rows = list.data?.pages.flatMap((page) => page.items) ?? [];
   const rowDetails = useQueries({
     queries: rows.map((record) => ({
@@ -2171,16 +2046,24 @@ export function ProjectWorkspace({ projectId, viewKey }: { projectId: string; vi
     rows.map((record, index) => [record.id, rowDetails[index]?.data?.tasks] as const),
   );
   const canStartFlowFromRows = Boolean(
-    flows.data?.some(
+    !project.data?.archived && flows.data?.some(
       (flow) => flow.manual_trigger_keys.length > 0 && flow.input_view === viewKey,
     ),
   );
-  const canCreate = view.data?.allowed_actions.includes("create") ?? false;
+  const canCreate = !project.data?.archived && view.data?.allowed_actions.includes("create");
   const client = useQueryClient();
   const renderView = viewKey && view.data;
+  const total = list.data?.pages[0]?.total ?? 0;
+  const resetFilters = () => {
+    setQ("");
+    setSearch("");
+    const next = new URLSearchParams(searchParams);
+    next.delete("status");
+    setSearchParams(next, { replace: true });
+  };
   return (
     <>
-      <Feedback error={project.error ?? views.error} />
+      <Feedback error={project.error ?? views.error ?? view.error} />
       {started && (
         <p className="notice ok">
           流程已发起，当前节点：{started.current_node}。<Link to="/inbox">前往收件箱处理</Link>
@@ -2195,43 +2078,50 @@ export function ProjectWorkspace({ projectId, viewKey }: { projectId: string; vi
         </div>
       )}
       {renderView && (
-        <section className="project-content">
-          <div className="view-title">
-            <div>
-              <h2>{view.data?.name}</h2>
-              {view.data?.description && <p className="muted text-sm">{view.data.description}</p>}
-            </div>
-            <div className="row gap-2">
-              <Button variant="outline" onClick={() => client.invalidateQueries()}>
-                <RefreshCw size={15} />
-                刷新
-              </Button>
-              {Boolean(view.data?.layouts?.length) && (
-                <select
-                  aria-label="切换业务视图"
-                  value={layout?.name ?? ""}
-                  onChange={(event) => {
-                    const next = new URLSearchParams(searchParams);
-                    if (event.target.value) next.set("layout", event.target.value);
-                    else next.delete("layout");
-                    setSearchParams(next);
-                  }}
-                >
-                  <option value="">默认视图</option>
-                  {view.data?.layouts?.map((item) => (
-                    <option key={item.name} value={item.name}>
-                      {item.name}
-                    </option>
-                  ))}
-                </select>
-              )}
+        <section className="record-view">
+          <RecordOverview
+            projectId={projectId}
+            view={renderView}
+            query={q}
+            sort={sort}
+            status={status}
+            onStatus={(value) => {
+              const next = new URLSearchParams(searchParams);
+              if (value) next.set("status", value);
+              else next.delete("status");
+              setSearchParams(next, { replace: true });
+            }}
+          >
+            {Boolean(view.data?.layouts?.length) && (
+              <select
+                aria-label="切换业务视图"
+                value={layout?.name ?? ""}
+                onChange={(event) => {
+                  const next = new URLSearchParams(searchParams);
+                  if (event.target.value) next.set("layout", event.target.value);
+                  else next.delete("layout");
+                  setSearchParams(next);
+                }}
+              >
+                <option value="">默认视图</option>
+                {view.data?.layouts?.map((item) => (
+                  <option key={item.name} value={item.name}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </RecordOverview>
+          <div className="rv-panel">
+            <div className="rv-tools">
               <div className="segmented">
                 {displayModes.map((mode) => (
                   <button
                     key={mode.value}
                     type="button"
                     className={display === mode.value ? "active" : ""}
-                    onClick={() => setDisplay(mode.value)}
+                    aria-pressed={display === mode.value}
+                    onClick={() => setModeOverride({ layout: layout?.name, mode: mode.value })}
                     title={mode.label}
                   >
                     {mode.value === "list" && <List size={15} />}
@@ -2241,103 +2131,129 @@ export function ProjectWorkspace({ projectId, viewKey }: { projectId: string; vi
                   </button>
                 ))}
               </div>
+              <form
+                className="inputIcon"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setQ(search.trim());
+                }}
+              >
+                <Search size={15} />
+                <input
+                  type="search"
+                  aria-label="搜索记录"
+                  placeholder="搜索标题或正文"
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    if (!e.target.value) setQ("");
+                  }}
+                />
+              </form>
+              <div className="rv-sort">
+                <ArrowDownWideNarrow size={16} />
+                <select aria-label="排序" value={sort} onChange={(e) => setSort(e.target.value)}>
+                  <option value="updated">最近更新</option>
+                  <option value="created">最近创建</option>
+                  <option value="title">按标题</option>
+                </select>
+              </div>
               <Button
                 variant="outline"
+                className="view-columns"
+                aria-label="显示列"
                 disabled={Boolean(layout?.columns?.length)}
-                title={layout?.columns?.length ? "列由模板布局指定" : undefined}
+                title={layout?.columns?.length ? "列由模板布局指定" : "显示列"}
                 onClick={() => setColumnsOpen(true)}
               >
                 <Columns3 size={15} />
-                显示列
+                <span>显示列</span>
+              </Button>
+              <Button
+                variant="outline"
+                className="view-refresh"
+                aria-label="刷新"
+                title="刷新"
+                onClick={() => client.invalidateQueries()}
+              >
+                <RefreshCw size={15} />
               </Button>
               {canCreate && (
-                <Button
-                  onClick={() => {
-                    setCreating(true);
-                  }}
-                >
-                  <Plus size={15} />
+                <Button className="view-create" onClick={() => setCreating(true)}>
+                  <Plus size={16} />
                   新增记录
                 </Button>
               )}
             </div>
-          </div>
-          <div className="toolbar">
-            <form
-              className="inputIcon"
-              onSubmit={(e) => {
-                e.preventDefault();
-                setQ(search.trim());
-              }}
-            >
-              <Search size={15} />
-              <input
-                type="search"
-                aria-label="搜索记录"
-                placeholder="搜索标题或正文，回车查询"
-                value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
-                  if (!e.target.value) setQ("");
+            <Feedback error={list.error} loading={list.isPending} />
+            {!rows.length && list.isSuccess && (
+              <div className="rv-empty">
+                <ListTree size={30} />
+                <h2>{q || status ? "没有匹配的记录" : "暂无记录"}</h2>
+                {q || status ? (
+                  <Button variant="link" onClick={resetFilters}>清除筛选</Button>
+                ) : canCreate ? (
+                  <p>点击「新增记录」添加第一条记录。</p>
+                ) : null}
+              </div>
+            )}
+            {rows.length > 0 && (
+              <RecordsTable
+                projectId={projectId}
+                rows={rows}
+                view={configured("edit_form")}
+                members={names}
+                display={display}
+                onOpen={(recordId) => {
+                  setSelected(recordId);
+                  setSearchParams(
+                    (previous) => {
+                      const next = new URLSearchParams(previous);
+                      next.set("record", recordId);
+                      return next;
+                    },
+                    { replace: true },
+                  );
                 }}
+                projectName={project.data?.name}
+                tenant={tenant}
+                tasksByRecord={tasksByRecord}
+                renderTask={(record, task) => (
+                  <TaskActions projectId={projectId} record={record} task={task} />
+                )}
+                visibleViews={views.data ?? []}
+                onStartFlow={
+                  canStartFlowFromRows
+                    ? (recordId) => {
+                        setFlowPresetRecord(recordId);
+                        setFlowOpen(true);
+                      }
+                    : undefined
+                }
               />
-            </form>
-            <select aria-label="排序" value={sort} onChange={(e) => setSort(e.target.value)}>
-              <option value="updated">最近更新</option>
-              <option value="created">最近创建</option>
-              <option value="title">按标题</option>
-            </select>
-            {list.data && <span className="muted text-sm">共 {list.data.pages[0]?.total ?? 0} 条</span>}
+            )}
+            {list.isSuccess && (
+              <div className="rv-footer">
+                <output>
+                  {rows.length < total ? `已显示 ${rows.length} 条，` : ""}共 {total} 条记录
+                </output>
+                {(q || status) && rows.length > 0 && (
+                  <button type="button" onClick={resetFilters}><X size={14} />清除筛选</button>
+                )}
+              </div>
+            )}
+            {list.hasNextPage && rows.length < total && (
+              <div className="center mt-4">
+                <Button
+                  variant="outline"
+                  disabled={list.isFetchingNextPage}
+                  onClick={() => list.fetchNextPage()}
+                >
+                  {list.isFetchingNextPage ? "加载中…" : "加载更多"}
+                </Button>
+              </div>
+            )}
           </div>
-          <Feedback error={list.error} loading={list.isPending} />
-          {rows.length === 0 && !list.isPending && (
-            <div className="empty">
-              <h2>暂无记录</h2>
-              <p className="muted">
-                {q ? "没有匹配的记录，试试其他关键词。" : "点击“新增记录”开始第一条数据。"}
-              </p>
-            </div>
-          )}
-          {rows.length > 0 && (
-            <RecordsTable
-              projectId={projectId}
-              rows={rows}
-              view={configured("edit_form")}
-              members={names}
-              display={display}
-              onOpen={(recordId) => {
-                setSelected(recordId);
-                setSearchParams(
-                  (previous) => {
-                    const next = new URLSearchParams(previous);
-                    next.set("record", recordId);
-                    return next;
-                  },
-                  { replace: true },
-                );
-              }}
-              tasksByRecord={tasksByRecord}
-              onStartFlow={
-                canStartFlowFromRows
-                  ? (recordId) => {
-                      setFlowPresetRecord(recordId);
-                      setFlowOpen(true);
-                    }
-                  : undefined
-              }
-            />
-          )}
-          {list.hasNextPage && (
-            <div className="center mt-4">
-              <Button
-                variant="outline"
-                disabled={list.isFetchingNextPage}
-                onClick={() => list.fetchNextPage()}
-              >
-                {list.isFetchingNextPage ? "加载中…" : "加载更多"}
-              </Button>
-            </div>
-          )}
         </section>
       )}
       {columnsOpen && view.data && viewKey && (
@@ -2372,6 +2288,7 @@ export function ProjectWorkspace({ projectId, viewKey }: { projectId: string; vi
       )}
       {selected && view.data && (
         <RecordSheet
+          key={selected}
           projectId={projectId}
           view={configured("edit_form")}
           recordId={selected}
@@ -2393,7 +2310,7 @@ export function ProjectWorkspace({ projectId, viewKey }: { projectId: string; vi
           <Archive size={15} /> 项目已归档，当前仅可浏览。
         </p>
       )}
-      {!renderView && !views.isPending && views.data && views.data.length > 0 && (
+      {!renderView && !view.error && !views.isPending && views.data && views.data.length > 0 && (
         <p className="muted">正在打开视图…</p>
       )}
       {sourceInstance && (

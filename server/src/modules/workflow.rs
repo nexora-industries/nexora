@@ -122,6 +122,15 @@ pub struct NodeDef {
     pub instructions: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub maps: Vec<RecordMap>,
+    /// 节点必须由具备这些业务能力的项目授权承担（docs/16 4.2）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_capabilities: Vec<String>,
+    /// 交付约定，例如 `{"action":"submit","evidence":"code_change_or_no_change_reason"}`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<Value>,
+    /// 阻塞时的处理方式；`manual_takeover` 表示停止自动执行并交回人工。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_blocked: Option<String>,
 }
 
 fn default_mode() -> String {
@@ -153,6 +162,9 @@ pub struct Executor {
     pub agent: Option<String>,
     #[serde(default)]
     pub agent_version: Option<i32>,
+    /// 模板局部职责标识；项目把该职责分配给一个项目授权，运行时解析。
+    #[serde(default)]
+    pub role_key: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
@@ -737,6 +749,22 @@ pub fn validate_workflow(def: &TemplateDef) -> Vec<ValidationError> {
     };
     let view_keys: HashSet<&str> = def.views.iter().map(|v| v.key.as_str()).collect();
     let all_flow_keys: HashSet<&str> = def.flows.iter().map(|f| f.key.as_str()).collect();
+    let mut agent_role_keys: HashSet<String> = HashSet::new();
+    for (ri, role) in def.agent_roles.iter().enumerate() {
+        let rb = format!("agent_roles[{ri}]");
+        if !valid_key(&role.key) {
+            push(
+                format!("{rb}.key"),
+                "职责标识需以小写字母开头，仅含小写字母、数字和下划线".into(),
+            );
+        }
+        if !agent_role_keys.insert(role.key.clone()) {
+            push(format!("{rb}.key"), "职责标识重复".into());
+        }
+        if role.name.trim().is_empty() {
+            push(format!("{rb}.name"), "职责名称不能为空".into());
+        }
+    }
     if def
         .flows
         .iter()
@@ -822,8 +850,19 @@ pub fn validate_workflow(def: &TemplateDef) -> Vec<ValidationError> {
                         }
                     }
                     "agent" => {
-                        if exec.agent.as_deref().unwrap_or("").trim().is_empty() {
-                            push(format!("{nb}.executor.agent"), "请选择执行智能体".into());
+                        let agent = exec.agent.as_deref().unwrap_or("").trim();
+                        let role_key = exec.role_key.as_deref().unwrap_or("").trim();
+                        if agent.is_empty() && role_key.is_empty() {
+                            push(
+                                format!("{nb}.executor.agent"),
+                                "请选择执行智能体，或声明模板职责".into(),
+                            );
+                        }
+                        if !role_key.is_empty() && !agent_role_keys.contains(role_key) {
+                            push(
+                                format!("{nb}.executor.role_key"),
+                                format!("职责不存在：{role_key}"),
+                            );
                         }
                     }
                     other => push(
@@ -831,6 +870,14 @@ pub fn validate_workflow(def: &TemplateDef) -> Vec<ValidationError> {
                         format!("未知的执行者类型：{other}"),
                     ),
                 },
+            }
+            for (ci, capability) in node.required_capabilities.iter().enumerate() {
+                if !super::agent_access::KNOWN_CAPABILITIES.contains(&capability.as_str()) {
+                    push(
+                        format!("{nb}.required_capabilities[{ci}]"),
+                        format!("未知能力：{capability}"),
+                    );
+                }
             }
             if !["direct", "claim", "countersign"].contains(&node.mode.as_str()) {
                 push(format!("{nb}.mode"), "办理方式无效".into());
@@ -3827,6 +3874,7 @@ async fn begin_instance(
             }
         }
     }
+    let role_assignments = resolve_role_assignments(tx, loaded, flow, &range).await?;
     let definition = super::policy::freeze(flow, def);
     let instance_id: Uuid = sqlx::query_scalar(
         "INSERT INTO flow_instances(tenant_id,project_id,flow_key,flow_name,range_key,range_name,definition,inputs,started_by,trigger_key,trigger_type)
@@ -3844,6 +3892,21 @@ async fn begin_instance(
     .bind(trigger_type)
     .fetch_one(&mut **tx)
     .await?;
+    for assignment in &role_assignments {
+        sqlx::query(
+            "INSERT INTO instance_agent_roles(tenant_id,instance_id,role_key,assignment_no,
+               binding_id,binding_revision,reason,assigned_by)
+             VALUES(current_tenant(),$1,$2,1,$3,$4,'流程启动冻结',$5)
+             ON CONFLICT(instance_id,role_key,assignment_no) DO NOTHING",
+        )
+        .bind(instance_id)
+        .bind(&assignment.role_key)
+        .bind(assignment.binding_id)
+        .bind(assignment.binding_revision)
+        .bind(member)
+        .execute(&mut **tx)
+        .await?;
+    }
     for record_id in &record_ids {
         sqlx::query(
             "INSERT INTO instance_records(tenant_id,project_id,instance_id,record_id,record_revision,start_revision,kind,node_key,round)
@@ -4357,6 +4420,7 @@ pub(crate) struct DelegationTaskContext {
     pub record_revision: i32,
     pub completion_action: String,
     pub input_snapshot: Value,
+    pub required_capabilities: Vec<String>,
 }
 
 pub(crate) async fn delegation_task_context(
@@ -4433,6 +4497,7 @@ pub(crate) async fn delegation_task_context(
         task_version: task.version,
         record_revision: record.revision,
         completion_action: completion_action.to_owned(),
+        required_capabilities: node.required_capabilities.clone(),
         input_snapshot: json!({
             "project_id": project_id,
             "task_id": task_id,
@@ -5180,7 +5245,230 @@ fn agent_id_of(node: &NodeDef) -> Option<Uuid> {
     })
 }
 
-type AgentChunk = (String, String, i32, i32);
+struct ResolvedNodeAgent {
+    agent_id: Uuid,
+    agent_version: i32,
+    agent_name: String,
+    definition: Value,
+    active: bool,
+    binding_id: Option<Uuid>,
+    binding_revision: Option<i32>,
+}
+
+/// 解析节点执行者：角色节点只能读启动时冻结的实例职责分配；旧节点按
+/// executor.agent/agent_version 解析。两者都返回实际使用的版本与定义。
+async fn resolve_node_agent(
+    tx: &mut Tx,
+    instance_id: Uuid,
+    node: &NodeDef,
+) -> Result<Option<ResolvedNodeAgent>> {
+    let Some(executor) = node.executor.as_ref() else {
+        return Ok(None);
+    };
+    if executor.kind != "agent" {
+        return Ok(None);
+    }
+    let (agent_id, pinned, binding_id, binding_revision) = if let Some(role_key) = executor
+        .role_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let row: Option<(Uuid, i32, Uuid, i32)> = sqlx::query_as(
+            "SELECT iar.binding_id,iar.binding_revision,br.agent_id,br.agent_version
+                 FROM instance_agent_roles iar
+                 JOIN agent_binding_revisions br
+                   ON br.tenant_id=iar.tenant_id AND br.binding_id=iar.binding_id
+                  AND br.revision=iar.binding_revision
+                 WHERE iar.instance_id=$1 AND iar.role_key=$2
+                 ORDER BY iar.assignment_no DESC LIMIT 1",
+        )
+        .bind(instance_id)
+        .bind(role_key)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let Some((binding_id, binding_revision, agent_id, agent_version)) = row else {
+            return Ok(None);
+        };
+        (
+            agent_id,
+            Some(agent_version),
+            Some(binding_id),
+            Some(binding_revision),
+        )
+    } else {
+        let Some(agent_id) = agent_id_of(node) else {
+            return Ok(None);
+        };
+        (agent_id, executor.agent_version, None, None)
+    };
+    let agent_row: Option<(String, Value, i32, bool)> = if let Some(version) = pinned {
+        sqlx::query_as(
+            "SELECT a.name,av.snapshot,av.version,a.active FROM agents a
+             JOIN agent_versions av ON av.agent_id=a.id AND av.version=$2 WHERE a.id=$1",
+        )
+        .bind(agent_id)
+        .bind(version)
+        .fetch_optional(&mut **tx)
+        .await?
+    } else {
+        sqlx::query_as("SELECT name,draft,version,active FROM agents WHERE id=$1")
+            .bind(agent_id)
+            .fetch_optional(&mut **tx)
+            .await?
+    };
+    let Some((agent_name, definition, agent_version, active)) = agent_row else {
+        return Ok(None);
+    };
+    Ok(Some(ResolvedNodeAgent {
+        agent_id,
+        agent_version,
+        agent_name,
+        definition,
+        active,
+        binding_id,
+        binding_revision,
+    }))
+}
+
+#[derive(Clone)]
+struct FrozenRoleAssignment {
+    role_key: String,
+    binding_id: Uuid,
+    binding_revision: i32,
+}
+
+/// 按本次启动范围收集 role_key 自动节点并核对项目职责分配。
+async fn resolve_role_assignments(
+    tx: &mut Tx,
+    loaded: &Loaded,
+    flow: &FlowDef,
+    range: &EffectiveRange,
+) -> Result<Vec<FrozenRoleAssignment>> {
+    let mut roles: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    for node in &flow.nodes {
+        if !range.allows_node(&node.key) {
+            continue;
+        }
+        let Some(executor) = node.executor.as_ref() else {
+            continue;
+        };
+        if executor.kind != "agent" {
+            continue;
+        }
+        if let Some(role_key) = executor
+            .role_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            let required = roles.entry(role_key.to_owned()).or_default();
+            for capability in &node.required_capabilities {
+                required.insert(capability.clone());
+            }
+        }
+    }
+    let mut resolved = Vec::new();
+    let mut blockers = Vec::new();
+    for (role_key, required) in roles {
+        let assignment: Option<(Option<Uuid>,)> = sqlx::query_as(
+            "SELECT binding_id FROM project_agent_roles WHERE project_id=$1 AND role_key=$2",
+        )
+        .bind(loaded.row.id)
+        .bind(&role_key)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let binding_id = match assignment.and_then(|(binding,)| binding) {
+            Some(binding) => binding,
+            None => {
+                blockers.push(json!({
+                    "code":"role_unassigned","role_key":role_key,"remedy":"assign_role"
+                }));
+                continue;
+            }
+        };
+        let binding: Option<(String, i32)> = sqlx::query_as(
+            "SELECT status,current_revision FROM agent_bindings
+             WHERE id=$1 AND tenant_id=current_tenant()",
+        )
+        .bind(binding_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let Some((status, revision)) = binding else {
+            blockers.push(json!({
+                "code":"binding_missing","role_key":role_key,"binding_id":binding_id,
+                "remedy":"assign_role"
+            }));
+            continue;
+        };
+        if status != "active" {
+            blockers.push(json!({
+                "code":format!("binding_{status}"),"role_key":role_key,"binding_id":binding_id,
+                "remedy":"resume_binding"
+            }));
+            continue;
+        }
+        if revision == 0 {
+            blockers.push(json!({
+                "code":"binding_not_configured","role_key":role_key,"binding_id":binding_id,
+                "remedy":"configure_binding"
+            }));
+            continue;
+        }
+        let purpose: bool = sqlx::query_scalar(
+            "SELECT purposes @> ARRAY['workflow']::text[] FROM agent_binding_revisions
+             WHERE binding_id=$1 AND revision=$2",
+        )
+        .bind(binding_id)
+        .bind(revision)
+        .fetch_optional(&mut **tx)
+        .await?
+        .unwrap_or(false);
+        if !purpose {
+            blockers.push(json!({
+                "code":"purpose_not_allowed","role_key":role_key,"binding_id":binding_id,
+                "remedy":"enable_workflow_purpose"
+            }));
+            continue;
+        }
+        let (effective, access_blockers) =
+            super::agent_access::binding_revision_effective(tx, binding_id, revision, "workflow")
+                .await?;
+        let mut capability_blocked = false;
+        for capability in &required {
+            if !effective.iter().any(|value| value == capability) {
+                capability_blocked = true;
+                blockers.push(json!({
+                    "code":"role_capability_missing","role_key":role_key,
+                    "binding_id":binding_id,"capability":capability,
+                    "remedy":"upgrade_or_reassign"
+                }));
+            }
+        }
+        if capability_blocked {
+            let _ = access_blockers;
+            continue;
+        }
+        resolved.push(FrozenRoleAssignment {
+            role_key,
+            binding_id,
+            binding_revision: revision,
+        });
+    }
+    if !blockers.is_empty() {
+        return Err(Error::detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "agent_role_not_ready",
+            "流程职责尚未配置完成，不能启动",
+            json!({
+                "blockers":blockers,
+                "allowed_actions":["configure_agent_roles"]
+            }),
+        ));
+    }
+    Ok(resolved)
+}
 
 /// Checks whether any record revision captured as agent input has since moved
 /// or the record was deleted. Payload is `{"input_versions":[{record_id,revision}]}`.
@@ -5232,9 +5520,8 @@ struct WorkflowAgentToolContext {
     instance: InstanceRow,
     node: NodeDef,
     agent_id: Uuid,
-    agent_version: i32,
     agent_name: String,
-    def: AgentDef,
+    capabilities: Vec<String>,
 }
 
 fn workflow_tool_enabled(def: &AgentDef, name: &str) -> bool {
@@ -5246,15 +5533,16 @@ async fn workflow_agent_tool_context(
     runtime_run_id: Uuid,
     tool_name: &str,
 ) -> Result<WorkflowAgentToolContext> {
-    let run: Option<(Uuid, String, Value, Uuid)> = sqlx::query_as(
-        "SELECT r.id,r.status,r.input_versions,r.created_by
-         FROM agent_runtime_runs r JOIN agent_runtime_threads th ON th.id=r.thread_id
+    let run: Option<(Uuid, String, Value, Uuid, Option<Uuid>, Option<i32>)> = sqlx::query_as(
+        "SELECT r.id,r.status,r.input_versions,r.created_by,r.agent_id,r.agent_version
+         FROM agent_runs r JOIN agent_threads th ON th.id=r.thread_id
          WHERE r.id=$1 AND th.origin_kind='workflow_task'",
     )
     .bind(runtime_run_id)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((run_id, run_status, input_versions, member)) = run else {
+    let Some((run_id, run_status, input_versions, member, run_agent_id, run_agent_version)) = run
+    else {
         return Err(Error::new(
             StatusCode::FORBIDDEN,
             "tool_not_allowed",
@@ -5274,8 +5562,8 @@ async fn workflow_agent_tool_context(
         .ok_or_else(|| Error::new(StatusCode::CONFLICT, "conflict", "运行缺少固定任务版本"))?
         as i32;
     let task_id: Uuid = sqlx::query_scalar(
-        "SELECT th.origin_id FROM agent_runtime_threads th
-         JOIN agent_runtime_runs r ON r.thread_id=th.id
+        "SELECT th.origin_id FROM agent_threads th
+         JOIN agent_runs r ON r.thread_id=th.id
          WHERE r.id=$1 AND th.origin_kind='workflow_task'",
     )
     .bind(run_id)
@@ -5336,29 +5624,35 @@ async fn workflow_agent_tool_context(
     let node = node_of(&flow, &task.node_key)
         .cloned()
         .ok_or_else(|| Error::invalid("任务节点不存在"))?;
-    let agent_id = agent_id_of(&node).ok_or_else(|| Error::invalid("节点未配置智能体"))?;
-    let fixed_version = node
-        .executor
-        .as_ref()
-        .and_then(|executor| executor.agent_version);
-    let agent: Option<(String, Value, i32, bool)> = if let Some(version) = fixed_version {
-        sqlx::query_as(
-            "SELECT a.name,av.snapshot,av.version,a.active FROM agents a
-             JOIN agent_versions av ON av.agent_id=a.id AND av.version=$2 WHERE a.id=$1",
-        )
-        .bind(agent_id)
-        .bind(version)
-        .fetch_optional(&mut **tx)
-        .await?
-    } else {
-        sqlx::query_as("SELECT name,draft,version,active FROM agents WHERE id=$1")
+    // 已启动 Run 的 tool 上下文必须使用 Run 自己冻结的智能体版本；
+    // 实例职责被重新分配只影响之后的任务，不回写正在执行的 Run。
+    let (agent_id, agent_name, definition, active) =
+        if let (Some(agent_id), Some(agent_version)) = (run_agent_id, run_agent_version) {
+            let row: Option<(String, Value, bool)> = sqlx::query_as(
+                "SELECT a.name,av.snapshot,
+                        (a.active AND a.status='active' AND av.status='published')
+                 FROM agents a JOIN agent_versions av ON av.agent_id=a.id AND av.version=$2
+                 WHERE a.id=$1",
+            )
             .bind(agent_id)
+            .bind(agent_version)
             .fetch_optional(&mut **tx)
-            .await?
-    };
-    let Some((agent_name, definition, agent_version, active)) = agent else {
-        return Err(Error::invalid("智能体不存在"));
-    };
+            .await?;
+            let Some((name, definition, active)) = row else {
+                return Err(Error::invalid("运行引用的智能体版本不存在"));
+            };
+            (agent_id, name, definition, active)
+        } else {
+            let resolved = resolve_node_agent(tx, instance.id, &node)
+                .await?
+                .ok_or_else(|| Error::invalid("节点未配置智能体或职责尚未分配"))?;
+            (
+                resolved.agent_id,
+                resolved.agent_name,
+                resolved.definition,
+                resolved.active,
+            )
+        };
     if !active {
         return Err(Error::new(
             StatusCode::FORBIDDEN,
@@ -5375,6 +5669,9 @@ async fn workflow_agent_tool_context(
             "该智能体未获此工具授权",
         ));
     }
+    let capabilities = super::agent_access::capabilities_from_spec(
+        &serde_json::to_value(&def).unwrap_or_default(),
+    );
     Ok(WorkflowAgentToolContext {
         run_id,
         input_versions,
@@ -5383,9 +5680,8 @@ async fn workflow_agent_tool_context(
         instance,
         node,
         agent_id,
-        agent_version,
         agent_name,
-        def,
+        capabilities,
     })
 }
 
@@ -5400,24 +5696,9 @@ async fn fail_agent_task(
     message: &str,
     draft: Option<Value>,
 ) -> Result<()> {
-    let run_id: Option<Uuid> = if let Some((agent_id, version, model_id)) = agent {
-        sqlx::query_scalar(
-            "INSERT INTO agent_runs(tenant_id,project_id,agent_id,agent_version,task_id,status,input,output,model_id,created_by)
-             VALUES(current_tenant(),$1,$2,$3,$4,'failed',$5,$6,$7,$8) RETURNING id",
-        )
-        .bind(project_id)
-        .bind(agent_id)
-        .bind(version)
-        .bind(task.id)
-        .bind(json!({"node_key":node.key,"instance_id":instance.id}))
-        .bind(json!({"error":message,"draft":draft}))
-        .bind(model_id)
-        .bind(instance.started_by)
-        .fetch_optional(&mut **tx)
-        .await?
-    } else {
-        None
-    };
+    // 未成功入队（无固定执行者、模型不可用、输入过期等）时不产生正式
+    // 运行记录，也不消耗模型调用；阻塞原因写入任务动作，页面可据
+    // task_actions 的 agent_run_id 缺省说明“未启动”并给出修复入口。
     let changed = sqlx::query(
         "UPDATE tasks SET status='failed',version=version+1,updated_at=now(),action='agent_failed'
          WHERE id=$1 AND version=$2 AND status='pending'",
@@ -5437,7 +5718,15 @@ async fn fail_agent_task(
         .bind(task.id)
         .bind(instance.started_by)
         .bind(message)
-        .bind(json!({"error":message,"agent_run_id":run_id}))
+        .bind(json!({
+            "error": message,
+            "draft": draft,
+            "node_key": node.key,
+            "agent": agent.map(|(agent_id, agent_version, _)| json!({
+                "agent_id": agent_id,
+                "agent_version": agent_version
+            })),
+        }))
         .execute(&mut **tx)
         .await?;
     }
@@ -5654,7 +5943,7 @@ async fn agent_update_record(
             item["revision"] = json!(next_revision);
         }
     }
-    sqlx::query("UPDATE agent_runtime_runs SET input_versions=$2,updated_at=now() WHERE id=$1")
+    sqlx::query("UPDATE agent_runs SET input_versions=$2,updated_at=now() WHERE id=$1")
         .bind(context.run_id)
         .bind(inputs)
         .execute(&mut **tx)
@@ -5667,25 +5956,49 @@ async fn agent_start_flow(
     context: &WorkflowAgentToolContext,
     args: &Value,
 ) -> Result<Value> {
+    // 流程发起权单独授予：承担节点执行不等于可以启动其他流程。
+    if !context
+        .capabilities
+        .iter()
+        .any(|capability| capability == "flow.start")
+    {
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "flow_start_not_allowed",
+            "当前智能体版本没有流程发起能力（flow.start）",
+        ));
+    }
     let trigger_key = args
         .get("trigger_key")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| Error::invalid("trigger_key 不能为空"))?;
+    // 目标触发器声明允许的来源：按显式 agent 列表或来源节点职责（role_key）。
+    // 两者任一命中即可；都为空时不允许使用。
+    let source_role = context
+        .node
+        .executor
+        .as_ref()
+        .and_then(|executor| executor.role_key.as_deref())
+        .map(str::trim)
+        .filter(|role| !role.is_empty());
     let trigger = context
         .loaded
         .def
         .triggers
         .iter()
         .find(|trigger| {
-            trigger.key == trigger_key
-                && trigger.kind == "agent"
-                && trigger.enabled
-                && trigger
-                    .agents
-                    .iter()
-                    .any(|agent| agent == &context.agent_id.to_string())
+            if trigger.key != trigger_key || trigger.kind != "agent" || !trigger.enabled {
+                return false;
+            }
+            let agent_allowed = trigger
+                .agents
+                .iter()
+                .any(|agent| agent == &context.agent_id.to_string());
+            let role_allowed =
+                source_role.is_some_and(|role| trigger.roles.iter().any(|allowed| allowed == role));
+            agent_allowed || role_allowed
         })
         .cloned()
         .ok_or_else(|| {
@@ -5733,6 +6046,20 @@ async fn agent_start_flow(
             StatusCode::FORBIDDEN,
             "forbidden",
             "输入记录不属于当前流程实例",
+        ));
+    }
+    // 触发器的 views 声明允许的来源记录范围；为空表示不限制。
+    if !trigger.views.is_empty()
+        && record_ids.iter().any(|id| {
+            !available.iter().any(|record| {
+                record.record_id == *id && trigger.views.iter().any(|view| view == &record.view_key)
+            })
+        })
+    {
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "输入记录不在触发器的来源范围内",
         ));
     }
     if lineage_contains(
@@ -5883,21 +6210,13 @@ pub(crate) async fn complete_agent_from_tool(
         "evidence":evidence,
         "repositories":repository_results,
     });
-    sqlx::query(
-        "INSERT INTO agent_runs(id,tenant_id,project_id,agent_id,agent_version,task_id,status,input,output,model_id,created_by)
-         VALUES($1,current_tenant(),$2,$3,$4,$5,'completed',$6,$7,$8,$9)",
-    )
-    .bind(Uuid::new_v4())
-    .bind(context.task.project_id)
-    .bind(context.agent_id)
-    .bind(context.agent_version)
-    .bind(context.task.id)
-    .bind(json!({"node_key":context.node.key,"runtime_run_id":runtime_run_id}))
-    .bind(json!({"text":summary,"summary":summary,"evidence":evidence,"completion":result}))
-    .bind(context.def.model_id)
-    .bind(context.instance.started_by)
-    .execute(&mut **tx)
-    .await?;
+    // 结果写入同一条运行记录（运行状态仍由模型计算结束后决定，
+    // 业务办结分别由任务/执行记录展示）。
+    sqlx::query("UPDATE agent_runs SET result=COALESCE(result,'{}'::jsonb) || $2,updated_at=now() WHERE id=$1")
+        .bind(runtime_run_id)
+        .bind(json!({"completion":result,"summary":summary,"evidence":evidence}))
+        .execute(&mut **tx)
+        .await?;
     audit_agent_tool(tx, &context, "complete_task").await?;
     Ok(result)
 }
@@ -5964,53 +6283,30 @@ async fn execute_agent_task(
     node: &NodeDef,
     git_root: &FsPath,
 ) -> Result<()> {
-    let Some(agent_id) = agent_id_of(node) else {
-        fail_agent_task(
-            tx,
-            project_id,
-            task,
-            instance,
-            node,
-            None,
-            "节点未配置有效智能体",
-            None,
-        )
-        .await?;
-        return Ok(());
+    let resolved = match resolve_node_agent(tx, instance.id, node).await? {
+        Some(resolved) => resolved,
+        None => {
+            fail_agent_task(
+                tx,
+                project_id,
+                task,
+                instance,
+                node,
+                None,
+                "节点未配置有效智能体或职责尚未分配",
+                None,
+            )
+            .await?;
+            return Ok(());
+        }
     };
-    let fixed_version = node
-        .executor
-        .as_ref()
-        .and_then(|executor| executor.agent_version);
-    let agent_row: Option<(String, Value, i32, bool)> = if let Some(version) = fixed_version {
-        sqlx::query_as(
-            "SELECT a.name,av.snapshot,av.version,a.active FROM agents a
-             JOIN agent_versions av ON av.agent_id=a.id AND av.version=$2 WHERE a.id=$1",
-        )
-        .bind(agent_id)
-        .bind(version)
-        .fetch_optional(&mut **tx)
-        .await?
-    } else {
-        sqlx::query_as("SELECT name,draft,version,active FROM agents WHERE id=$1")
-            .bind(agent_id)
-            .fetch_optional(&mut **tx)
-            .await?
-    };
-    let Some((agent_name, draft, agent_version, active)) = agent_row else {
-        fail_agent_task(
-            tx,
-            project_id,
-            task,
-            instance,
-            node,
-            None,
-            "智能体不存在",
-            None,
-        )
-        .await?;
-        return Ok(());
-    };
+    let agent_id = resolved.agent_id;
+    let agent_version = resolved.agent_version;
+    let agent_name = resolved.agent_name;
+    let draft = resolved.definition;
+    let active = resolved.active;
+    let binding_id = resolved.binding_id;
+    let binding_revision = resolved.binding_revision;
     if !active {
         fail_agent_task(
             tx,
@@ -6151,63 +6447,6 @@ async fn execute_agent_task(
         )
         .await?;
         return Ok(());
-    }
-    let mut knowledge_refs: Vec<Value> = Vec::new();
-    let mut knowledge_snippets: Vec<String> = Vec::new();
-    if def.tools.iter().any(|tool| tool == "search_knowledge") && !def.knowledge_base_ids.is_empty()
-    {
-        let admin = super::knowledge::member_is_admin(tx, instance.started_by).await?;
-        let mut allowed_bases = Vec::new();
-        for base in &def.knowledge_base_ids {
-            if super::knowledge::can_access_base(tx, instance.started_by, admin, *base, false)
-                .await?
-            {
-                allowed_bases.push(*base);
-            }
-        }
-        let chunks: Vec<AgentChunk> = sqlx::query_as(
-            "SELECT c.content,d.name,c.document_version,c.position
-             FROM chunks c JOIN documents d ON d.id=c.document_id
-             JOIN knowledge_bases kb ON kb.id=d.knowledge_base_id
-             WHERE kb.id=ANY($1) AND d.status='indexed' AND c.document_version=d.version
-               AND (kb.project_id IS NULL OR kb.project_id=$2)
-             ORDER BY d.name,c.position LIMIT 200",
-        )
-        .bind(&allowed_bases)
-        .bind(project_id)
-        .fetch_all(&mut **tx)
-        .await?;
-        let terms: Vec<String> = format!("{} {}", def.prompt, titles.join(" "))
-            .to_lowercase()
-            .split_whitespace()
-            .filter(|term| term.chars().count() >= 2)
-            .map(str::to_owned)
-            .collect();
-        let mut scored: Vec<(usize, &AgentChunk)> = chunks
-            .iter()
-            .filter_map(|chunk| {
-                let lower = chunk.0.to_lowercase();
-                let score = terms
-                    .iter()
-                    .filter(|term| lower.contains(term.as_str()))
-                    .count();
-                (score > 0).then_some((score, chunk))
-            })
-            .collect();
-        scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-        let selected: Vec<&AgentChunk> = if scored.is_empty() {
-            chunks.iter().take(3).collect()
-        } else {
-            scored.into_iter().take(3).map(|(_, chunk)| chunk).collect()
-        };
-        for (content, document, version, position) in selected {
-            knowledge_snippets.push(content.chars().take(300).collect());
-            knowledge_refs.push(json!({
-                "document":document,
-                "version":version,
-                "position":position
-            }));
-        }
     }
     let mut record_context: Vec<String> = Vec::new();
     for (_, view_key, title, body, data, _, _) in &readable {
@@ -6373,8 +6612,8 @@ async fn execute_agent_task(
     {
         let runtime_run: Option<WorkflowRuntimeRunRow> = sqlx::query_as(
             "SELECT r.id,r.status,r.result,r.error_code,r.error_message,r.input_versions
-             FROM agent_runtime_runs r
-             JOIN agent_runtime_threads t ON t.id=r.thread_id
+             FROM agent_runs r
+             JOIN agent_threads t ON t.id=r.thread_id
              WHERE t.origin_kind='workflow_task' AND t.origin_id=$1
              ORDER BY r.created_at DESC,r.id DESC LIMIT 1",
         )
@@ -6480,7 +6719,7 @@ async fn execute_agent_task(
                         json_schema: def.output_schema.clone(),
                     },
                 };
-                super::agent_runtime::create_workflow_run(
+                let run_id = super::agent_runtime::create_workflow_run(
                     tx,
                     task.id,
                     &node.name,
@@ -6495,8 +6734,43 @@ async fn execute_agent_task(
                         "agent_name":agent_name,
                         "records":input_versions,
                         "repository_grants":repository_grants,
+                        "knowledge_base_ids":def.knowledge_base_ids,
                     }),
                 )
+                .await?;
+                let effective_scope = json!({
+                    "scenario": "workflow",
+                    "task_id": task.id,
+                    "task_version": task.version,
+                    "node_key": node.key,
+                    "capabilities": super::agent_access::capabilities_from_spec(
+                        &serde_json::to_value(&def).unwrap_or_default()
+                    ),
+                    "records": input_versions,
+                });
+                sqlx::query(
+                    "UPDATE agent_runs SET scenario='workflow',agent_id=$2,agent_version=$3,
+                       project_id=$4,requested_by=$5,effective_scope=$6,
+                       binding_id=$7,binding_revision=$8 WHERE id=$1",
+                )
+                .bind(run_id)
+                .bind(agent_id)
+                .bind(agent_version)
+                .bind(project_id)
+                .bind(instance.started_by)
+                .bind(&effective_scope)
+                .bind(binding_id)
+                .bind(binding_revision)
+                .execute(&mut **tx)
+                .await?;
+                sqlx::query(
+                    "UPDATE agent_threads SET binding_id=$2,binding_revision=$3,
+                       kind='task' WHERE id=(SELECT thread_id FROM agent_runs WHERE id=$1)",
+                )
+                .bind(run_id)
+                .bind(binding_id)
+                .bind(binding_revision)
+                .execute(&mut **tx)
                 .await?;
                 // The runtime now owns the pending task until it either calls
                 // complete_task or reaches a terminal state.
@@ -7433,8 +7707,20 @@ async fn task_action(
             Ok(Json(response))
         }
         "takeover" => {
-            if task.status != "failed" {
-                return Err(Error::invalid("只有失败任务可以人工接管"));
+            // 人工接管：失败任务，或仍有进行中委托（queued/running/waiting_action）
+            // 的任务。接管先收回原执行的写入资格，再交回本人办理；
+            // 已推送的分支、已提交的文件版本与副作用记录保持不变。
+            let active_delegation: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM task_delegations
+                 WHERE task_id=$1 AND status IN ('queued','running','waiting_action'))",
+            )
+            .bind(task_id)
+            .fetch_one(&mut *a.tx)
+            .await?;
+            if task.status != "failed" && !active_delegation {
+                return Err(Error::invalid(
+                    "只有失败任务或仍有进行中委托的任务可以人工接管",
+                ));
             }
             if !matches!(role.as_str(), "owner" | "editor") {
                 return a.deny("tasks.action", &task_id.to_string()).await;
@@ -7445,13 +7731,37 @@ async fn task_action(
             {
                 return Err(Error::invalid("接管操作不接受这些参数"));
             }
+            if active_delegation {
+                let active_runs: Vec<Option<Uuid>> = sqlx::query_scalar(
+                    "SELECT agent_run_id FROM task_delegations
+                     WHERE task_id=$1 AND status IN ('queued','running','waiting_action')
+                     FOR UPDATE",
+                )
+                .bind(task_id)
+                .fetch_all(&mut *a.tx)
+                .await?;
+                for run_id in active_runs.into_iter().flatten() {
+                    super::agent_runtime::cancel_run(&mut a.tx, run_id).await?;
+                }
+                sqlx::query(
+                    "UPDATE task_delegations SET status='cancelled',error='人工接管',
+                       finished_at=now(),updated_at=now()
+                     WHERE task_id=$1 AND status IN ('queued','running','waiting_action')",
+                )
+                .bind(task_id)
+                .execute(&mut *a.tx)
+                .await?;
+            }
+            let from_status = task.status.clone();
             let version: Option<i32> = sqlx::query_scalar(
-                "UPDATE tasks SET status='claimed',assignee_membership_id=$1,version=version+1,updated_at=now()
-                 WHERE id=$2 AND version=$3 AND status='failed' RETURNING version",
+                "UPDATE tasks SET status='claimed',assignee_membership_id=$1,version=version+1,updated_at=now(),
+                   action=NULL,completed_at=NULL,completed_by=NULL
+                 WHERE id=$2 AND version=$3 AND status=$4 RETURNING version",
             )
             .bind(a.member)
             .bind(task_id)
             .bind(task.version)
+            .bind(&from_status)
             .fetch_optional(&mut *a.tx)
             .await?;
             let Some(version) = version else {
@@ -7615,6 +7925,7 @@ async fn flow_check(
         views: loaded.def.views.clone(),
         flows: vec![flow.clone()],
         triggers: loaded.def.triggers.clone(),
+        agent_roles: Vec::new(),
     };
     let blockers: Vec<ValidationError> = validate_workflow(&def)
         .into_iter()
@@ -7822,6 +8133,10 @@ mod tests {
                 "软件研发",
                 include_str!("../../../contracts/templates/development.json"),
             ),
+            (
+                "简单研发",
+                include_str!("../../../contracts/templates/simple-development.json"),
+            ),
         ] {
             let def: TemplateDef = serde_json::from_str(json).unwrap();
             assert_eq!(def.flows.len(), 1, "{name} 应只有一个主流程");
@@ -7863,6 +8178,7 @@ mod tests {
                         membership_id: None,
                         agent: Some("a1".into()),
                         agent_version: None,
+                        role_key: None,
                     }),
                     mode: "direct".into(),
                     terminal: true,
@@ -7872,6 +8188,9 @@ mod tests {
                     plan_role: None,
                     instructions: String::new(),
                     maps: vec![],
+                    required_capabilities: Vec::new(),
+                    delivery: None,
+                    on_blocked: None,
                 }],
                 edges: vec![],
                 ranges: vec![],
@@ -7892,6 +8211,7 @@ mod tests {
                 conditions: None,
                 inputs: None,
             }],
+            agent_roles: Vec::new(),
         };
         let errors = validate_workflow(&def);
         assert!(
@@ -7909,6 +8229,7 @@ mod tests {
             views: vec![view.clone()],
             flows: vec![crate::modules::template::default_flow(&view.key)],
             triggers: vec![],
+            agent_roles: Vec::new(),
         };
         assert_eq!(def.flows.len(), 1);
         assert_eq!(def.flows[0].key, "main");
@@ -8348,6 +8669,7 @@ mod tests {
                 membership_id: None,
                 agent: None,
                 agent_version: None,
+                role_key: None,
             }),
             mode: "direct".into(),
             terminal,
@@ -8357,6 +8679,9 @@ mod tests {
             plan_role: None,
             instructions: String::new(),
             maps: vec![],
+            required_capabilities: Vec::new(),
+            delivery: None,
+            on_blocked: None,
         };
         let def = TemplateDef {
             views: vec![test_view()],
@@ -8407,6 +8732,7 @@ mod tests {
                 ],
             }],
             triggers: vec![],
+            agent_roles: Vec::new(),
         };
         let steps = simulate_steps(
             &def,
@@ -8474,6 +8800,7 @@ mod tests {
                         membership_id: None,
                         agent: None,
                         agent_version: None,
+                        role_key: None,
                     }),
                     mode: "direct".into(),
                     terminal: true,
@@ -8483,6 +8810,9 @@ mod tests {
                     plan_role: None,
                     instructions: String::new(),
                     maps: vec![],
+                    required_capabilities: Vec::new(),
+                    delivery: None,
+                    on_blocked: None,
                 }],
                 edges: vec![],
                 ranges: vec![],
@@ -8503,6 +8833,7 @@ mod tests {
                 conditions: None,
                 inputs: None,
             }],
+            agent_roles: Vec::new(),
         };
         let errors = validate_workflow(&def);
         assert!(

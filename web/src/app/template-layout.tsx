@@ -1,7 +1,9 @@
 import {
   ArrowLeft,
   Copy,
-  FileText,
+  GripVertical,
+  LayoutGrid,
+  List,
   ListTree,
   PanelsTopLeft,
   Plus,
@@ -23,7 +25,7 @@ type TemplateHead = {
   publish_enabled?: boolean;
 };
 
-type TemplateViewItem = { key: string; name: string };
+type TemplateViewItem = { key: string; name: string; display?: string | null };
 
 type TemplateRangeItem = { key: string; name: string };
 
@@ -130,10 +132,13 @@ function TemplateSidebar({
       {tab === "views" ? (
         <>
           <div className="template-side-actions">
+            <strong>
+              视图 <span>{views.length}</span>
+            </strong>
             <Tip label="新增视图">
               <span className="template-side-action">
                 <Button
-                  variant="outline"
+                  variant="ghost"
                   aria-label="新增视图"
                   onClick={() => {
                     onAddView();
@@ -147,7 +152,7 @@ function TemplateSidebar({
             <Tip label="复制当前视图">
               <span className="template-side-action">
                 <Button
-                  variant="outline"
+                  variant="ghost"
                   aria-label="复制视图"
                   onClick={() => {
                     onCopyView();
@@ -161,8 +166,8 @@ function TemplateSidebar({
             <Tip label={canRemoveView ? "删除当前视图" : "至少保留一个视图"}>
               <span className="template-side-action">
                 <Button
-                  variant="outline"
-                  className="negative"
+                  variant="ghost"
+                  className="remove-view"
                   aria-label="删除视图"
                   disabled={!canRemoveView}
                   onClick={() => {
@@ -176,18 +181,16 @@ function TemplateSidebar({
             </Tip>
           </div>
           <div className="nav-group">
-            <p className="group-label">视图</p>
             {views.length === 0 ? (
               <p className="muted text-xs px-2">暂无视图</p>
             ) : (
               views.map((view, index) => (
                 <div className="nav-item" key={view.key}>
-                  <Tip
-                    label={`${view.name}：点击切换视图，拖动可调整项目内导航顺序`}
-                  >
+                  <Tip label={`${view.name}，拖动可调整导航顺序`}>
                     <button
                       type="button"
                       draggable
+                      aria-pressed={activeView === view.key}
                       className={activeView === view.key ? "active" : ""}
                       onClick={() => {
                         onView(view.key);
@@ -199,12 +202,19 @@ function TemplateSidebar({
                       onDragOver={(event) => event.preventDefault()}
                       onDrop={(event) => {
                         event.preventDefault();
-                        const from = Number(event.dataTransfer.getData("text/view-index"));
-                        if (!Number.isNaN(from)) onMoveView(from, index);
+                        const from = event.dataTransfer.getData("text/view-index");
+                        if (from && views[Number(from)]) onMoveView(Number(from), index);
                       }}
                     >
-                      <FileText size={17} />
+                      {view.display === "grid" ? (
+                        <LayoutGrid size={16} />
+                      ) : view.display === "tree" ? (
+                        <ListTree size={16} />
+                      ) : (
+                        <List size={16} />
+                      )}
                       <span>{view.name || view.key}</span>
+                      <GripVertical className="template-grip" size={14} />
                     </button>
                   </Tip>
                 </div>
@@ -215,27 +225,25 @@ function TemplateSidebar({
       ) : (
         <>
           <div className="template-side-actions">
-            <Tip
-              label="新增运行范围；选择范围只改变画布高亮，不创建第二份节点、连线或权限"
-            >
+            <strong>运行范围</strong>
+            <Tip label="设置运行范围">
               <span className="template-side-action">
                 <Button
-                  variant="outline"
+                  variant="ghost"
+                  aria-label="设置运行范围"
                   onClick={() => {
                     onAddRange();
                     close();
                   }}
                 >
                   <Plus size={15} />
-                  <span>设置运行范围</span>
                 </Button>
               </span>
             </Tip>
           </div>
           <div className="nav-group">
-            <p className="group-label">运行范围</p>
             <div className="nav-item">
-              <Tip label="全程；选择范围只改变画布高亮，不创建第二份节点、连线或权限">
+              <Tip label="全程，显示全部节点与连线">
                 <button
                   type="button"
                   className={selectedRange === null ? "active" : ""}
@@ -251,9 +259,7 @@ function TemplateSidebar({
             </div>
             {ranges.map((range) => (
               <div className="nav-item" key={range.key}>
-                <Tip
-                  label={`${range.name}；选择范围只改变画布高亮，不创建第二份节点、连线或权限`}
-                >
+                <Tip label={`${range.name}，高亮此范围内的节点`}>
                   <button
                     type="button"
                     className={selectedRange === range.key ? "active" : ""}

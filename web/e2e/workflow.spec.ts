@@ -5,7 +5,7 @@ async function login(page: Page) {
   await page.getByPlaceholder("请输入账号").fill("lin");
   await page.getByPlaceholder("请输入密码").fill("Nexora-demo-42");
   await page.getByRole("button", { name: "登录", exact: true }).click();
-  await expect(page.getByRole("heading", { name: /你好/ })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
 }
 
 test("流程设计器：画布节点、检查与模拟", async ({ page }) => {

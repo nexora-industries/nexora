@@ -140,12 +140,6 @@ pub async fn tick_tenant_with_git_root(
             tracing::error!("agent-runtime tick failed: {error}");
             0
         });
-    let _agent_tests = crate::modules::agent_runtime::deliver_agent_tests(pool, tenant)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::error!("agent-test delivery failed: {error}");
-            0
-        });
     let _task_delegations = crate::modules::task_delegation::deliver(pool, tenant)
         .await
         .unwrap_or_else(|error| {
@@ -259,7 +253,6 @@ async fn tick_group_tenant(
         }
         WorkerGroup::Agents => {
             let mut count = crate::modules::agent_runtime::tick(pool, tenant).await?;
-            count += crate::modules::agent_runtime::deliver_agent_tests(pool, tenant).await?;
             count += crate::modules::task_delegation::deliver(pool, tenant).await?;
             count += crate::modules::resume_agent_tasks(pool, tenant, git_root)
                 .await

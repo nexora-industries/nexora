@@ -23,7 +23,7 @@ counts=$(compose exec -T db psql -v ON_ERROR_STOP=1 -U postgres -d "$database" -
          ',usage_entries='||(SELECT count(*) FROM usage_entries)||
          ',documents='||(SELECT count(*) FROM documents)||
          ',document_versions='||(SELECT count(*) FROM document_versions)||
-         ',chunks='||(SELECT count(*) FROM chunks)||
+         ',knowledge_bytes='||(SELECT coalesce(sum(size),0) FROM document_versions)||
          ',knowledge_base_grants='||(SELECT count(*) FROM knowledge_base_grants)||
          ',task_actions='||(SELECT count(*) FROM task_actions)||
          ',node_runs='||(SELECT count(*) FROM node_runs)||

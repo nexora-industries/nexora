@@ -104,11 +104,25 @@ async fn templates_projects_records_and_permissions() {
     // Default templates are provisioned once for a tenant.
     let templates = get(&app, &admin, "templates").await;
     let list = templates.as_array().unwrap();
-    assert_eq!(list.len(), 3);
+    assert_eq!(list.len(), 4);
     let names: Vec<&str> = list.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(
-        names.contains(&"通用协作") && names.contains(&"活动筹备") && names.contains(&"软件研发")
+        names.contains(&"通用协作")
+            && names.contains(&"活动筹备")
+            && names.contains(&"软件研发")
+            && names.contains(&"简单研发")
     );
+    let simple = list.iter().find(|t| t["name"] == "简单研发").unwrap();
+    let simple_id = simple["id"].as_str().unwrap();
+    let detail = get(&app, &admin, &format!("templates/{simple_id}")).await;
+    let views = detail["draft"]["views"].as_array().unwrap();
+    let names: Vec<_> = views.iter().map(|v| v["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["需求", "开发", "测试"]);
+    assert!(views[0]["fields"].as_array().unwrap().iter().any(|field| {
+        field["key"] == "prototype_html"
+            && field["type"] == "html"
+            && field["html_preview"] == "interactive"
+    }));
     let activity = list.iter().find(|t| t["name"] == "活动筹备").unwrap();
     let template_id = activity["id"].as_str().unwrap().to_string();
     let detail = get(&app, &admin, &format!("templates/{template_id}")).await;
@@ -197,7 +211,7 @@ async fn templates_projects_records_and_permissions() {
     )
     .await;
     let after_copy = get(&app, &admin, "templates").await;
-    assert_eq!(after_copy.as_array().unwrap().len(), 4);
+    assert_eq!(after_copy.as_array().unwrap().len(), list.len() + 1);
     let copied = after_copy
         .as_array()
         .unwrap()
@@ -222,7 +236,7 @@ async fn templates_projects_records_and_permissions() {
             .as_array()
             .unwrap()
             .len(),
-        3
+        list.len()
     );
 
     // Create a project with a fixed template snapshot.

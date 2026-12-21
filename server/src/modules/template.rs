@@ -136,6 +136,17 @@ pub struct TemplateDef {
     pub flows: Vec<super::workflow::FlowDef>,
     #[serde(default)]
     pub triggers: Vec<super::workflow::TriggerDef>,
+    /// 模板声明的智能体职责；只写职责与要求，不绑定具体智能体、版本或仓库。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_roles: Vec<AgentRoleDef>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
+pub struct AgentRoleDef {
+    pub key: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
 }
 
 #[derive(Serialize, ToSchema, Clone, Debug)]
@@ -303,6 +314,7 @@ pub fn default_flow(view_key: &str) -> super::workflow::FlowDef {
                 membership_id: None,
                 agent: None,
                 agent_version: None,
+                role_key: None,
             }),
             mode: "direct".into(),
             terminal: true,
@@ -312,6 +324,9 @@ pub fn default_flow(view_key: &str) -> super::workflow::FlowDef {
             plan_role: None,
             instructions: String::new(),
             maps: vec![],
+            required_capabilities: Vec::new(),
+            delivery: None,
+            on_blocked: None,
         }],
         edges: vec![],
         ranges: vec![],
@@ -658,7 +673,7 @@ fn draft_of(text: &str) -> Result<TemplateDef> {
     })
 }
 
-const DEFAULTS: [(&str, &str, &str); 3] = [
+const DEFAULTS: [(&str, &str, &str); 4] = [
     (
         "通用协作",
         "通用任务与文档协作模板。",
@@ -673,6 +688,11 @@ const DEFAULTS: [(&str, &str, &str); 3] = [
         "软件研发",
         "从需求、变更、开发、测试到发布和验收的研发模板。",
         include_str!("../../../contracts/templates/development.json"),
+    ),
+    (
+        "简单研发",
+        "需求支持 HTML 交互原型。评审通过后生成开发记录，提测后生成测试记录，支持退回、复测和验收。",
+        include_str!("../../../contracts/templates/simple-development.json"),
     ),
 ];
 
@@ -867,6 +887,7 @@ async fn create(mut a: Auth, Json(input): Json<TemplateInput>) -> Result<Json<Ch
         views: vec![view.clone()],
         flows: vec![default_flow(&view.key)],
         triggers: Vec::new(),
+        agent_roles: Vec::new(),
     };
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO templates(tenant_id,name,description,draft) VALUES(current_tenant(),$1,$2,$3) RETURNING id",
